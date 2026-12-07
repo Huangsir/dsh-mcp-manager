@@ -4,7 +4,9 @@ import { act, type ButtonHTMLAttributes, type ComponentProps, type InputHTMLAttr
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { McpEditor } from '../src/client/McpEditor.tsx'
+import type { McpServer } from '../src/client/settings-controller.ts'
 import { en, zh, type McpSectionKey } from '../src/client/locales.ts'
+import { MCP_LIFECYCLE_DEFAULTS } from '../src/mcp-lifecycle.ts'
 import type { ListMcpToolsResult, McpSpec } from '../src/types.ts'
 
 // Keep host overlay/focus machinery outside this editor interaction suite.
@@ -16,6 +18,21 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   ) : null,
   SegmentedTabs: ({ value, items, onChange, label }: { value: string; items: readonly { value: string; label: string }[]; onChange: (value: string) => void; label: string }) => (
     <div role="tablist" aria-label={label}>{items.map(item => <button key={item.value} role="tab" aria-selected={item.value === value} onClick={() => { onChange(item.value) }}>{item.label}</button>)}</div>
+  ),
+  // Every option is a real button, so a test picks one the way a pointer does.
+  SegmentedControl: <T extends string>({ value, options, onChange, label, disabled }: {
+    value: T
+    options: readonly { value: T; label: string; disabled?: boolean }[]
+    onChange: (value: T) => void
+    label: string
+    disabled: boolean
+  }) => (
+    <div role="group" aria-label={label}>
+      {options.map(option => (
+        <button key={option.value} type="button" role="radio" aria-checked={option.value === value} disabled={disabled || option.disabled === true}
+          onClick={() => { onChange(option.value) }}>{option.label}</button>
+      ))}
+    </div>
   ),
 }))
 
@@ -42,6 +59,8 @@ function props(): EditorProps {
     descriptionInitial: '', onUpdateDescription: vi.fn(async () => {}),
     toolRulesInitial: [], onUpdateTools: vi.fn(async () => {}), t,
     onClose: vi.fn(), onSubmit: vi.fn(),
+    lifecycleDefault: MCP_LIFECYCLE_DEFAULTS, lifecycleOverride: undefined, loading: 'dynamic',
+    onUpdateLifecycle: vi.fn(async () => {}),
   }
 }
 
@@ -117,6 +136,7 @@ describe('new MCP connection probe', () => {
     await click(t('mcp.form.save'))
     expect(current.onSubmit).toHaveBeenCalledWith({ target: { scope: 'global' }, serverName: 'fixture', spec: localSpec })
     expect(current.onUpdateTools).not.toHaveBeenCalled()
+    expect(current.onUpdateLifecycle).not.toHaveBeenCalled()
   })
 
   it('reports a failed probe, permits retry and still permits direct saving', async () => {
@@ -262,5 +282,159 @@ describe('new MCP connection probe', () => {
     await enter(translate('mcp.form.serverName'), 'fixture')
     await click(translate('mcp.form.probe'))
     expect(container.textContent).toContain(translate('mcp.form.probeSuccessLocal').replace('{n}', '2'))
+  })
+})
+
+/** One stored row the editor opens on, as the roster reports it. */
+function storedRow(scope: 'global' | 'preset'): McpServer {
+  return {
+    entryId: 'fixture', serverName: 'fixture', scope, ...scope === 'preset' ? { presetId: 'assistant' } : { presetId: undefined },
+    enabled: true, writable: true, fiberPhase: null, secretKeys: [],
+  }
+}
+
+describe('the row line the model reads', () => {
+  it('clears a stored description, because this form is the only place to do it', async () => {
+    await mount({ mode: 'edit', server: storedRow('preset'), descriptionInitial: 'search our backlog' })
+    await enter(t('mcp.form.description'), '')
+    await click(t('mcp.form.save'))
+    expect(current.onUpdateDescription).toHaveBeenCalledWith('preset:assistant:fixture', '')
+  })
+
+  it('writes nothing for a description that was not touched', async () => {
+    await mount({ mode: 'edit', server: storedRow('preset'), descriptionInitial: 'search our backlog' })
+    await click(t('mcp.form.save'))
+    expect(current.onSubmit).toHaveBeenCalledTimes(1)
+    expect(current.onUpdateDescription).not.toHaveBeenCalled()
+  })
+})
+
+describe('tool listing', () => {
+  it('lists a global row\'s tools to look at, without a rule control on the pane, and saves no rule', async () => {
+    const listMcpTools = vi.fn(async () => result(2))
+    await mount({ mode: 'edit', server: storedRow('global'), listMcpTools })
+    await click(t('mcp.form.tabTools'))
+    expect(listMcpTools).toHaveBeenCalledTimes(1)
+    expect(listMcpTools).toHaveBeenCalledWith({ spec: localSpec, serverName: 'fixture' })
+    // A pane for looking only carries the listing and says why: no checkbox,
+    // no bulk toggle and no count that would read as "2 of 2 kept".
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    for (const label of [t('mcp.form.toolsAll'), t('mcp.form.toolsNone')]) {
+      expect([...container.querySelectorAll('button')].some(item => item.textContent === label)).toBe(false)
+    }
+    for (const name of ['tool_0', 'tool_1']) expect(container.textContent).toContain(name)
+    expect(container.textContent).toContain(t('mcp.form.toolsGlobal'))
+    expect(container.textContent).not.toContain(t('mcp.form.toolsHint').split('{')[0])
+    await click(t('mcp.form.save'))
+    expect(current.onSubmit).toHaveBeenCalledTimes(1)
+    expect(current.onUpdateTools).not.toHaveBeenCalled()
+  })
+
+  it('offers a preset row nothing that 全部加载 makes unusable, and changes none of it on Save', async () => {
+    const listMcpTools = vi.fn(async () => result(3))
+    await mount({
+      mode: 'edit', server: storedRow('preset'), loading: 'eager', listMcpTools,
+      describeMcp: vi.fn(async () => ({ target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
+    })
+    // The configuration pane: no description, because 全部加载 writes no roster
+    // line for the model to read, and no auto-close policy, because the Host
+    // owns these connections.
+    expect(container.querySelector('[data-lifecycle-override]')).toBeNull()
+    expect([...container.querySelectorAll('input')].some(item => item.getAttribute('aria-label') === t('mcp.form.description'))).toBe(false)
+    await click(t('mcp.form.tabTools'))
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(container.textContent).toContain(t('mcp.form.toolsEager'))
+    for (const name of ['tool_0', 'tool_1', 'tool_2']) expect(container.textContent).toContain(name)
+    await click(t('mcp.form.save'))
+    expect(current.onSubmit).toHaveBeenCalledTimes(1)
+    expect(current.onUpdateTools).not.toHaveBeenCalled()
+    expect(current.onUpdateDescription).not.toHaveBeenCalled()
+    expect(current.onUpdateLifecycle).not.toHaveBeenCalled()
+  })
+
+  it('lists the tools of a row that can carry rules with its checkboxes enabled', async () => {
+    const listMcpTools = vi.fn(async () => result(2))
+    await mount({
+      mode: 'edit', server: storedRow('preset'), listMcpTools,
+      describeMcp: vi.fn(async () => ({ target: { scope: 'preset', agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
+    })
+    await click(t('mcp.form.tabTools'))
+    expect(listMcpTools).toHaveBeenCalledTimes(1)
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    expect(boxes).toHaveLength(2)
+    expect(boxes.every(box => !box.disabled)).toBe(true)
+    await click(t('mcp.form.toolsNone'))
+    await click(t('mcp.form.save'))
+    expect(current.onUpdateTools).toHaveBeenCalledWith('preset:assistant:fixture', ['!tool_0', '!tool_1'])
+  })
+
+  it('says when the server\'s pages did not end, beside the probe and the tool list', async () => {
+    const listMcpTools = vi.fn(async (): Promise<ListMcpToolsResult> => ({ ...result(3), truncated: true }))
+    await mount({ listMcpTools })
+    await configure()
+    await click(t('mcp.form.probe'))
+    expect(container.textContent).toContain(t('mcp.form.probeSuccessLocal').replace('{n}', '3'))
+    expect(container.textContent).toContain(t('mcp.form.probeTruncated').replace('{n}', '3'))
+    await click(t('mcp.form.tabTools'))
+    expect(container.textContent).toContain(t('mcp.form.toolsTruncated').replace('{n}', '3'))
+  })
+
+  it('keeps a complete listing free of the notice', async () => {
+    await mount({ listMcpTools: vi.fn(async () => ({ ...result(3), truncated: false })) })
+    await configure()
+    await click(t('mcp.form.tabTools'))
+    expect(container.textContent).not.toContain(t('mcp.form.toolsTruncated').replace('{n}', '3'))
+  })
+
+  it('lists a large server whole: more tools than any cap this build had, every one with its checkbox', async () => {
+    // The page reads what the session loads, and the session loads everything.
+    const count = 2_001
+    await mount({
+      mode: 'edit', server: storedRow('preset'), listMcpTools: vi.fn(async () => ({ ...result(count), truncated: false })),
+      describeMcp: vi.fn(async () => ({ target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
+    })
+    await click(t('mcp.form.tabTools'))
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(count)
+    expect(container.textContent).toContain('tool_2000')
+    expect(container.textContent).not.toContain(t('mcp.form.toolsTruncated').split('{')[0])
+  })
+})
+
+describe('where a new row starts: the global plane', () => {
+  const presets = [{ id: 'standard', name: '标准模式' }, { id: 'ptc', name: 'PTC 模式' }]
+  const scope = (): HTMLSelectElement => {
+    const found = container.querySelector<HTMLSelectElement>(`select[aria-label="${t('mcp.form.scope')}"]`)
+    if (found === null) throw new Error('Scope picker not found')
+    return found
+  }
+
+  it('opens on the global plane when it already has a file, and asks for nothing', async () => {
+    await mount({ presets: vi.fn(async () => presets) })
+    expect(scope().value).toBe('')
+    expect(current.onEnableGlobal).not.toHaveBeenCalled()
+  })
+
+  it('opens on the global plane and has the Host create the file it is missing', async () => {
+    const pending = deferred<'ready' | 'pending' | 'failed'>()
+    const onEnableGlobal = vi.fn(() => pending.promise)
+    await mount({ presets: vi.fn(async () => presets), globalWritable: false, globalCreatable: true, onEnableGlobal })
+    expect(onEnableGlobal).toHaveBeenCalledTimes(1)
+    // Until the file exists the row has nowhere to land, so it cannot be saved yet.
+    expect(scope().value).toBe('')
+    expect(button(t('mcp.form.save')).disabled).toBe(true)
+    await act(async () => { pending.resolve('ready') })
+    expect(scope().value).toBe('')
+    expect(button(t('mcp.form.save')).disabled).toBe(false)
+  })
+
+  it.each(['pending', 'failed'] as const)('starts on the first mode instead when the file ends %s', async (outcome) => {
+    await mount({ presets: vi.fn(async () => presets), globalWritable: false, globalCreatable: true, onEnableGlobal: vi.fn(async () => outcome) })
+    expect(scope().value).toBe('standard')
+  })
+
+  it('starts on the first mode when the Host cannot open the global plane at all, and asks for nothing', async () => {
+    await mount({ presets: vi.fn(async () => presets), globalWritable: false, globalCreatable: false })
+    expect(current.onEnableGlobal).not.toHaveBeenCalled()
+    expect(scope().value).toBe('standard')
   })
 })

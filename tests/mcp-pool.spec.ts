@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.ts'
 import type { ConnectionOpener, PoolKey } from '../src/mcp-pool.ts'
 import type { LazyClient } from '../src/mcp-carrier.ts'
+import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
 import { NO_TOOL_FILTER } from '../src/mcp-tool-filter.ts'
 
 const stdio = (extra: Record<string, unknown> = {}) => ({
@@ -328,6 +329,314 @@ describe('host-level connection pool', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     // The session keeps the tools it already had.
     expect(connection.tools.map(tool => tool.name)).toEqual(['kept'])
+  })
+})
+
+describe('recorded listing', () => {
+  const client = () => ({ listTools: async () => ({ tools: [] }), callTool: async () => ({}), close: async () => {} })
+
+  it('reports what the live connection of one row and config published, and nothing once it is gone', async () => {
+    let opened = 0
+    const pool = createMcpConnectionPool({
+      open: async () => {
+        opened += 1
+        return { client: client(), tools: [{ name: 'one' }], truncated: false }
+      },
+      onToolsChanged: () => {},
+      onConnectionLost: () => {},
+      warn: () => {},
+    })
+    const identity = key(connectionFingerprint(stdio()))
+    expect(pool.listingOf(identity)).toBeUndefined()
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    expect(pool.listingOf(identity)).toEqual({ count: 1, truncated: false })
+    // A row whose config changed since is not that connection's to answer.
+    expect(pool.listingOf(key(connectionFingerprint(stdio({ args: ['other.mjs'] }))))).toBeUndefined()
+    await pool.release(connection, 'session-a')
+    expect(pool.listingOf(identity)).toBeUndefined()
+    // Reading the listing is not a reason to start anything.
+    expect(opened).toBe(1)
+  })
+
+  it('follows a tool list the server changed, and stops answering once the connection is lost', async () => {
+    const pool = createMcpConnectionPool({
+      open: async () => ({ client: client(), tools: [{ name: 'one' }], truncated: true }),
+      relist: async () => ({ tools: [{ name: 'one' }, { name: 'two' }], truncated: false }),
+      onToolsChanged: () => {},
+      onConnectionLost: () => {},
+      warn: () => {},
+    })
+    const identity = key(connectionFingerprint(stdio()))
+    const connection = await pool.acquire(identity, stdio())
+    expect(pool.listingOf(identity)).toEqual({ count: 1, truncated: true })
+    await connection.client.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
+    expect(pool.listingOf(identity)).toEqual({ count: 2, truncated: false })
+    connection.client.onclose?.()
+    expect(pool.listingOf(identity)).toBeUndefined()
+  })
+})
+
+/**
+ * A pool double whose calls can be held open and whose reclaim policy a test
+ * can flip while connections are live.
+ * @param policy - the policy the pool reads until a test changes it.
+ */
+function reclaimable(policy: McpLifecyclePolicy): ConnectionOpener & {
+  opened: number
+  closes: number
+  losses: number
+  warns: string[]
+  /** Every upstream call with the signal it arrived with, in order. */
+  calls: { name: string; signal?: AbortSignal }[]
+  /** While set, an upstream call waits for this before it answers. */
+  hold: Promise<void> | undefined
+  /** While set, an upstream call fails with this error instead of answering. */
+  fail: Error | undefined
+  policy: McpLifecyclePolicy
+} {
+  const state = {
+    opened: 0,
+    closes: 0,
+    losses: 0,
+    warns: [] as string[],
+    calls: [] as { name: string; signal?: AbortSignal }[],
+    hold: undefined as Promise<void> | undefined,
+    fail: undefined as Error | undefined,
+    policy,
+    async open(): Promise<{ client: LazyClient; tools: readonly { name: string }[]; truncated: boolean }> {
+      state.opened += 1
+      return {
+        client: {
+          listTools: async () => ({ tools: [] }),
+          callTool: async (
+            request: { name: string },
+            _schema?: unknown,
+            options?: { signal?: AbortSignal },
+          ) => {
+            state.calls.push({ name: request.name, ...options?.signal === undefined ? {} : { signal: options.signal } })
+            if (state.hold !== undefined) await state.hold
+            if (state.fail !== undefined) throw state.fail
+            return { content: [] }
+          },
+          close: async () => { state.closes += 1 },
+        },
+        tools: [],
+        truncated: false,
+      }
+    },
+    lifecycle: (): McpLifecyclePolicy => state.policy,
+    onToolsChanged(): void {},
+    onConnectionLost(): void { state.losses += 1 },
+    warn(message: string): void { state.warns.push(message) },
+  }
+  return state
+}
+
+describe('stdio auto-close', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  const identity = key(connectionFingerprint(stdio()))
+
+  /** Hold the next upstream call open, and the release for it. */
+  const gate = (io: ReturnType<typeof reclaimable>): (() => void) => {
+    let release!: () => void
+    io.hold = new Promise<void>(resolve => { release = resolve })
+    return () => { io.hold = undefined; release() }
+  }
+
+  it('closes an idle connection once its timeout passed, and the next use opens a fresh one', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(io.closes).toBe(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(io.closes).toBe(1)
+    expect(connection.closed).toBe(true)
+    // Closing on purpose is not a loss: nobody is warned and no holder is told
+    // to withdraw the tools it can call again later.
+    expect(io.losses).toBe(0)
+    expect(io.warns).toEqual([])
+    expect(connection.lost).toBe(false)
+    // The session still holds the server; it only is not running right now.
+    expect(connection.claims).toEqual(new Set(['session-a']))
+    expect(pool.listingOf(identity)).toBeUndefined()
+    const fresh = await pool.acquire(identity, stdio())
+    expect(fresh).not.toBe(connection)
+    expect(io.opened).toBe(2)
+    expect(fresh.claims).toEqual(new Set(['session-a']))
+  })
+
+  it('keeps the sessions holding a stopped connection when the restart fails', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(connection.closed).toBe(true)
+    // The next load finds the server stopped and the restart itself fails.
+    const open = vi.spyOn(io, 'open').mockRejectedValueOnce(new Error('spawn failed'))
+    await expect(pool.acquire(identity, stdio())).rejects.toThrow('spawn failed')
+    open.mockRestore()
+    // The session still holds the server: the connection the next load opens
+    // carries its claim, so the session's release still stops the process it
+    // never let go of.
+    const next = await pool.acquire(identity, stdio())
+    expect(next.claims).toEqual(new Set(['session-a']))
+    await pool.release(next, 'session-a')
+    expect(next.closed).toBe(true)
+  })
+
+  it('keeps a connection running while a call is in flight, and starts the clock when the call completes', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    const release = gate(io)
+    const call = pool.callTool(connection, { name: 'search', arguments: { q: 'x' } })
+    // The timeout passes in the middle of the call.
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(io.closes).toBe(0)
+    release()
+    expect(await call).toEqual({ content: [] })
+    // A fresh window starts now, not at the moment the call began.
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(io.closes).toBe(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(io.closes).toBe(1)
+  })
+
+  it('closes the connection as soon as the load is done under per-call, and after every later call', async () => {
+    const io = reclaimable({ mode: 'per-call', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    // Nothing was called yet: the load itself was the use.
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.closes).toBe(1)
+    const again = await pool.acquire(identity, stdio())
+    await pool.callTool(again, { name: 'search', arguments: {} })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.closes).toBe(2)
+  })
+
+  it('serves parallel calls from one process under per-call, then closes it once', async () => {
+    const io = reclaimable({ mode: 'per-call', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    const release = gate(io)
+    const calls = Promise.all([
+      pool.callTool(connection, { name: 'a', arguments: {} }),
+      pool.callTool(connection, { name: 'b', arguments: {} }),
+    ])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.calls.map(call => call.name)).toEqual(['a', 'b'])
+    release()
+    await calls
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.opened).toBe(1)
+    expect(io.closes).toBe(1)
+  })
+
+  it('never closes a connection the policy keeps alive', async () => {
+    const io = reclaimable({ mode: 'keep-alive', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    await pool.callTool(connection, { name: 'a', arguments: {} })
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000)
+    expect(io.closes).toBe(0)
+    expect(await pool.acquire(identity, stdio())).toBe(connection)
+    // The last claim released still closes it.
+    await pool.release(connection, 'session-a')
+    expect(io.closes).toBe(1)
+  })
+
+  it('applies a committed policy change to a connection that is already open', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    io.policy = { mode: 'keep-alive', idleTimeoutSec: 60 }
+    pool.reconcilePolicies()
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000)
+    expect(io.closes).toBe(0)
+    io.policy = { mode: 'per-call', idleTimeoutSec: 60 }
+    pool.reconcilePolicies()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.closes).toBe(1)
+  })
+
+  it('closes the connection once the last claim is released during a call and that call ends', async () => {
+    const io = reclaimable({ mode: 'keep-alive', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    const release = gate(io)
+    const call = pool.callTool(connection, { name: 'a', arguments: {} })
+    // The session ended in the middle of its call.
+    await pool.release(connection, 'session-a')
+    expect(io.closes).toBe(0)
+    release()
+    await call
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.closes).toBe(1)
+    expect(pool.listingOf(identity)).toBeUndefined()
+  })
+
+  it('closes the replacement when a claim is released against the connection it replaced', async () => {
+    const io = reclaimable({ mode: 'per-call', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    // A session's handle keeps naming the connection that was closed on
+    // purpose; its claim lives on in the one that replaced it.
+    const first = await pool.acquire(identity, stdio())
+    pool.claim(identity, first, 'session-a')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.closes).toBe(1)
+    const fresh = await pool.acquire(identity, stdio())
+    await pool.release(first, 'session-a')
+    expect(fresh.claims.size).toBe(0)
+    expect(fresh.closed).toBe(true)
+    expect(io.closes).toBe(2)
+  })
+
+  it('refuses a call on a connection that is already closed', async () => {
+    const io = reclaimable({ mode: 'per-call', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pool.callTool(connection, { name: 'a', arguments: {} })).rejects.toThrow(/already closed/)
+    expect(io.calls).toEqual([])
+  })
+
+  it('forwards the cancellation signal, and never retries a failed call', async () => {
+    const io = reclaimable({ mode: 'keep-alive', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    const controller = new AbortController()
+    io.fail = new Error('the server died mid-call')
+    await expect(pool.callTool(connection, { name: 'a', arguments: {} }, controller.signal))
+      .rejects.toThrow('the server died mid-call')
+    // One attempt: a call may have had its effect before the transport ended,
+    // so the pool reports the failure instead of sending it again.
+    expect(io.calls).toEqual([{ name: 'a', signal: controller.signal }])
+    expect(io.opened).toBe(1)
+  })
+
+  it('leaves no timer behind once the pool is disposed', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    await pool.dispose()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(io.closes).toBe(1)
   })
 })
 

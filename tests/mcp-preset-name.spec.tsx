@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { act, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { McpSection, type McpSectionProps } from '../src/client/McpSection.tsx'
@@ -12,6 +12,7 @@ vi.mock('@deepseek-ai/dsh-client-store', () => ({ createSnapshotStore: () => ({}
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Button: ({ variant: _v, size: _s, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button {...props} />,
   IconChevronDownOutlineRegular: () => null,
+  Input: (props: InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
   StateDot: () => null,
   Switch: () => <input type="checkbox" />,
   Toast: () => null,
@@ -33,7 +34,7 @@ afterEach(async () => { for (const item of containers.splice(0)) { await act(asy
 
 function props(): McpSectionProps {
   return {
-    useMcpSettings: select => select({ available: true, writable: true, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {} }),
+    useMcpSettings: select => select({ available: true, writable: true, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {}, lifecycle: {} }),
     t: translate(), presetName,
     mcps: vi.fn(async () => ({ presets: raw, globalWritable: true, servers: raw.map(preset => ({ entryId: preset.id, serverName: `server-${preset.id}`, scope: 'preset' as const, presetId: preset.id, enabled: true, writable: true, fiberPhase: null, secretKeys: [] })) })),
     presets: vi.fn(async () => raw), suppressedMcps: vi.fn(async () => []),
@@ -51,17 +52,23 @@ describe('localized Agent names in MCP surfaces', () => {
     expect(element.querySelector('[data-mcp-name="server-standard"]')?.textContent).toContain('标准模式')
     const picker = () => element.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement
     await act(async () => picker().click())
-    expect([...element.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(['标准模式', '编程模式', '极简模式', '创造模式', 'Research Agent'])
+    // A mode is named by its own name, the way the session picker names it:
+    // no "Agent：" prefix that makes the reader ask what an Agent is.
+    expect(zh['mcp.filter.option']).toBe('{name}')
+    expect([...element.querySelectorAll('[role="menuitem"]')].map(el => el.textContent))
+      .toEqual(['标准模式', '编程模式', '极简模式', '创造模式', 'Research Agent'])
     const calls = vi.mocked(face.mcps).mock.calls.length
     language = 'en'
     await act(async () => root.render(<McpSection {...face} t={translate()} />))
-    expect([...element.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(['Standard', 'PTC', 'Minimal', 'Creator', 'Research Agent'])
+    expect([...element.querySelectorAll('[role="menuitem"]')].map(el => el.textContent))
+      .toEqual(raw.map(preset => en['mcp.filter.option'].replace('{name}', presetName(preset))))
     expect(vi.mocked(face.mcps).mock.calls.length).toBe(calls)
-    const ptc = [...element.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent === 'PTC')!
+    const ptcItem = en['mcp.filter.option'].replace('{name}', 'PTC')
+    const ptc = [...element.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent === ptcItem)!
     await act(async () => ptc.click())
     expect(element.querySelector('[data-mcp-name="server-ptc"]')).not.toBeNull()
     expect(element.querySelector('[data-mcp-name="server-standard"]')).toBeNull()
-    expect(picker().textContent).toBe('PTC')
+    expect(picker().textContent).toBe(ptcItem)
   })
 
   it('renders add targets in the active language while preserving select values and custom names', async () => {
@@ -71,7 +78,7 @@ describe('localized Agent names in MCP surfaces', () => {
     const onChange = vi.fn()
     const render = async () => { await act(async () => root.render(<McpTargetSelect label="Target" value="standard" presets={raw} presetName={presetName} globalSelectable disabled={false} onChange={onChange} t={translate()} />)) }
     await render()
-    expect([...element.querySelectorAll('option')].map(option => option.textContent)).toEqual(['全局', '预设 · 标准模式', '预设 · 编程模式', '预设 · 极简模式', '预设 · 创造模式', '预设 · Research Agent'])
+    expect([...element.querySelectorAll('option')].map(option => option.textContent)).toEqual(['全局', '标准模式', '编程模式', '极简模式', '创造模式', 'Research Agent'])
     expect([...element.querySelectorAll('option')].map(option => option.value)).toEqual(['', 'standard', 'ptc', 'minimal', 'cordis', 'custom'])
     language = 'en'
     await render()

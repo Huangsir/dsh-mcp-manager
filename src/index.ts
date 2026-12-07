@@ -27,6 +27,7 @@ import {
   parseMcpOptimizeFlags,
   type McpOptimizeFlags,
 } from './mcp-optimize.ts'
+import { connectionLifecycle, parseMcpLifecycle } from './mcp-lifecycle.ts'
 import { ExternalMcpRegistry, type ScopeLookup } from './external-mcp.ts'
 import { createMcpPreloadGate, MCP_ROW_EVENTS } from './mcp-gate.ts'
 import type { GateEntry } from './mcp-gate.ts'
@@ -64,7 +65,6 @@ export {
   encodeToolCursor,
   matchTools,
   mcpRegistrationKey,
-  MCP_MAX_TOOLS_RANGE,
   MCP_OPTIMIZE_DEFAULTS,
   MCP_PAGE_SIZE_RANGE,
   paginateTools,
@@ -233,22 +233,28 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // On-demand connections belong to the host, not to a session: a server that
   // one session loaded keeps running until the last session using it releases
   // its claim, and the next session loads it without paying for a second
-  // process. Committing a different loading mode does rebuild the tool surface
-  // and therefore releases those claims — the mode's contract changed, so the
-  // tools registered under the old one cannot stay — but nothing else in the
-  // settings does, and the pool itself is closed only when this plugin unloads.
+  // process. A stdio row may ask for less than that: its server stops after a
+  // quiet period or after every call, and the next call starts it again.
+  // Committing a different loading mode does rebuild the tool surface and
+  // therefore releases those claims — the mode's contract changed, so the tools
+  // registered under the old one cannot stay — but nothing else in the settings
+  // does, and the pool itself is closed only when this plugin unloads.
   /** What a live connection does when the server announces a new tool list. */
   let changed: (connection: PooledConnection) => void = () => {}
   /** What a live connection does when its transport ends without us closing it. */
   let lost: (connection: PooledConnection) => void = () => {}
   const pool = createMcpConnectionPool({
-    // The collection cap is the policy's, read when the connection is opened:
-    // a connection already serving sessions keeps the listing it walked.
-    open: config => connectLazy(config, { maxTools: readers.optimize().maxTools }),
+    // Opening a connection walks the server's whole tool listing; a connection
+    // already serving sessions keeps the listing it walked.
+    open: config => connectLazy(config),
     // A `tools/list_changed` re-walks every page through the same discovery
-    // path, so a paged server is not silently cut to its first page; the cap
-    // is read live, like every other policy field.
-    relist: client => listAllTools(client, readers.optimize().maxTools),
+    // path, so a paged server is not silently cut to its first page.
+    relist: client => listAllTools(client),
+    // Whether a connection may stop for sitting unused is a live setting, read
+    // whenever the pool decides about one: only a stdio row has a process to
+    // stop, and a row's own choice beats the default.
+    lifecycle: (key, config) =>
+      connectionLifecycle(parseMcpLifecycle(readSettings().lifecycle), key.rowKey, config.transport),
     // The registration that owns the current mode answers these; it exists before
     // any session can load a server, because a connection is only opened by
     // `mcp_load`.
@@ -294,7 +300,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   )
   // Register the Remote service before any inventory refresh. Preset rows may
   // depend on it, and activation-sensitive registry diagnostics are never read.
-  new McpManager(ctx, gate, mountReader, external, () => mcpLoading, () => readers.optimize(), catalog)
+  new McpManager(ctx, gate, mountReader, external, () => mcpLoading, catalog, pool)
   // The Gateway answers `/api/<namespace>/<method>` only for endpoints it can
   // name. Declaring the descriptor set here is what makes the MCP settings panel
   // read state instead of failing every call with `HTTP 404`; a rejected
@@ -428,6 +434,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       )
       registrationKey = nextKey
     }
+    // A connection already running follows a changed auto-close policy from
+    // now on: the pool reads the setting when it decides, and this is it being
+    // asked to.
+    pool.reconcilePolicies()
     warnFiltersWithoutEffect(next)
   }
   let commits: Promise<void> = Promise.resolve()

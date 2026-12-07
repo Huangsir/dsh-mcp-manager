@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LazyTool } from '../src/mcp-carrier.ts'
 import { McpCatalog } from '../src/mcp-catalog.ts'
+import type { McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_CLIENT_MODULE } from '../src/mcp-authoring.ts'
-import { createMcpConnectionPool, type PooledConnection } from '../src/mcp-pool.ts'
+import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
+import { createMcpConnectionPool, type PooledConnection, type PoolKey } from '../src/mcp-pool.ts'
 import { connectLazy, connectLazyWithin } from '../src/lazy-mcp.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 import { parseMcpOptimizeFlags } from '../src/mcp-optimize.ts'
@@ -22,6 +24,8 @@ const sdk = vi.hoisted(() => ({
     fallbackNotificationHandler?: (notification: { method?: string }) => Promise<void>
     onclose?: () => void
     calls: { name: string; arguments: Record<string, unknown> }[]
+    /** The cancellation signal each call arrived with, in the same order as `calls`. */
+    signals: (AbortSignal | undefined)[]
   }[],
   /** When set, `connect` takes this long, standing in for a slow server. */
   connectDelayMs: 0,
@@ -32,6 +36,7 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
   Client: class {
     closed = 0
     calls: { name: string; arguments: Record<string, unknown> }[] = []
+    signals: (AbortSignal | undefined)[] = []
     fallbackNotificationHandler?: (notification: { method?: string }) => Promise<void>
     onclose?: () => void
 
@@ -46,8 +51,9 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
       return sdk.pages.get(params?.cursor ?? '') ?? { tools: [] }
     }
 
-    async callTool(request: { name: string; arguments: Record<string, unknown> }) {
+    async callTool(request: { name: string; arguments: Record<string, unknown> }, _schema?: unknown, options?: { signal?: AbortSignal }) {
       this.calls.push(request)
+      this.signals.push(options?.signal)
       return { content: [{ type: 'text', text: `called ${request.name}` }] }
     }
 
@@ -90,6 +96,8 @@ function setToolPages(chunks: LazyTool[][], ttlMs?: number): void {
  * @param options.policy - the stored optimization policy.
  * @param options.catalog - the discovery catalogue to share, as `index.ts`
  *   shares one across every registration generation.
+ * @param options.lifecycle - the auto-close policy the pool reads for a
+ *   connection; omitted, every server keeps running as before.
  */
 function harness(options: {
   rows?: readonly RowSpec[]
@@ -98,6 +106,7 @@ function harness(options: {
   filters?: Record<string, unknown>
   catalog?: McpCatalog<LazyTool>
   http?: boolean
+  lifecycle?: (key: PoolKey, config: McpEntryConfig) => McpLifecyclePolicy
 }) {
   const rows = options.rows ?? [{ serverName: 'alpha' }]
   const definitions = new Map<string, { name: string; execute(args: unknown, exec: unknown): Promise<never> }>()
@@ -164,7 +173,8 @@ function harness(options: {
   // same holder `index.ts` uses, because the registration is created after the
   // pool it drives.
   const pool = createMcpConnectionPool({
-    open: config => connectLazy(config, { maxTools: parseMcpOptimizeFlags(options.policy ?? {}).maxTools }),
+    open: config => connectLazy(config),
+    lifecycle: options.lifecycle,
     onToolsChanged: connection => { changed(connection) },
     onConnectionLost: connection => { lost(connection) },
     warn: () => {},
@@ -188,12 +198,15 @@ function harness(options: {
   changed = connection => { registration.toolsChanged(connection) }
   lost = connection => { registration.connectionLost(connection) }
   const exec = { agent: { id: 'agent-1', ctx: agentCtx } }
-  const run = async (name: string, args: Record<string, unknown>): Promise<any> => {
+  const run = async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> => {
     const definition = definitions.get(name)
     if (definition === undefined) throw new Error(`tool "${name}" is not registered`)
-    return await definition.execute(args, exec)
+    return await definition.execute(args, { ...exec, signal })
   }
-  return { run, registered: () => [...definitions.keys()], catalog }
+  /** One native definition the way the harness adapter built it. */
+  const native = (name: string): { call(args: Record<string, unknown>, execution: { signal: AbortSignal }): Promise<unknown> } | undefined =>
+    definitions.get(name) as never
+  return { run, native, registered: () => [...definitions.keys()], catalog }
 }
 
 beforeEach(() => {
@@ -215,7 +228,7 @@ describe('connect lifetime under a time budget', () => {
 
   it('closes the client a lost race still produces', async () => {
     sdk.connectDelayMs = 120
-    await expect(connectLazyWithin(config, {}, 5)).rejects.toThrow(/no answer within 5 ms/)
+    await expect(connectLazyWithin(config, 5)).rejects.toThrow(/no answer within 5 ms/)
     // The connect that lost the race finishes in the background; when it does,
     // the client must be closed instead of orphaning its child process.
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -226,7 +239,7 @@ describe('connect lifetime under a time budget', () => {
   it('hands the client over untouched when the server answers in time', async () => {
     setToolPages([tools('a')])
     sdk.connectDelayMs = 5
-    const { client, tools: listed } = await connectLazyWithin(config, {}, 200)
+    const { client, tools: listed } = await connectLazyWithin(config, 200)
     expect(listed.map(tool => tool.name)).toEqual(['a'])
     expect(sdk.clients[0]?.closed).toBe(0)
     await client.close()
@@ -245,12 +258,31 @@ describe('mcp_load discovery', () => {
     expect(result.truncated).toBe(false)
   })
 
-  it('cuts the walk at the configured cap and says so', async () => {
-    setToolPages([tools('a', 'b', 'c')])
-    const h = harness({ policy: { maxTools: 2 } })
+  it('loads every tool of a large server: the listing is cut by nothing', async () => {
+    // Three pages of 150: far past the per-server cap this build once had. The
+    // page is the server's choice and the session takes all of it.
+    const many = (from: number): ReturnType<typeof tools> => tools(...Array.from({ length: 150 }, (_, index) => `t${from + index}`))
+    setToolPages([many(0), many(150), many(300)])
+    const h = harness({})
     const result = await h.run('mcp_load', { server: 'alpha' })
-    expect(result.tools.map(tool => tool.name)).toEqual(['a', 'b'])
+    expect(result.total).toBe(450)
+    expect(result.loaded).toBe(450)
+    expect(result.truncated).toBe(false)
+  })
+
+  it('says so when the server\'s pages repeat instead of ending', async () => {
+    // A new cursor every time, but the second page only repeats the first. The
+    // repeated names count once, so the load still registers a list native
+    // registration accepts.
+    sdk.pages.set('', { tools: tools('a', 'b'), nextCursor: 'again' })
+    sdk.pages.set('again', { tools: tools('a', 'b'), nextCursor: 'more' })
+    const h = harness({ mode: 'dynamic' })
+    const result = await h.run('mcp_load', { server: 'alpha' })
+    expect(result.total).toBe(2)
+    expect(result.loaded).toBe(2)
     expect(result.truncated).toBe(true)
+    expect(h.native('mcp__alpha__a')).toBeDefined()
+    expect(h.native('mcp__alpha__b')).toBeDefined()
   })
 
   it('remembers what it discovered, so a search needs no second connection', async () => {
@@ -654,6 +686,79 @@ describe('mcp_search', () => {
     await h.run('mcp_load', { server: 'alpha' })
     const result = await h.run('mcp_search', { query: 'issue' })
     expect(result.hits.map(hit => hit.tool)).toEqual(['get_issue'])
+  })
+})
+
+describe('stdio auto-close through the on-demand tools', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  const idle = (): McpLifecyclePolicy => ({ mode: 'idle', idleTimeoutSec: 60 })
+
+  it('starts a stopped proxy server again for the next call', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'lazy', lifecycle: idle })
+    await h.run('mcp_load', { server: 'alpha' })
+    // Sitting unused for the configured time stops the process. The session
+    // keeps the tools it loaded.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sdk.clients[0]?.closed).toBe(1)
+    const result = await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: { q: 1 } })
+    expect(result.text).toBe('called a')
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([{ name: 'a', arguments: { q: 1 } }])
+    // Releasing the last session stops the process started for that call.
+    const unloaded = await h.run('mcp_unload', { server: 'alpha' })
+    expect(unloaded).toEqual({ server: 'alpha', released: true, stopped: true })
+    expect(sdk.clients[1]?.closed).toBe(1)
+  })
+
+  it('starts a stopped native server again for the next tool call', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'dynamic', lifecycle: idle })
+    await h.run('mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sdk.clients[0]?.closed).toBe(1)
+    expect(h.registered()).toContain('mcp__alpha__a')
+    const controller = new AbortController()
+    await h.native('mcp__alpha__a')?.call({ q: 1 }, { signal: controller.signal })
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([{ name: 'a', arguments: { q: 1 } }])
+    expect(sdk.clients[1]?.signals).toEqual([controller.signal])
+  })
+
+  it('stops the server as soon as the load is done under per-call, and restarts it for every call', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'lazy', lifecycle: () => ({ mode: 'per-call', idleTimeoutSec: 60 }) })
+    await h.run('mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sdk.clients[0]?.closed).toBe(1)
+    await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })
+    expect(sdk.clients).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sdk.clients[1]?.closed).toBe(1)
+    await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })
+    expect(sdk.clients).toHaveLength(3)
+  })
+
+  it('passes the caller\'s cancellation signal through mcp_call', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'lazy' })
+    await h.run('mcp_load', { server: 'alpha' })
+    const controller = new AbortController()
+    await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} }, controller.signal)
+    expect(sdk.clients[0]?.signals).toEqual([controller.signal])
+  })
+
+  it('releases a stopped server without starting it again', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'lazy', lifecycle: idle })
+    await h.run('mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    // The session unloads without another call: nothing is started for a release.
+    const unloaded = await h.run('mcp_unload', { server: 'alpha' })
+    expect(unloaded).toEqual({ server: 'alpha', released: true, stopped: true })
+    expect(sdk.clients).toHaveLength(1)
   })
 })
 

@@ -21,20 +21,28 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Input, Switch, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  MCP_MAX_TOOLS_RANGE,
   MCP_PAGE_SIZE_RANGE,
   parseMcpOptimizeFlags,
   type McpOptimizeFlags,
 } from '../mcp-optimize.ts'
 import type { McpCatalogEntryView, RefreshMcpCatalogResult } from '../types.ts'
-import type { McpSectionFace } from './settings-controller.ts'
+import type { McpLoadingOption, McpSectionFace } from './settings-controller.ts'
 import css from './McpOptimizeSection.module.css'
 
-/** Full component props. */
+/** Full component props, plus the loading mode the page is showing. */
 export type McpOptimizeSectionProps =
   PropsRuntime<'settings.section'>
   & PropsLocale<'settings.mcpManager'>
   & InjectFace<McpSectionFace>
+  & {
+    /**
+     * The loading mode the page is showing: the one in effect, or the one a
+     * click just asked for while it is being saved. Every policy row here is read by
+     * the on-demand tools alone, which 全部加载 does not register, so under it
+     * those rows are not shown. Absent, the mode in effect is read.
+     */
+    readonly loading?: McpLoadingOption
+  }
 
 /** Localized `t` bound to this section's dictionary namespace. */
 type Translate = McpOptimizeSectionProps['t']
@@ -56,13 +64,15 @@ type CatalogFeedback = {
   readonly failed?: RefreshMcpCatalogResult['failed']
 }
 
-/** One row's save state, shown beside its control. */
-type RowState = 'idle' | 'saving' | 'saved' | 'failed'
+/**
+ * One row's save state, shown beside its control. A write that succeeds ends
+ * in silence: the control already shows the value that was asked for.
+ */
+type RowState = 'idle' | 'saving' | 'failed'
 
 /** The localized text for one row's save state. */
 function stateText(state: RowState, t: Translate): string {
   if (state === 'saving') return t('opt.state.saving')
-  if (state === 'saved') return t('opt.state.saved')
   if (state === 'failed') return t('opt.state.failed')
   return ''
 }
@@ -78,9 +88,6 @@ export function saveFailureMessage(cause: unknown, t: Translate): string {
   const detail = cause instanceof Error ? cause.message : String(cause)
   return code === 'not-writable' ? t('opt.save.notWritable') : `${t('opt.save.failed')} ${detail}`
 }
-
-/** How long a row keeps its "saved" note before the slot goes quiet again. */
-const SAVED_NOTE_MS = 2_500
 
 /**
  * Render one boolean setting row.
@@ -195,34 +202,19 @@ function NumberRow({ field, label, desc, value, min, max, disabled, state, onWri
   )
 }
 
-/**
- * Localize how long ago one catalogue record was made.
- * @param ageMs - age in milliseconds.
- * @param t - the section's translator.
- * @returns the localized age.
- */
-function ageText(ageMs: number, t: Translate): string {
-  const seconds = Math.round(ageMs / 1_000)
-  if (seconds < 60) return t('opt.catalog.age.seconds').replace('{n}', String(seconds))
-  return t('opt.catalog.age.minutes').replace('{n}', String(Math.round(seconds / 60)))
-}
-
-/** Localize the cache lifetime supplied by the server, never a user preference. */
-function retentionText(entry: McpCatalogEntryView, t: Translate): string {
-  if (entry.transport === 'stdio') return t('opt.catalog.retention.local')
-  if (entry.ttlMs === undefined) return t('opt.catalog.retention.manual')
-  return t('opt.catalog.retention.ttl').replace('{n}', String(entry.ttlMs / 1_000))
-}
-
 /** The MCP context-budget panel body. */
 export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
   const { useMcpSettings, setOptimize, catalogState, refreshCatalog, clearCatalog, t } = props
   const state = useMcpSettings(snapshot => snapshot)
+  // Under 全部加载 the Host mounts every server itself and none of the
+  // on-demand tools exist, so no policy row here reaches a request. Such rows
+  // are not shown; what they store stays and returns with the mode. The
+  // catalogue group stays: it feeds the roster's tool counts in every mode.
+  const eager = (props.loading ?? state.loading) === 'eager'
   const policy: McpOptimizeFlags = parseMcpOptimizeFlags(state.optimize)
   const disabled = !state.available || !state.writable
-  // One state per field: two writes in flight must not clear each other's note.
+  // One state per field: two writes in flight must not clear each other's state.
   const [rowStates, setRowStates] = useState<Readonly<Record<string, RowState>>>({})
-  const savedTimers = useRef(new Map<string, number>())
   const [failure, setFailure] = useState<string | null>(null)
   const [catalog, setCatalog] = useState<CatalogView>({ status: 'loading' })
   const [catalogBusy, setCatalogBusy] = useState<'refresh' | 'clear' | null>(null)
@@ -232,7 +224,8 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
   const [catalogFeedback, setCatalogFeedback] = useState<CatalogFeedback | null>(null)
   /**
    * The settled outcome of the last catalog clear, in the host's floating banner:
-   * the catalog list below can be long, so a line under it scrolls out of view
+   * the settings tab scrolls, so a line under the buttons can scroll out of
+   * view
    * exactly when the reader wants the answer. `seq` restarts the hold when the
    * same outcome is reported again.
    */
@@ -244,32 +237,18 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
     return () => {
       mounted.current = false
       catalogGeneration.current += 1
-      for (const timer of savedTimers.current.values()) clearTimeout(timer)
-      savedTimers.current.clear()
     }
   }, [])
 
   const markRow = useCallback((field: string, next: RowState): void => {
     setRowStates(previous => ({ ...previous, [field]: next }))
-    const pending = savedTimers.current.get(field)
-    if (pending !== undefined) {
-      clearTimeout(pending)
-      savedTimers.current.delete(field)
-    }
-    if (next !== 'saved') return
-    // The note is feedback for one write, not a property of the row: it goes
-    // quiet on its own so a later visit does not read a stale "saved".
-    savedTimers.current.set(field, window.setTimeout(() => {
-      savedTimers.current.delete(field)
-      setRowStates(previous => previous[field] === 'saved' ? { ...previous, [field]: 'idle' } : previous)
-    }, SAVED_NOTE_MS))
   }, [])
 
   const write = useCallback((field: string, value: unknown): void => {
     markRow(field, 'saving')
     setFailure(null)
     void setOptimize(field, value).then(
-      () => { markRow(field, 'saved') },
+      () => { markRow(field, 'idle') },
       (cause: unknown) => {
         markRow(field, 'failed')
         setFailure(saveFailureMessage(cause, t))
@@ -358,38 +337,32 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
     <div className={css.section}>
       {!state.available ? <p className={css.unavailable}>{t('unavailable')}</p> : null}
 
-      <section className={css.group}>
-        <h3 className={css.groupTitle}>{t('opt.group.search')}</h3>
-        <p className={css.groupHint}>{t('opt.group.search.hint')}</p>
-        <SwitchRow field="search" label={t('opt.search')} desc={t('opt.search.desc')} value={policy.search} state={rowState('search')} {...rowProps} />
-        <SwitchRow field="searchIndex" label={t('opt.searchIndex')} desc={t('opt.searchIndex.desc')} value={policy.searchIndex} state={rowState('searchIndex')} {...rowProps} />
-        <NumberRow
-          field="pageSize"
-          label={t('opt.pageSize')}
-          desc={t('opt.pageSize.desc')}
-          value={policy.pageSize}
-          min={MCP_PAGE_SIZE_RANGE.min}
-          max={MCP_PAGE_SIZE_RANGE.max}
-          state={rowState('pageSize')}
-          {...rowProps}
-        />
-      </section>
+      {eager ? null : (
+        <>
+          <section className={css.group}>
+            <h3 className={css.groupTitle}>{t('opt.group.search')}</h3>
+            <p className={css.groupHint}>{t('opt.group.search.hint')}</p>
+            <SwitchRow field="search" label={t('opt.search')} desc={t('opt.search.desc')} value={policy.search} state={rowState('search')} {...rowProps} />
+            <SwitchRow field="searchIndex" label={t('opt.searchIndex')} desc={t('opt.searchIndex.desc')} value={policy.searchIndex} state={rowState('searchIndex')} {...rowProps} />
+            <NumberRow
+              field="pageSize"
+              label={t('opt.pageSize')}
+              desc={t('opt.pageSize.desc')}
+              value={policy.pageSize}
+              min={MCP_PAGE_SIZE_RANGE.min}
+              max={MCP_PAGE_SIZE_RANGE.max}
+              state={rowState('pageSize')}
+              {...rowProps}
+            />
+          </section>
 
-      <section className={css.group}>
-        <h3 className={css.groupTitle}>{t('opt.group.load')}</h3>
-        <p className={css.groupHint}>{t('opt.group.load.hint')}</p>
-        <SwitchRow field="namesOnly" label={t('opt.namesOnly')} desc={t('opt.namesOnly.desc')} value={policy.namesOnly} state={rowState('namesOnly')} {...rowProps} />
-        <NumberRow
-          field="maxTools"
-          label={t('opt.maxTools')}
-          desc={t('opt.maxTools.desc')}
-          value={policy.maxTools}
-          min={MCP_MAX_TOOLS_RANGE.min}
-          max={MCP_MAX_TOOLS_RANGE.max}
-          state={rowState('maxTools')}
-          {...rowProps}
-        />
-      </section>
+          <section className={css.group}>
+            <h3 className={css.groupTitle}>{t('opt.group.load')}</h3>
+            <p className={css.groupHint}>{t('opt.group.load.hint')}</p>
+            <SwitchRow field="namesOnly" label={t('opt.namesOnly')} desc={t('opt.namesOnly.desc')} value={policy.namesOnly} state={rowState('namesOnly')} {...rowProps} />
+          </section>
+        </>
+      )}
 
       <section className={css.group} aria-label={t('opt.group.catalog')}>
         <h3 className={css.groupTitle}>{t('opt.group.catalog')}</h3>
@@ -419,23 +392,6 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
           {catalog.status === 'ready' && entries.length === 0
             ? <p className={css.catalogEmpty}>{t('opt.catalog.empty')}</p>
             : null}
-          {entries.length > 0 ? (
-            <ul className={css.catalogList}>
-              {entries.map(entry => (
-                <li key={entry.key} className={css.catalogRow}>
-                  <span className={css.catalogKey}>{entry.key}</span>
-                  <span className={css.catalogMeta}>
-                    <span>{t('opt.catalog.row').replace('{tools}', String(entry.tools)).replace('{age}', ageText(entry.ageMs, t))}</span>
-                    <span>
-                      {retentionText(entry, t)}
-                      {entry.expired ? <span className={css.catalogExpired}> · {t('opt.catalog.expired')}</span> : null}
-                      {entry.truncated ? ` · ${t('opt.catalog.truncated')}` : ''}
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
           {catalogFeedback === null ? null : (
             <div className={css.catalogFeedback} data-tone={catalogFeedback.tone} role={catalogFeedback.tone === 'error' || catalogFeedback.tone === 'warning' ? 'alert' : 'status'}>
               <p>{catalogFeedback.text}</p>
@@ -447,12 +403,16 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
         </div>
       </section>
 
-      <section className={css.group}>
-        <h3 className={css.groupTitle}>{t('opt.group.annotations')}</h3>
-        <p className={css.groupHint}>{t('opt.group.annotations.hint')}</p>
-        <SwitchRow field="annotations" label={t('opt.annotations')} desc={t('opt.annotations.desc')} value={policy.annotations} state={rowState('annotations')} {...rowProps} />
-        <SwitchRow field="hideDestructive" label={t('opt.hideDestructive')} desc={t('opt.hideDestructive.desc')} value={policy.hideDestructive} state={rowState('hideDestructive')} {...rowProps} />
-      </section>
+      {eager ? null : (
+        <>
+          <section className={css.group}>
+            <h3 className={css.groupTitle}>{t('opt.group.annotations')}</h3>
+            <p className={css.groupHint}>{t('opt.group.annotations.hint')}</p>
+            <SwitchRow field="annotations" label={t('opt.annotations')} desc={t('opt.annotations.desc')} value={policy.annotations} state={rowState('annotations')} {...rowProps} />
+            <SwitchRow field="hideDestructive" label={t('opt.hideDestructive')} desc={t('opt.hideDestructive.desc')} value={policy.hideDestructive} state={rowState('hideDestructive')} {...rowProps} />
+          </section>
+        </>
+      )}
 
       {failure === null ? null : <p className={css.failure} role="alert">{failure}</p>}
       {notice === null ? null : <Toast key={notice.seq} text={notice.text} tone="success"

@@ -44,6 +44,19 @@ describe('durable MCP catalogue', () => {
     expect(catalog.stats(1000)[0]?.expired).toBe(true)
   })
 
+  it('peeks at a record by its exact config, binding no row key and skipping a stale one', () => {
+    const catalog = new McpCatalog()
+    expect(catalog.peek(local)).toBeUndefined()
+    catalog.remember(local, record)
+    expect(catalog.peek(local)).toMatchObject({ tools: record.tools, truncated: false })
+    expect(catalog.peek({ ...local, command: 'other' } as typeof local)).toBeUndefined()
+    // Looking bound nothing: the record still reports under its fallback label.
+    expect(catalog.stats()[0]?.key).toBe('local:local')
+    catalog.remember(remote, { ...record, ttlMs: 500 }, undefined, 1000)
+    expect(catalog.peek(remote, 1500)).toBeDefined()
+    expect(catalog.peek(remote, 1501)).toBeUndefined()
+  })
+
   it('restores both local and HTTP directories with original timestamps and schemas', async () => {
     const db = storage()
     const first = new McpCatalog(db)

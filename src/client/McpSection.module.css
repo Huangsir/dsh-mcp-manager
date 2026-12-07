@@ -90,13 +90,6 @@
 
 /* A block's name. The heading is one tier above the rows it names, which is why
    it is 14/22/600 rather than the 13/20 the metadata around it uses. */
-.blockHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
-}
-
 .blockTitle {
   margin: 0;
   font: var(--dsw-font-s-14);
@@ -105,27 +98,72 @@
 
 /* ---- MCP loading mode ---- */
 
-/* The three-way choice is this block's own content, so it spans the block: the
-   segments read as the page's switch for the roster, not as a toolbar button. */
-.modeBlock {
+/* One settings row, laid out the way the Host lays out its own: the name at
+   the left end, the choice at the right end with its content width. The rule
+   under the block closes it against the group that follows. */
+.modeRow {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.modeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0 14px;
+}
+
+.modeLabel {
+  min-width: 0;
+  font: var(--dsw-font-s-14);
+  /* The same weight as the group headings under it: this row opens the page. */
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* The control keeps its width: a long name wraps in the text column instead of
+   squeezing the segments. */
+.modeControl {
+  flex: none;
+}
+
+/* What belongs to the mode on screen hangs under the row behind a guide line,
+   the way a setting that depends on another hangs under its condition. */
+.modeSub {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 14px;
+}
+
+/* How the mode on screen works: the same six points for every mode, so two
+   modes can be compared point by point. Each point is itself a small left-right
+   row — the point's name, then what the mode does there. */
+.modeFacts {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  align-items: stretch;
+  margin: 0;
 }
 
-/* The selected mode's own explanation, kept out of the segment labels so the
-   three-way control stays one 28px row. */
-.modeDesc {
+.modeFact {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.modeTerm {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.modeDetail {
   margin: 0;
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-secondary);
-}
-
-.modeStatus {
-  margin: 0;
-  font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
 }
 
 /* ---- Roster header ---- */
@@ -253,8 +291,17 @@
 
 .rosterBlock > .listHead,
 .rosterBlock > .globalCallout,
-.rosterBlock > .listFilters {
+.rosterBlock > .listFilters,
+.rosterBlock > .filterScope {
   flex: none;
+}
+
+/* What the agent filter means, right under the filters it explains: the same
+   quiet metadata tier as the count above them. */
+.filterScope {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* Reserve the rail in the shell's existing right inset, not in the card width.
@@ -378,6 +425,17 @@
   min-width: 0;
 }
 
+/* The name line: the server's name, then how many tools it published. The
+   count never wraps and never pushes the name off the line; a name too long
+   to share it wraps first, because a name may break anywhere. */
+.mcpTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
 .mcpName {
   font: var(--dsw-font-s-14);
   font-weight: 600;
@@ -385,51 +443,28 @@
   overflow-wrap: anywhere;
 }
 
-/* The description at rest is content, not an empty field: it is the one
-   user-written text that reaches the model, so an unset one offers the action
-   instead of showing a placeholder on every row of the roster. */
+/* Metadata, in the description's own quiet colour: what the server published,
+   or that it has not been read. Tabular figures keep one row's count from
+   jittering against the next when the roster refreshes. */
+.toolCount {
+  flex: none;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The description at rest is content, not a field: it is the one user-written
+   text that reaches the model, and like everything else about the row it is
+   edited in the row's editor. An unset one says so where the text would be. */
 .descText {
-  appearance: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
   color: var(--dsw-alias-label-tertiary);
   font: var(--dsw-font-xxs-12);
   text-align: left;
   overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-.descText:hover {
-  color: var(--dsw-alias-label-secondary);
 }
 
 .descText[data-empty='true'] {
-  color: var(--dsw-alias-label-dimmed);
-}
-
-.descText:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* Only while it is being edited, so the field is bounded by its own text. */
-.mcpDesc {
-  box-sizing: border-box;
-  width: 100%;
-  height: 28px;
-  margin: 0;
-  padding: 0 8px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xxs-12);
-  overflow-wrap: anywhere;
-}
-
-.mcpDesc::placeholder {
   color: var(--dsw-alias-label-dimmed);
 }
 
@@ -446,17 +481,6 @@
 .descOver {
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-state-warn-label);
-}
-
-/* One description save's state line: saving, saved, or why it failed. */
-.descState {
-  font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-tertiary);
-  margin: 0;
-}
-
-.descState[data-state='failed'] {
-  color: var(--dsw-alias-state-error-primary);
 }
 
 .mcpRight {
@@ -603,6 +627,9 @@
 /* The default card is 380px wide, which fits neither the JSON spec nor a tool
    listing with names and descriptions; widen it beyond the reading dialogs. */
 .mcpEditorDialog {
+  /* The body's height budget, stated once: the body and the tool listing
+     inside it both take their limit from it. */
+  --mcp-editor-body-max: min(70dvh, 640px);
   box-sizing: border-box;
   width: min(640px, 100%);
 }
@@ -610,7 +637,7 @@
 /* Modal content budget: the dialogs scroll internally instead of growing the
    page, and the action row keeps its own separator. */
 .mcpEditorContent {
-  max-height: min(70dvh, 640px);
+  max-height: var(--mcp-editor-body-max);
   overflow: auto;
 }
 
@@ -717,9 +744,7 @@
 .rosterSearch:focus-visible,
 .mcpFilterSelect:focus-visible,
 .formSelect:focus-visible,
-.formJson:focus-visible,
-.mcpDesc:focus-visible,
-.descText:focus-visible {
+.formJson:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
@@ -750,13 +775,28 @@
   margin-left: auto;
 }
 
+/* The listing takes what is left of the dialog's scrolling region. Above it,
+   inside that same region, sit the dialog header (58px), its description (22px)
+   and the body's top margin (20px), then the tabs (42px), the count row (28px)
+   and the explanation (18px), with three 12px gaps between the last three and
+   the listing: 224px in all. A listing at this height scrolls inside itself
+   and nothing else moves; a notice line under the explanation makes the region
+   scroll by that one line. */
 .toolsList {
-  max-height: 220px;
+  max-height: calc(var(--mcp-editor-body-max) - 224px);
   overflow: auto;
   padding: 4px;
   border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
+}
+
+/* Why the listing on screen is not the whole server: the walk repeated itself
+   or ran past its page budget, so the end of the list was never reached. */
+.toolsNotice {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-state-warn-label);
 }
 
 .toolRow {
@@ -770,6 +810,14 @@
 
 .toolRow:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* A row with no checkbox in it is for reading: no pointer, no hover tint, so
+   it does not read as something that can be clicked. */
+.toolRowStatic,
+.toolRowStatic:hover {
+  cursor: default;
+  background: none;
 }
 
 .toolName {
@@ -871,6 +919,25 @@
     margin-left: 0;
   }
 
+  /* Stacked, the name sits above the choice instead of beside it, and the
+     choice takes the row's whole width. */
+  .modeHead {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .modeControl {
+    align-self: stretch;
+  }
+
+  /* Stacked, each point reads as a labeled paragraph rather than a narrow
+     two-column row. */
+  .modeFact {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
   .mcpRow {
     flex-direction: column;
     align-items: stretch;
@@ -903,7 +970,6 @@
 
 /* iOS zooms the viewport when a focused text field renders below 16px. */
 @media (max-width: 600px) {
-  .mcpDesc,
   .rosterSearch,
   .mcpFilterSelect,
   .formSelect,

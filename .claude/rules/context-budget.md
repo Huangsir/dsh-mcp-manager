@@ -67,9 +67,13 @@ what they do without loading a server, and call \`mcp_load\` …`。
 
 - **`mcp_search` 只在 `search` 打开时注册**,所以 `index.ts` 用 `mcpRegistrationKey(policy)` 参与"是否重建注册"的
   判断(与加载模式同一条 `external.transition` 路径)。**其余策略字段一律在调用点读活值**,不要为它们重建注册。
-- **`listAllTools(client, maxTools)` 是唯一的发现入口。** 游标按规范当**不透明字符串**:空串是合法游标,
-  只有 `nextCursor === undefined` 才是结束(写成 `if (!next)` 会静默丢掉第二页);页数封顶 `MAX_TOOL_PAGES=64`,
-  采集量封顶 `maxTools`,被截断时结果带 `truncated: true`。
+- **`listAllTools(client)` 是唯一的发现入口,读的就是整台服务器**(2026-12-07 用户要求「tool/list 就是要拉全部的
+  tools 下来…不能不全」,见 D44;`optimize.maxTools`、`MCP_TOOL_LISTING_MAX` 与 64 页封顶已删)。
+  游标按规范当**不透明字符串**:空串是合法游标,只有 `nextCursor === undefined` 才是结束(写成 `if (!next)` 会静默丢掉第二页)。
+  **没有任何工具数上限**:一页页读到末尾,页的大小由服务器定。只为「翻页不结束」提前停并带 `truncated: true`:游标绕回
+  已经跟过的那个、非空的一页里没有没收过的工具名、或跟满 512 页(`MAX_TOOL_PAGES`,防「每页都有新东西」的坏服务器把遍历
+  拖死;空页后面还有游标的照常继续跟)。同名的工具只收一次(D53):重名会让动态插入的注册直接抛错,编辑器的工具页签
+  也会冒出两个同名勾选框。目录记录不再按 2000 个工具校验(存储的 32 MiB 字节上限保留)。
 - **全部工具目录进 SQLite**：stdio 与 HTTP/SSE 统一以工具公开定义 + SHA-256配置摘要存入宿主 home/cache 下 profile 隔离的 catalog.sqlite（摘要只含该行声明的配置，**不含宿主 `process.env` / `process.cwd()`**，否则重启换环境就会长出同名重复记录）。不读旧JSON、不双写、不保留云端memory-only流程。探测成功须 await flush；配置声明单独保存，失败探测不挡保存。
 - **新鲜度只有服务器声明**：删除catalogTtlMs设置、默认值、范围、控件和文案。本地stdio不按时间过期；HTTP有ttlMs时按该值过期、下一次检索限并发重新发现（即使searchIndex关闭）；HTTP无TTL长期保留，显式refreshCatalog只刷新当前启用HTTP/SSE、不spawn本地。通知list_changed依旧invalidate对应数据库记录；clear全部目录并await flush，epoch+DB generation防旧发现回写。
 - **`searchIndex` 只控制尚无目录的冷发现**（3并发、8秒预算）；关闭时仍允许刷新已知过期HTTP，未知服务器以pending返回。缓存必须先按当前允许行与连接摘要检索，不能从数据库恢复凭据或调用授权。
@@ -78,6 +82,7 @@ what they do without loading a server, and call \`mcp_load\` …`。
 - **注解是策略输入,不是承诺。** `hideDestructive` 只认显式 `destructiveHint: true`(规范里缺省值是 true,
   按缺省处理会把没有注解的服务器整台藏掉);`annotations` 只把服务器**真的声明过**的提示带进列表。
 - **策略是同一个设置页的「上下文」页签**(2026-10-16 起,不再是独立的 `settings.section`),复用同一个 controller
-  与 inject face。它按字段 merge 写 `optimize` 开映射,每个字段有自己的保存中/已保存状态(按字段存,不用单个
-  `savingField`,否则两个字段同时写会互相清掉提示;「已保存」2.5 秒后自动消失)。目录状态位于**工具目录缓存标题下同组**,没有TTL偏好行；纯状态读取 `catalogState`、显式服务器刷新 `refreshCatalog`、全量清空 `clearCatalog` 三个 Remote(注意:新增 Remote 要三处齐,
+  与 inject face。它按字段 merge 写 `optimize` 开映射,每个字段有自己的保存状态(按字段存,不用单个
+  `savingField`,否则两个字段同时写会互相清掉状态;只有「保存中」与「保存失败」,写成功后归于空白、不显示「已保存」—— 2026-12-07 用户要求,见 D45)。目录状态位于**工具目录缓存标题下同组**,只报两个总数(「已缓存 N 台服务器 / M 个工具」),**不逐台列出**
+   (2026-12-07 用户要求,见 D51;逐台的 key、工具数、时间、缓存方式、「已过期」「目录不完整」标记随之删去),没有TTL偏好行；纯状态读取 `catalogState`、显式服务器刷新 `refreshCatalog`、全量清空 `clearCatalog` 三个 Remote(注意:新增 Remote 要三处齐,
   见「Typert Remote」)。策略解析复用 `src/mcp-optimize.ts`,**不要在浏览器侧再写一份默认值**,否则两侧会漂移。

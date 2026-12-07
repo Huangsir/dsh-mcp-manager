@@ -24,12 +24,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { rootOf } from './root-context.ts'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { MCP_CLIENT_MODULE, findEntryRows, presetLeafId, readEntryListRowsSync, writableGlobalIncludes } from './mcp-authoring.ts'
-import type { GateMount, McpGlobalRow } from './mcp-gate.ts'
+import { mcpRowKey, type GateMount, type McpGlobalRow } from './mcp-gate.ts'
 import { declaredMcpRows } from './mcp-allowance.ts'
-import { storedCredentialKeys } from './mcp-config.ts'
+import { rowServerName, storedCredentialKeys } from './mcp-config.ts'
 import { diagnoseRowConfig } from './mcp-diagnostics.ts'
 import { listPresetDeclarations } from './preset-source.ts'
-import type { ListMcpsResult, McpFiberPhase, McpRosterPreset, McpRosterRow, McpRowReadOnly } from './types.ts'
+import type { ListMcpsResult, McpFiberPhase, McpRosterPreset, McpRosterRow, McpRosterToolCount, McpRowReadOnly, McpTarget } from './types.ts'
 
 /**
  * Runtime mirror of Cordis's cross-package `FiberState` enum; the values are the
@@ -55,6 +55,8 @@ interface RosterLoaderEntry {
 
 /** One MCP row found in a composition, before it is projected for the section. */
 interface RosterRowSource {
+  /** The plane the row lives on, and the preset that owns it. */
+  readonly target: McpTarget
   readonly entryId: string | null
   readonly options: EntryOptions
   readonly live: boolean
@@ -62,6 +64,16 @@ interface RosterRowSource {
   readonly state: number | undefined
   /** The preload gate holds this row back before its plugin ever runs. */
   readonly held?: boolean
+}
+
+/** How a reader that already holds a row's tool count is asked about it. */
+export interface RosterRowAddress {
+  /** The settings-page row key, which is also the key a session loads under. */
+  readonly key: string
+  /** The row's namespace. */
+  readonly serverName: string
+  /** The row config as the Loader holds it, of unknown shape. */
+  readonly config: unknown
 }
 
 /**
@@ -88,11 +100,23 @@ function phaseOf(state: number | undefined, held = false): McpFiberPhase {
   }
 }
 
-/** Project one source row onto the row the settings section renders. */
-function rosterRow(source: RosterRowSource): McpRosterRow {
+/**
+ * Project one source row onto the row the settings section renders.
+ * @param source - the row as the composition declares or mounts it.
+ * @param toolCountOf - reader of the tool count the Host already holds, when
+ *   the section shows one. It is asked synchronously and connects to nothing.
+ * @returns the roster row.
+ */
+function rosterRow(source: RosterRowSource, toolCountOf?: (row: RosterRowAddress) => McpRosterToolCount | undefined): McpRosterRow {
   const configIssue = diagnoseRowConfig(source.options.config)
+  const rowId = presetLeafId(source.entryId ?? '')
+  const serverName = rowServerName(source.options.config, rowId)
+  const toolCount = toolCountOf?.({ key: mcpRowKey(source.target, rowId), serverName, config: source.options.config })
   return {
     entryId: source.entryId,
+    // The namespace comes from the row config; the entry id above stays the
+    // row's address, so a rename changes what the model sees and nothing else.
+    serverName,
     moduleName: source.options.name,
     enabled: source.enabled,
     // Preset rows are always writable: the profile patch that declares the
@@ -103,6 +127,7 @@ function rosterRow(source: RosterRowSource): McpRosterRow {
     // credentials to edit, and credential values never leave the Host.
     secretKeys: storedCredentialKeys(source.options.config),
     ...configIssue.length === 0 ? {} : { configIssue },
+    ...toolCount === undefined ? {} : { toolCount },
   }
 }
 
@@ -125,6 +150,8 @@ function isMcpRow(options: EntryOptions): boolean {
  *   A global row lives inside the include's tree, not at the Loader root, so
  *   this is the only read that finds it; the root entry list is the fallback for
  *   a composition that mounts an mcp-client row directly.
+ * @param toolCountOf - reader of the tool count the Host already holds for a
+ *   row. Optional: a read that shows no count asks nothing.
  * @returns the global rows, every declared preset with its rows, and whether the
  *   global plane accepts writes.
  */
@@ -133,6 +160,7 @@ export function readMcpRoster(
   mountReader: (within?: unknown) => readonly GateMount[],
   heldEntryIds: readonly string[] = [],
   globalRows: readonly McpGlobalRow[] = [],
+  toolCountOf?: (row: RosterRowAddress) => McpRosterToolCount | undefined,
 ): ListMcpsResult {
   const held = new Set(heldEntryIds)
   const loader = ctx.get('loader') as { entries(): Iterable<RosterLoaderEntry> } | undefined
@@ -169,6 +197,7 @@ export function readMcpRoster(
   for (const row of globalRows) {
     composedGlobals.add(row.entryId)
     entries.push(globalRow(rosterRow({
+      target: { scope: 'global' },
       entryId: row.entryId,
       // The composed projection carries the row's own config, which is what the
       // settings page reads for its credential fields and its "not configured"
@@ -179,7 +208,7 @@ export function readMcpRoster(
       enabled: row.enabled,
       state: row.mounted ? FIBER_STATE.ACTIVE : undefined,
       held: row.held,
-    })))
+    }, toolCountOf)))
   }
   if (loader !== undefined) {
     for (const entry of loader.entries()) {
@@ -189,12 +218,13 @@ export function readMcpRoster(
       // which is what the composed projection exists to prevent.
       if (!isMcpRow(entry.options) || composedGlobals.has(presetLeafId(entry.id))) continue
       entries.push(globalRow(rosterRow({
+        target: { scope: 'global' },
         entryId: presetLeafId(entry.id),
         options: entry.options,
         live: true,
         enabled: entry.options.disabled !== true,
         state: entry.fiber?.state,
-      })))
+      }, toolCountOf)))
     }
   }
 
@@ -212,8 +242,10 @@ export function readMcpRoster(
     const mount = mounts.find(candidate => candidate.presetId === presetId)
     const sources: RosterRowSource[] = []
     const declaredRowsForMount = declaration?.rows ?? mount?.declaration ?? []
+    const target: McpTarget = { scope: 'preset', agentPreset: presetId }
     if (mount === undefined) {
       for (const row of declaredMcpRows(declaredRowsForMount, MCP_CLIENT_MODULE)) sources.push({
+        target,
         entryId: typeof row.options.id === 'string' && row.options.id !== '' ? row.options.id : null,
         options: row.options, live: false, enabled: row.enabled, state: undefined,
       })
@@ -232,6 +264,7 @@ export function readMcpRoster(
           row.evaluate?.bind(row),
         ).find(candidate => presetLeafId(candidate.options.id) === leaf)
         sources.push({
+          target,
           entryId: leaf,
           options: row.options,
           live: true,
@@ -244,7 +277,7 @@ export function readMcpRoster(
     return {
       id: presetId,
       ...declaration?.name === undefined ? {} : { name: declaration.name },
-      rows: sources.map(rosterRow),
+      rows: sources.map(source => rosterRow(source, toolCountOf)),
     }
   })
 

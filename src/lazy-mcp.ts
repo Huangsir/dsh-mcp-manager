@@ -27,8 +27,10 @@
  *
  * The connection itself belongs to neither mode and to no session: it lives in
  * the host-level pool (`mcp-pool.ts`) until the last session that loaded it
- * releases its claim. A second session loading the same server reuses that
- * connection instead of paying for another process, which is also why this
+ * releases its claim — or, for a stdio row that asks for it, until it has sat
+ * unused for its quiet period, in which case the next call starts the server
+ * again. A second session loading the same server reuses that live connection
+ * instead of paying for another process, which is also why this
  * module never mounts the harness's `mcp-client` plugin: that plugin connects
  * once per scope, so a per-session mount would mean a per-session process.
  * Tool definitions still come from the harness's own
@@ -46,7 +48,8 @@
  * - **`tools/list` is walked cursor by cursor.** The SDK's `listTools` returns
  *   one page, the spec makes the page size the server's choice, and defines
  *   end-of-list as a missing `nextCursor` — an empty string is a valid cursor.
- *   {@link listAllTools} follows that contract up to a cap.
+ *   {@link listAllTools} follows that contract to the end of the list: what a
+ *   session loads is every tool the server publishes.
  * - **A query narrows a load.** `mcp_load` with `query` (or `tool`) admits only
  *   the matching tools, which is the client-side half of the progressive
  *   discovery the MCP client best-practices guide prescribes.
@@ -88,9 +91,10 @@ import {
   type LazyTool,
   type McpCarrier,
   type McpToolAdapter,
+  type McpToolInvoker,
   type ToolRegistry,
 } from './mcp-carrier.ts'
-import { mcpEntryConfig, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
+import { mcpEntryConfig, rowServerName, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
 import { describeMcpConfigIssues, diagnoseRowConfig } from './mcp-diagnostics.ts'
 import type { McpPreloadGate } from './mcp-gate.ts'
 import { mcpRowKey } from './mcp-gate.ts'
@@ -160,7 +164,16 @@ interface McpClientModule {
 interface LoadedView {
   readonly rowKey: string
   readonly carrier: 'native' | 'proxy'
-  readonly connection: PooledConnection
+  /**
+   * The pooled connection this view calls. Re-pointed when the pool replaces
+   * it: a stdio server may be stopped for sitting unused and started again by
+   * the next call, and the release of this view's claim must reach the process
+   * that is actually running.
+   */
+  connection: PooledConnection
+  /** The pool identity and the config the view's connection was opened with. */
+  readonly poolKey: PoolKey
+  readonly config: McpEntryConfig
   /** The pool claim token this view holds on its connection; released with it. */
   readonly claimId: string
   /** Rules this view was admitted with; a re-sync recomputes the same set. */
@@ -170,7 +183,7 @@ interface LoadedView {
   hidden: number
   /** Live registrations by public name; empty under `proxy`. */
   definitions: Map<string, () => void>
-  /** Whether the server's own listing was cut short by the collection cap. */
+  /** Whether the server's own listing could not be read to its end. */
   truncated: boolean
   /** The subset this view was loaded with, or undefined when it took everything. */
   admits?: ToolNarrowing
@@ -221,12 +234,15 @@ export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: Exter
   // joined on the leaf id the gate reports.
   const globals = new Set<string>()
   for (const row of gate.globalRows?.() ?? []) {
-    globals.add(row.entryId)
+    // Two names, kept apart everywhere: the entry id addresses the row and
+    // keys its settings; the config's namespace is what the model loads it by.
+    const rowId = row.entryId
+    globals.add(rowId)
     rows.push({
       target: { scope: 'global' },
       entryId: row.entryId,
-      serverName: row.entryId,
-      key: mcpRowKey({ scope: 'global' }, row.entryId),
+      serverName: rowServerName(row.config, rowId),
+      key: mcpRowKey({ scope: 'global' }, rowId),
       scopeLabel: 'global',
       enabled: row.enabled,
       ...(row.held ? { held: true } : {}),
@@ -237,7 +253,7 @@ export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: Exter
       entries(): Iterable<{
         id: string
         disabled?: boolean
-        options: { name?: string; group?: boolean; disabled?: boolean }
+        options: { name?: string; group?: boolean; disabled?: boolean; config?: unknown }
       }>
     }
     | undefined
@@ -248,26 +264,26 @@ export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: Exter
   const held = new Set(gate.suppressedEntryIds?.() ?? [])
   for (const entry of loader?.entries() ?? []) {
     if (entry.options.group === true || entry.options.name !== MCP_CLIENT_MODULE) continue
-    const serverName = leafId(entry.id)
+    const rowId = leafId(entry.id)
     // The same row answers to its qualified id and its leaf id; comparing the
     // raw ids would report it twice.
-    if (globals.has(serverName)) continue
+    if (globals.has(rowId)) continue
     rows.push({
       target: { scope: 'global' },
       entryId: entry.id,
-      serverName,
-      key: mcpRowKey({ scope: 'global' }, serverName),
+      serverName: rowServerName(entry.options.config, rowId),
+      key: mcpRowKey({ scope: 'global' }, rowId),
       scopeLabel: 'global',
-      enabled: entry.options.disabled !== true || held.has(serverName),
+      enabled: entry.options.disabled !== true || held.has(rowId),
     })
   }
   const revisions = gate.presetRows?.() ?? []
   for (const preset of revisions) {
     for (const row of preset.rows) {
-      const serverName = leafId(row.entryId)
+      const rowId = leafId(row.entryId)
       const target: McpTarget = { scope: 'preset', agentPreset: preset.presetId }
       rows.push({
-        target, entryId: row.entryId, serverName, key: mcpRowKey(target, serverName),
+        target, entryId: row.entryId, serverName: rowServerName(row.config, rowId), key: mcpRowKey(target, rowId),
         scopeLabel: `preset ${preset.presetId}`, enabled: row.allowed,
         ...(preset.scope === undefined ? {} : { presetScope: preset.scope }), presetConfig: row.config,
       })
@@ -306,8 +322,16 @@ function toolNamesFor(tools: ToolRegistry, agentCtx: Context, serverName: string
   return tools.schemas(external ? external.scopeOf(agentCtx) : scopeOf(agentCtx)).map(schema => schema.name).filter(name => name.startsWith(prefix))
 }
 
-/** How many `tools/list` pages one discovery walk follows before it gives up. */
-const MAX_TOOL_PAGES = 64
+/**
+ * How many `tools/list` pages one discovery walk follows before it accepts that
+ * the server's list has no end.
+ *
+ * The page size is the server's own choice, so this is not a limit on tools: a
+ * listing that needs this many pages is not a real server's, while a broken one
+ * that answers every request with "one more page" is stopped by it instead of
+ * being followed forever.
+ */
+const MAX_TOOL_PAGES = 512
 
 /** How many servers one search may connect at once while indexing them. */
 const SEARCH_INDEX_CONCURRENCY = 3
@@ -319,61 +343,78 @@ const SEARCH_INDEX_TIMEOUT_MS = 8_000
 export interface McpDiscovery {
   /** The tools that were collected, in the server's own order. */
   readonly tools: readonly LazyTool[]
-  /** Whether the walk stopped at a cap or page budget instead of end-of-list. */
+  /**
+   * Whether the walk stopped before end-of-list. It stops for one reason only:
+   * the server's pages never end (see {@link listAllTools}), so what was
+   * collected is not everything the server publishes.
+   */
   readonly truncated: boolean
   /** The server's own freshness hint for the listing, when it published one. */
   readonly ttlMs?: number
 }
 
 /**
- * Walk every page of one server's `tools/list`.
+ * Walk every page of one server's `tools/list` to its end.
  *
  * The spec makes the page size the server's business and defines end-of-list as
  * a missing `nextCursor`; an empty string is a valid cursor and must be passed
- * back rather than read as the end. The walk stops at `maxTools` or at
- * {@link MAX_TOOL_PAGES}, and reports that it did, so a listing can say it saw
- * only part of what the server publishes.
+ * back rather than read as the end. Nothing is skipped and nothing is capped:
+ * however many pages it takes, the result is the whole listing, because what a
+ * session may call and what the settings page lets the user tick must be the
+ * same complete set. Each name appears once, even when a server lists it twice.
+ *
+ * The walk stops early only for a server whose pages never end, and then says
+ * so through `truncated`: a cursor it was already handed (the pages go round in
+ * a circle), a page that only repeats tools the walk has collected (new cursors,
+ * nothing new behind them), or {@link MAX_TOOL_PAGES} pages followed with the
+ * server still offering another. An empty page with a cursor after it is not a
+ * sign of any of these, so the walk keeps going. Without these stops a server
+ * whose pages never end would keep the walk forever.
  * @param client - the connected SDK client.
- * @param maxTools - how many tools the walk may collect.
- * @returns the collected tools, whether the walk was cut short, and the
+ * @returns the collected tools, whether the walk reached end-of-list, and the
  *   server's `ttlMs` hint when it sent one.
  */
-export async function listAllTools(client: LazyClient, maxTools: number): Promise<McpDiscovery> {
+export async function listAllTools(client: LazyClient): Promise<McpDiscovery> {
   const tools: LazyTool[] = []
+  const names = new Set<string>()
+  const followed = new Set<string>()
   let cursor: string | undefined
   let ttlMs: number | undefined
-  for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+  for (let read = 1; ; read += 1) {
     const listed = await client.listTools(cursor === undefined ? undefined : { cursor })
     if (listed.ttlMs !== undefined && Number.isFinite(listed.ttlMs) && listed.ttlMs >= 0) {
       ttlMs = ttlMs === undefined ? listed.ttlMs : Math.min(ttlMs, listed.ttlMs)
     }
-    let full = false
-    for (const tool of listed.tools ?? []) {
-      if (tools.length >= maxTools) {
-        full = true
-        break
-      }
+    const page: readonly LazyTool[] = listed.tools ?? []
+    let novel = false
+    for (const tool of page) {
+      // A name the walk already holds is not collected twice: a server that
+      // repeats a page is reported below as unfinished, not turned into a
+      // listing with two tools of the same name, which native registration
+      // refuses and the editor cannot key.
+      if (names.has(tool.name)) continue
+      names.add(tool.name)
       tools.push(tool)
+      novel = true
     }
     const next = listed.nextCursor
-    if (full || next === undefined) {
-      return { tools, truncated: full, ...ttlMs === undefined ? {} : { ttlMs } }
+    if (next === undefined) return { tools, truncated: false, ...ttlMs === undefined ? {} : { ttlMs } }
+    if (followed.has(next) || (page.length > 0 && !novel) || read >= MAX_TOOL_PAGES) {
+      return { tools, truncated: true, ...ttlMs === undefined ? {} : { ttlMs } }
     }
+    followed.add(next)
     cursor = next
   }
-  return { tools, truncated: true, ...ttlMs === undefined ? {} : { ttlMs } }
 }
 
 /**
  * Connect one configured server through the MCP SDK without registering anything.
  * @param config - the row's resolved transport and namespace.
- * @param options - the discovery budget; `maxTools` defaults to the policy's cap.
- * @returns the connected client and the tools the server published. The caller
+ * @returns the connected client and the server's whole tool listing. The caller
  *   owns the client and must close it.
  */
 export async function connectLazy(
   config: McpEntryConfig,
-  options: { readonly maxTools?: number } = {},
 ): Promise<{ client: LazyClient; tools: readonly LazyTool[]; truncated: boolean; ttlMs?: number }> {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js') as {
     Client: new (info: { name: string; version: string }) => LazyClient & { connect(transport: unknown): Promise<void> }
@@ -404,7 +445,7 @@ export async function connectLazy(
   const client = new Client({ name: '@guowenzhang/dsh-mcp-manager', version: '0.1' })
   try {
     await client.connect(transport)
-    return { client, ...(await listAllTools(client, options.maxTools ?? MCP_OPTIMIZE_DEFAULTS.maxTools)) }
+    return { client, ...(await listAllTools(client)) }
   } catch (error) {
     await client.close().catch(() => {})
     throw error
@@ -421,17 +462,15 @@ export async function connectLazy(
  * background anyway, its child process outliving the call forever. A connect
  * that loses the race is closed as soon as it settles.
  * @param config - the row's resolved transport and namespace.
- * @param options - the discovery budget; `maxTools` defaults to the policy's cap.
  * @param budgetMs - how long to wait for the server to answer.
  * @returns the connected client and the tools the server published. The caller
  *   owns the client and must close it.
  */
 export async function connectLazyWithin(
   config: McpEntryConfig,
-  options: { readonly maxTools?: number },
   budgetMs: number,
 ): Promise<{ client: LazyClient; tools: readonly LazyTool[]; truncated: boolean; ttlMs?: number }> {
-  const pending = connectLazy(config, options)
+  const pending = connectLazy(config)
   try {
     return await withBudget(pending, budgetMs)
   } catch (error) {
@@ -640,6 +679,47 @@ export function registerMcpTools(
   }
 
   /**
+   * Run one upstream tool call for a session's view, on a connection that is
+   * running.
+   *
+   * The pool may have stopped the server on purpose — the row asks for a stop
+   * after a quiet period or after every call — so the call first asks for the
+   * live connection and starts the server again when it is down. Every session
+   * still naming the connection that was replaced is moved to the new one:
+   * they share one claim set, and their later release has to close the process
+   * that is running rather than one that already stopped.
+   * @param view - the session's live view of one row.
+   * @param name - the tool's upstream name.
+   * @param args - the arguments to send.
+   * @param signal - the caller's cancellation signal.
+   * @returns the raw MCP result.
+   */
+  const callUpstream = async (
+    view: LoadedView,
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    const live = await pool.acquire(view.poolKey, view.config)
+    if (live !== view.connection) {
+      // The pointer that is replaced here is captured first: `view` is one of
+      // the holders below, and moving it before the walk would leave every
+      // other session that shared the stopped connection on the dead one.
+      const previous = view.connection
+      for (const perAgent of views.values()) {
+        for (const holder of perAgent.values()) {
+          if (holder.connection === previous) holder.connection = live
+        }
+      }
+    }
+    return await pool.callTool(live, { name, arguments: args }, signal)
+  }
+
+  /** Where a native view's definitions forward a call to: its own view, read at call time. */
+  const invokerOf = (view: LoadedView): McpToolInvoker => (name, args, options) =>
+    callUpstream(view, name, args, options.signal)
+
+  /**
    * Release one session's claim on one server: its own registrations first, then
    * the pool, which closes the connection only when no session holds it.
    */
@@ -739,7 +819,7 @@ export function registerMcpTools(
     view.definitions = swapNativeTools(
       registry,
       view.definitions,
-      nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, view.connection.client),
+      nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, invokerOf(view)),
     )
   }
 
@@ -853,7 +933,7 @@ export function registerMcpTools(
     view.definitions = swapNativeTools(
       registry,
       view.definitions,
-      nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, view.connection.client),
+      nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, invokerOf(view)),
     )
     view.tools = selection.visible
     view.hidden = selection.hidden
@@ -869,12 +949,12 @@ export function registerMcpTools(
     name: 'mcp_load',
     description: onDemandMode === 'lazy'
       ? 'Start one of the MCP servers listed in your system prompt for THIS session and add its tools to this '
-        + 'session. The server then stays running and other sessions reuse the same process. Call the tools you need '
+        + 'session. Other sessions reuse the same server process. Call the tools you need '
         + 'afterwards with `mcp_call`, passing the server name and tool name from this result. Pass `query` to add only '
         + 'the tools that match, `tool` to add exactly one tool and get its argument schema, and `cursor`/`limit` to '
         + 'page through a long listing. Only the tools this result reports are callable.'
       : 'Start one of the MCP servers listed in your system prompt for THIS session and add its tools to the '
-        + 'request. The server then stays running and other sessions reuse the same process. Pass `query` to add only '
+        + 'request. Other sessions reuse the same server process. Pass `query` to add only '
         + 'the tools that match, `tool` to add exactly one tool and get its argument schema, and `cursor`/`limit` to '
         + 'page through a long listing. Only the tools this result reports are callable.',
     parameters: {
@@ -928,7 +1008,8 @@ export function registerMcpTools(
           truncated: {
             type: 'boolean',
             required: true,
-            description: 'The server\'s own tool list was cut short by the configured collection cap.',
+            description: 'The server\'s own tool list could not be read to its end: its pages never finished, '
+              + 'so the tools collected are not all that it publishes.',
           },
           nextCursor: {
             type: 'string',
@@ -987,8 +1068,8 @@ export function registerMcpTools(
             ? `This call widened the session's view of "${value.server}": ${value.loaded} tool(s) are callable now.`
             : '',
           value.truncated
-            ? 'The server publishes more tools than this session collects; the tools beyond that cap are not '
-              + 'collected anywhere and a `query` cannot reach them — raise the collection cap to see more.'
+            ? 'This server\'s tool list could not be read to its end (its pages never finished), so the tools '
+              + 'collected here are not all that it publishes.'
             : '',
         ].filter(line => line !== '').join('\n'),
       }],
@@ -1105,14 +1186,29 @@ export function registerMcpTools(
         await pool.release(connection, claimId)
         throw new Error('mcp_load requires the tools service')
       }
-      let definitions = new Map<string, () => void>()
+      // Built before it is published below: a parallel load that won the race
+      // undoes these registrations again.
+      const view: LoadedView = {
+        rowKey: row.key,
+        carrier,
+        connection,
+        poolKey: key,
+        config,
+        claimId,
+        filter,
+        tools: selection.visible,
+        hidden: selection.hidden,
+        truncated: connection.truncated,
+        definitions: new Map<string, () => void>(),
+        ...narrowing === undefined ? {} : { admits: narrowing },
+      }
       if (carrier === 'native') {
         try {
           const adapter = await resolveAdapter()
-          definitions = swapNativeTools(
+          view.definitions = swapNativeTools(
             registry,
             new Map(),
-            nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, connection.client),
+            nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, invokerOf(view)),
           )
         } catch (error) {
           await pool.release(connection, claimId)
@@ -1126,8 +1222,8 @@ export function registerMcpTools(
       // registrations and claim instead of silently clobbering the winner.
       const won = viewsFor(agent.id).get(serverName)
       if (won !== undefined) {
-        for (const dispose of [...definitions.values()].reverse()) dispose()
-        definitions.clear()
+        for (const dispose of [...view.definitions.values()].reverse()) dispose()
+        view.definitions.clear()
         await pool.release(connection, claimId)
         const widening = narrowing === undefined ? widenToWhole(won) : widen(won, narrowing)
         if (widening) await reregister(agent.id, serverName, won)
@@ -1138,18 +1234,6 @@ export function registerMcpTools(
           policy,
           () => toolNamesFor(tools, agent.ctx, serverName, external),
         )
-      }
-      const view: LoadedView = {
-        rowKey: row.key,
-        carrier,
-        claimId,
-        connection,
-        filter,
-        tools: selection.visible,
-        hidden: selection.hidden,
-        truncated: connection.truncated,
-        definitions,
-        ...narrowing === undefined ? {} : { admits: narrowing },
       }
       viewsFor(agent.id).set(serverName, view)
       bindAgentScope(agent)
@@ -1306,11 +1390,7 @@ export function registerMcpTools(
             const config = configs.get(row.key)
             if (config === undefined) return
             const epoch = requestEpoch
-            const { client, tools: listed, truncated, ttlMs } = await connectLazyWithin(
-              config,
-              { maxTools: policy.maxTools },
-              SEARCH_INDEX_TIMEOUT_MS,
-            )
+            const { client, tools: listed, truncated, ttlMs } = await connectLazyWithin(config, SEARCH_INDEX_TIMEOUT_MS)
             try {
               const discovery = { tools: listed, truncated, ...ttlMs === undefined ? {} : { ttlMs } }
               remember(row.key, discovery, config, epoch)
@@ -1341,7 +1421,6 @@ export function registerMcpTools(
         const byRules = filterMcpTools(entry.tools, readers.filterFor(row.key)).visible
         const admitted = applyAnnotationPolicy(byRules, policy).visible
         for (const tool of matchTools(admitted, query)) {
-          if (hits.length >= policy.maxTools) break
           hits.push({
             server: row.serverName,
             tool: tool.name,
@@ -1409,10 +1488,7 @@ export function registerMcpTools(
           + 'call mcp_load to list the tools this session may call, or mcp_load that one tool by name',
         )
       }
-      const result = await view.connection.client.callTool({
-        name: request.tool,
-        arguments: asRecord(request.arguments),
-      })
+      const result = await callUpstream(view, request.tool, asRecord(request.arguments), exec.signal)
       return {
         server: request.server,
         tool: request.tool,
@@ -1425,7 +1501,7 @@ export function registerMcpTools(
   register(defineTool({
     name: 'mcp_unload',
     description:
-      'Release an MCP server that `mcp_load` started for THIS session. The server keeps running while another '
+      'Release an MCP server that `mcp_load` started for THIS session. The server is not stopped while another '
       + 'session still uses it, and stops when this was the last session holding it.',
     parameters: {
       server: { type: 'string', required: true, description: 'The MCP serverName to release.' },
@@ -1446,7 +1522,7 @@ export function registerMcpTools(
           ? `MCP server "${value.server}" was not loaded for this session.`
           : value.stopped
             ? `Released MCP server "${value.server}"; no session is using it any more, so it stopped.`
-            : `Released MCP server "${value.server}" for this session; it stays running for the sessions still using it.`,
+            : `Released MCP server "${value.server}" for this session; other sessions are still using it, so it was not stopped.`,
       }],
     },
     async execute(args, exec) {

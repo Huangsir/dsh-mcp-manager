@@ -39,7 +39,7 @@ function pagedClient(
 describe('listAllTools', () => {
   it('stops at the page with no nextCursor', async () => {
     const { client, asked } = pagedClient({ '(first)': ['a', 'b'], page2: ['c'] }, { '(first)': 'page2' })
-    const discovery = await listAllTools(client, 100)
+    const discovery = await listAllTools(client)
     expect(discovery.tools.map(tool => tool.name)).toEqual(['a', 'b', 'c'])
     expect(discovery.truncated).toBe(false)
     expect(asked).toEqual([undefined, 'page2'])
@@ -52,19 +52,54 @@ describe('listAllTools', () => {
       { '(first)': ['a'], '': ['b'] },
       { '(first)': '', '': undefined },
     )
-    const discovery = await listAllTools(client, 100)
+    const discovery = await listAllTools(client)
     expect(discovery.tools.map(tool => tool.name)).toEqual(['a', 'b'])
     expect(asked).toEqual([undefined, ''])
   })
 
-  it('cuts the walk at the collection cap and says so', async () => {
-    const { client } = pagedClient({ '(first)': ['a', 'b', 'c'] })
-    const discovery = await listAllTools(client, 2)
+  it('collects the whole listing however many tools and pages it takes', async () => {
+    // Nothing caps the walk: not a tool count, not a page size this build chose.
+    const pages: Record<string, string[]> = { '(first)': ['a', 'b'], p2: ['c', 'd'], p3: ['e'] }
+    const { client, asked } = pagedClient(pages, { '(first)': 'p2', p2: 'p3' })
+    const discovery = await listAllTools(client)
+    expect(discovery.tools.map(tool => tool.name)).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(discovery.truncated).toBe(false)
+    expect(asked).toEqual([undefined, 'p2', 'p3'])
+  })
+
+  it('keeps reading past an empty page that has a cursor after it', async () => {
+    // An empty page is not the end (a missing nextCursor is), and it is no
+    // sign of a list that goes round in circles either.
+    const { client, asked } = pagedClient({ '(first)': [], p2: ['a'] }, { '(first)': 'p2' })
+    const discovery = await listAllTools(client)
+    expect(discovery.tools.map(tool => tool.name)).toEqual(['a'])
+    expect(discovery.truncated).toBe(false)
+    expect(asked).toEqual([undefined, 'p2'])
+  })
+
+  it('stops on a cursor it was already handed, and says so', async () => {
+    // The pages go round in a circle: p2 → p3 → p2.
+    const { client, asked } = pagedClient({ '(first)': ['a'], p2: ['b'], p3: ['c'] }, { '(first)': 'p2', p2: 'p3', p3: 'p2' })
+    const discovery = await listAllTools(client)
+    expect(discovery.tools.map(tool => tool.name)).toEqual(['a', 'b', 'c'])
+    expect(discovery.truncated).toBe(true)
+    expect(asked).toEqual([undefined, 'p2', 'p3'])
+  })
+
+  it('stops on a page that only repeats tools it already collected, and says so', async () => {
+    // New cursors every time, nothing new behind them: the walk ends there. The
+    // repeated names are not collected twice — a listing holding one name twice
+    // is refused by native registration and cannot be keyed by the editor.
+    const { client, asked } = pagedClient({ '(first)': ['a', 'b'], p2: ['b', 'a'] }, { '(first)': 'p2', p2: 'p3' })
+    const discovery = await listAllTools(client)
     expect(discovery.tools.map(tool => tool.name)).toEqual(['a', 'b'])
     expect(discovery.truncated).toBe(true)
+    expect(asked).toEqual([undefined, 'p2'])
   })
 
   it('gives up on a server that always offers another page', async () => {
+    // Every page is new, so only the page budget says this list has no end:
+    // 512 pages of anything is not a real server's listing.
     let page = 0
     const client: LazyClient = {
       async listTools() {
@@ -74,9 +109,10 @@ describe('listAllTools', () => {
       async callTool() { return { content: [] } },
       async close() {},
     }
-    const discovery = await listAllTools(client, 10_000)
+    const discovery = await listAllTools(client)
     expect(discovery.truncated).toBe(true)
-    expect(discovery.tools).toHaveLength(64)
+    expect(discovery.tools).toHaveLength(512)
+    expect(page).toBe(512)
   })
 
   it('uses the shortest valid TTL from all discovered pages', async () => {
@@ -85,12 +121,12 @@ describe('listAllTools', () => {
       async listTools() { page += 1; return { tools: [{ name: `t${page}` }], ttlMs: page === 1 ? 5000 : 100, ...page === 1 ? { nextCursor: 'second' } : {} } },
       async callTool() { return {} }, async close() {},
     }
-    expect((await listAllTools(client, 10)).ttlMs).toBe(100)
+    expect((await listAllTools(client)).ttlMs).toBe(100)
   })
 
   it('forwards the freshness hint the server published', async () => {
     const { client } = pagedClient({ '(first)': ['a'] }, {}, 1_234)
-    expect((await listAllTools(client, 10)).ttlMs).toBe(1_234)
+    expect((await listAllTools(client)).ttlMs).toBe(1_234)
   })
 })
 

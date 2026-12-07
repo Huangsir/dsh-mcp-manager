@@ -38,9 +38,16 @@ const SHEETS: readonly StyleSheet[] = [
     stylesRawControls: true,
   },
   {
+    // The auto-close group is built from the context-budget panel's blocks.
     name: 'McpOptimizeSection.module.css',
     cssPath: '../src/client/McpOptimizeSection.module.css',
-    components: ['../src/client/McpOptimizeSection.tsx'],
+    components: ['../src/client/McpOptimizeSection.tsx', '../src/client/McpLifecycleSection.tsx'],
+    stylesRawControls: false,
+  },
+  {
+    name: 'McpLifecycleControl.module.css',
+    cssPath: '../src/client/McpLifecycleControl.module.css',
+    components: ['../src/client/McpLifecycleControl.tsx'],
     stylesRawControls: false,
   },
 ]

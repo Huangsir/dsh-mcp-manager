@@ -18,7 +18,7 @@ import { listMcpRows } from '../src/lazy-mcp.ts'
 const MCP = '@deepseek-ai/dsh-mcp-client'
 
 /** One composed row as the Loader hands it out. */
-function row(id: string, options: { disabled?: boolean } = {}) {
+function row(id: string, options: { disabled?: boolean; config?: unknown } = {}) {
   return {
     id,
     options: { id, name: MCP, ...options },
@@ -95,5 +95,51 @@ describe('global plane without EntryTree.write()', () => {
       gateWith({}),
     )
     expect(rows.map(candidate => `${candidate.serverName}:${candidate.enabled}`)).toEqual(['off:false'])
+  })
+})
+
+/**
+ * Renaming a server used to change nothing the model or the page could see:
+ * every reader derived the name from the entry id, so the namespace written
+ * into the config was never looked at. The name now comes from the config on
+ * every plane; the settings key stays on the entry id, so a rename keeps the
+ * row's description and tool rules.
+ */
+describe('row address and MCP namespace', () => {
+  const config = { serverName: 'renamed' }
+
+  it('names a gate-found global row by its config and keys it by its entry id', () => {
+    const rows = listMcpRows(
+      contextWith([]),
+      gateWith({ global: [{ entryId: 'srv', enabled: true, held: true, mounted: false, config }] }),
+    )
+    expect(rows).toMatchObject([{ entryId: 'srv', serverName: 'renamed', key: 'global:srv', held: true }])
+  })
+
+  it('names a loader-scanned global row by its config, and still matches holds by entry id', () => {
+    const rows = listMcpRows(
+      contextWith([currentInclude([row('srv', { config })])]),
+      gateWith({ suppressed: ['srv'] }),
+    )
+    expect(rows).toMatchObject([{ entryId: 'srv', serverName: 'renamed', key: 'global:srv', enabled: true }])
+  })
+
+  it('names a preset row by its config and keys it by its entry id', () => {
+    const gate = {
+      ...gateWith({}),
+      presetRows: () => [{ presetId: 'standard', rows: [{ entryId: 'srv', allowed: true, config }] }],
+    }
+    const rows = listMcpRows(contextWith([]), gate)
+    expect(rows).toMatchObject([{
+      entryId: 'srv', serverName: 'renamed', key: 'preset:standard:srv', scopeLabel: 'preset standard',
+    }])
+  })
+
+  it('falls back to the entry id for a row whose config declares no namespace', () => {
+    const rows = listMcpRows(
+      contextWith([]),
+      gateWith({ global: [{ entryId: 'srv', enabled: true, held: false, mounted: false }] }),
+    )
+    expect(rows).toMatchObject([{ serverName: 'srv', key: 'global:srv' }])
   })
 })

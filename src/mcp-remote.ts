@@ -18,11 +18,11 @@ import {
 } from './mcp-authoring.ts'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { findPresetDeclaration, writePresetRows, type PresetDeclaration } from './preset-source.ts'
-import { assertServerName, mcpEntryConfig, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
+import { assertServerName, declaredServerName, mcpEntryConfig, rowEntryConfig, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
 import { describeMcpConfigIssues, diagnoseRowConfig } from './mcp-diagnostics.ts'
 import { connectLazyWithin } from './lazy-mcp.ts'
-import type { McpOptimizeFlags } from './mcp-optimize.ts'
-import { readMcpRoster } from './mcp-roster.ts'
+import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
+import { readMcpRoster, type RosterRowAddress } from './mcp-roster.ts'
 import { ensureGlobalInclude } from './mcp-global-include.ts'
 import { estimateToolTokens } from './mcp-tokens.ts'
 import type {
@@ -46,6 +46,7 @@ import type {
   McpGateStateRequest,
   McpGateStateResult,
   McpMutationResult,
+  McpRosterToolCount,
   McpSpec,
   McpTarget,
 } from './types.ts'
@@ -126,9 +127,10 @@ export class McpManager extends TypertRemoteService {
    *   roster read to report each preset row's current fiber phase.
    * @param external - the registry of resource-plugin rows.
    * @param loadingMode - live reader of the committed loading mode.
-   * @param optimize - live reader of the policy, so both discovery entry points
-   *   here collect as many tools as `mcp_load` would for the same row.
    * @param catalog - the discovery catalogue the settings page can inspect and clear.
+   * @param pool - the host-level connection pool. Its live listings are what
+   *   the roster reports as a row's tool count; without it only the catalogue
+   *   answers.
    */
   constructor(
     ctx: Context,
@@ -136,8 +138,8 @@ export class McpManager extends TypertRemoteService {
     private readonly mountReader: (within?: unknown) => readonly GateMount[],
     private readonly external: ExternalMcpRegistry,
     private readonly loadingMode: () => 'eager' | 'dynamic' | 'lazy',
-    private readonly optimize: () => McpOptimizeFlags,
     private readonly catalog: McpCatalog<LazyTool> = new McpCatalog<LazyTool>(),
+    private readonly pool?: McpConnectionPool,
   ) {
     super(ctx, 'mcpUiManager')
   }
@@ -173,7 +175,27 @@ export class McpManager extends TypertRemoteService {
   async listMcps(request: ListMcpsRequest): Promise<ListMcpsResult> {
     void request
     await this.autoEnableGlobalPlane()
-    return readMcpRoster(this.ctx, this.mountReader, this.gate.suppressedEntryIds(), this.gate.globalRows?.() ?? [])
+    return readMcpRoster(this.ctx, this.mountReader, this.gate.suppressedEntryIds(), this.gate.globalRows?.() ?? [], row => this.recordedListing(row))
+  }
+
+  /**
+   * How many tools one roster row's server published, as the Host already
+   * holds it: from the connection a session opened for that exact row and
+   * config, else from the discovery catalogue.
+   *
+   * Nothing here connects. A row neither source has recorded answers
+   * undefined, and the page says it has not read the count rather than
+   * starting a server to fill the number in.
+   * @param row - the row's key, namespace and stored config.
+   * @returns the recorded count, or undefined when there is none.
+   */
+  private recordedListing(row: RosterRowAddress): McpRosterToolCount | undefined {
+    const config = rowEntryConfig(row.config, row.serverName)
+    if (config === undefined) return undefined
+    const live = this.pool?.listingOf({ rowKey: row.key, serverName: row.serverName, fingerprint: connectionFingerprint(config) })
+    if (live !== undefined) return live
+    const remembered = this.catalog.peek(config)
+    return remembered === undefined ? undefined : { count: remembered.tools.length, truncated: remembered.truncated }
   }
 
   /**
@@ -338,7 +360,7 @@ export class McpManager extends TypertRemoteService {
           if (next === undefined) return
           const { key, config } = next
           try {
-            const connection = await connectLazyWithin(config, { maxTools: this.optimize().maxTools }, TOOL_LIST_TIMEOUT_MS)
+            const connection = await connectLazyWithin(config, TOOL_LIST_TIMEOUT_MS)
             try {
               if (epoch !== this.catalog.epoch) throw new Error('catalogue changed')
               this.catalog.remember(config, connection, key, Date.now(), epoch)
@@ -443,7 +465,7 @@ export class McpManager extends TypertRemoteService {
     try {
       // The listing owns this connection for its whole lifetime either way:
       // `connectLazyWithin` closes the client a lost race still produces.
-      connection = await connectLazyWithin(config, { maxTools: this.optimize().maxTools }, TOOL_LIST_TIMEOUT_MS)
+      connection = await connectLazyWithin(config, TOOL_LIST_TIMEOUT_MS)
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause)
       throw new RemoteError(
@@ -467,6 +489,9 @@ export class McpManager extends TypertRemoteService {
         throw new RemoteError('mcp/unavailable', 'MCP connected, but its tool catalogue could not be persisted', { reason: 'catalogue database write failed' })
       }
       return {
+        // A listing whose pages never ended says so instead of passing for
+        // the whole server.
+        truncated: connection.truncated,
         tools: connection.tools.map(tool => ({
           name: tool.name,
           description: tool.description ?? '',
@@ -998,10 +1023,7 @@ function assertRunnableConfig(target: McpTarget, config: unknown): void {
 }
 
 function serverNameOf(options: EntryOptions): string | undefined {
-  const config: unknown = options.config
-  if (config === null || typeof config !== 'object' || Array.isArray(config)) return undefined
-  const record = config as Record<string, unknown>
-  return typeof record.serverName === 'string' ? record.serverName : undefined
+  return declaredServerName(options.config)
 }
 
 function badRequest(message: string): RemoteError {

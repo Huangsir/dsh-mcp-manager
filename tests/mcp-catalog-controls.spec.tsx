@@ -52,17 +52,21 @@ function button(label: string) {
 async function click(label: string) { await act(async () => { button(label).click() }) }
 const refreshLabel = () => zh['opt.catalog.refresh']
 const clearLabel = () => zh['opt.catalog.clear']
+/** The two totals the catalogue states: servers cached, and the tools they hold. */
+const summary = (servers: number, tools: number) => zh['opt.catalog.summary'].replace('{servers}', String(servers)).replace('{tools}', String(tools))
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true) })
 afterEach(async () => { await act(async () => { root?.unmount() }); root = undefined; container?.remove(); vi.unstubAllGlobals() })
 
 describe('MCP database catalogue controls', () => {
-  it('places directory state inside the cache group with no manual TTL input', async () => {
+  it('states two totals inside the cache group: no per-server list, no manual TTL input', async () => {
     const face = await mount()
     const heading = [...container.querySelectorAll('h3')].find(node => node.textContent === zh['opt.group.catalog'])!
     const group = heading.closest('section')!
     expect(group.textContent).toContain(zh['opt.catalog.title'])
-    expect(group.textContent).toContain('local:fixture')
-    expect(group.textContent).toContain('server:cloud')
+    // Two servers, three and four tools: the totals are all the list says.
+    expect(group.textContent).toContain(summary(2, 7))
+    expect(group.querySelectorAll('li')).toHaveLength(0)
+    expect(group.textContent).not.toContain('local:fixture')
     expect(group.querySelectorAll('input')).toHaveLength(0)
     expect(container.querySelector('[data-optimize-field="catalogTtlMs"]')).toBeNull()
     expect(container.textContent).not.toContain('缓存有效期（分钟）')
@@ -82,25 +86,25 @@ describe('MCP database catalogue controls', () => {
     expect(catalogState).toHaveBeenCalledTimes(1)
     expect(button(refreshLabel()).disabled).toBe(true)
     expect(button(clearLabel()).disabled).toBe(true)
-    expect(container.textContent).toContain('local:fixture')
+    // The catalogue already on screen is what stays while the refresh runs.
+    expect(container.textContent).toContain(summary(2, 7))
     expect(container.querySelector('[aria-label="工具目录缓存"] [role="status"]')?.textContent).toContain(zh['opt.catalog.refreshing'])
     await act(async () => { pending.resolve({ refreshed: 1, failed: [] }) })
     expect(catalogState).toHaveBeenCalledTimes(2)
-    expect(container.textContent).toContain('local:fixture')
-    expect(container.textContent).toContain('server:cloud')
+    // The one remote server now holds eight tools.
+    expect(container.textContent).toContain(summary(2, 11))
     expect(container.textContent).toMatch(/已刷新.*1/)
     expect(button(refreshLabel()).disabled).toBe(false)
     expect(face.setOptimize).not.toHaveBeenCalled()
   })
 
-  it('keeps cached rows and names partial refresh failures without reporting full success', async () => {
+  it('keeps the cached totals and names partial refresh failures without reporting full success', async () => {
     const face = await mount(props({ refreshCatalog: vi.fn(async () => ({ refreshed: 1, failed: [{ serverName: 'unreachable', reason: 'Connection refused' }] })) }))
     await click(refreshLabel())
     const alert = container.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain('unreachable')
-    expect(alert?.textContent).toContain('Connection refused')
-    expect(container.textContent).toContain('local:fixture')
-    expect(container.textContent).toContain('server:cloud')
+    expect(container.textContent).toContain('Connection refused')
+    expect(container.textContent).toContain(summary(2, 7))
     expect(container.textContent).toMatch(/1.*失败|失败.*1/)
     expect(container.querySelector('[data-toast]')).toBeNull()
     expect(face.setOptimize).not.toHaveBeenCalled()
@@ -111,8 +115,7 @@ describe('MCP database catalogue controls', () => {
     const face = await mount(props({ refreshCatalog }))
     await click(refreshLabel())
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Database unavailable')
-    expect(container.textContent).toContain('local:fixture')
-    expect(container.textContent).toContain('server:cloud')
+    expect(container.textContent).toContain(summary(2, 7))
     expect(container.querySelector('[data-toast]')).toBeNull()
     expect(face.catalogState).toHaveBeenCalledTimes(1)
     expect(button(refreshLabel()).disabled).toBe(false)
@@ -128,8 +131,7 @@ describe('MCP database catalogue controls', () => {
     expect(face.clearCatalog).toHaveBeenCalledTimes(1)
     expect(face.refreshCatalog).not.toHaveBeenCalled()
     expect(catalogState).toHaveBeenCalledTimes(2)
-    expect(container.textContent).not.toContain('local:fixture')
-    expect(container.textContent).not.toContain('server:cloud')
+    expect(container.textContent).toContain(summary(0, 0))
     expect(container.textContent).toContain(zh['opt.catalog.cleared'].replace('{n}', '2'))
     expect(face.setOptimize).not.toHaveBeenCalled()
   })
@@ -141,8 +143,7 @@ describe('MCP database catalogue controls', () => {
     expect(face.catalogState).toHaveBeenCalledTimes(1)
     expect(face.refreshCatalog).not.toHaveBeenCalled()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Write denied')
-    expect(container.textContent).toContain('local:fixture')
-    expect(container.textContent).toContain('server:cloud')
+    expect(container.textContent).toContain(summary(2, 7))
     expect(container.querySelector('[data-toast]')).toBeNull()
     expect(button(clearLabel()).disabled).toBe(false)
     expect(face.setOptimize).not.toHaveBeenCalled()
@@ -153,18 +154,101 @@ describe('MCP database catalogue controls', () => {
     const catalogState = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce({ entries: [{ ...remoteEntry, key: 'server:new' }], total: 1 })
     await mount(props({ catalogState }))
     await click(refreshLabel())
-    expect(container.textContent).toContain('server:new')
+    expect(container.textContent).toContain(summary(1, 4))
     await act(async () => { old.resolve(initial) })
-    expect(container.textContent).toContain('server:new')
-    expect(container.textContent).not.toContain('local:fixture')
+    expect(container.textContent).toContain(summary(1, 4))
+    expect(container.textContent).not.toContain(summary(2, 7))
   })
 
-  it('shows retained-local, manual-server and expired-server metadata from the Host', async () => {
+  it('a row says only that it is saving, and that a save failed: never that one was saved', async () => {
+    const setOptimize = vi.fn(async (_field: string, _value: unknown): Promise<void> => {})
+    const first = deferred<void>()
+    const second = deferred<void>()
+    setOptimize.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await mount(props({ setOptimize }))
+    const state = (): string | null => container.querySelector('[data-optimize-field="search"] [role="status"]')?.textContent ?? null
+    const toggle = async (): Promise<void> => {
+      await act(async () => { container.querySelector<HTMLInputElement>('[data-optimize-field="search"] input[type="checkbox"]')?.click() })
+    }
+    expect(state()).toBe('')
+    await toggle()
+    expect(setOptimize).toHaveBeenCalledWith('search', false)
+    expect(state()).toBe(zh['opt.state.saving'])
+    await act(async () => { first.resolve() })
+    expect(state()).toBe('')
+    await toggle()
+    expect(state()).toBe(zh['opt.state.saving'])
+    await act(async () => { second.reject(new Error('disk full')) })
+    expect(state()).toBe(zh['opt.state.failed'])
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('disk full')
+    // No row, and no dictionary entry any more, says a setting was saved.
+    expect(container.textContent).not.toContain('已保存')
+    expect(dictionary['opt.state.saved']).toBeUndefined()
+    expect(container.querySelectorAll('[data-state="saved"]')).toHaveLength(0)
+  })
+
+  it('names no server whatever metadata the Host sends: the two totals are all it shows', async () => {
     await mount(props({ catalogState: vi.fn(async () => ({ entries: [localEntry, remoteEntry, { ...remoteEntry, key: 'server:expired', ttlMs: 60_000, expired: true }], total: 3 })) }))
-    expect(container.textContent).toContain(zh['opt.catalog.retention.local'])
-    expect(container.textContent).toContain(zh['opt.catalog.retention.manual'])
-    expect(container.textContent).toContain('已过期')
+    expect(container.textContent).toContain(summary(3, 11))
+    expect(container.querySelectorAll('li')).toHaveLength(0)
+    expect(container.textContent).not.toContain('server:expired')
+    // Age, retention and expiry were said by the per-server rows, which are gone.
+    for (const key of ['opt.catalog.row', 'opt.catalog.age.minutes', 'opt.catalog.retention.local', 'opt.catalog.expired']) expect(dictionary[key]).toBeUndefined()
     expect(dictionary['opt.catalogTtl']).toBeUndefined()
     expect(dictionary['opt.catalogTtl.desc']).toBeUndefined()
+  })
+})
+
+/**
+ * What a settings document written by an earlier build still holds: the six
+ * policy fields, and the per-server cap this build no longer reads.
+ */
+const storedPolicy = { search: true, searchIndex: true, pageSize: 10, namesOnly: true, maxTools: 20, annotations: true, hideDestructive: true }
+const POLICY_ROWS = 6
+/** The three groups whose rows only the on-demand tools read. */
+const POLICY_GROUPS = [zh['opt.group.search'], zh['opt.group.load'], zh['opt.group.annotations']]
+
+describe('which groups the settings page carries, by the loading mode it shows', () => {
+  const headings = (): (string | null)[] => [...container.querySelectorAll('h3')].map(node => node.textContent)
+
+  it.each(['dynamic', 'lazy'] as const)('carries every policy group and the catalogue under %s', async (loading) => {
+    await mount(props({ loading }))
+    for (const title of [...POLICY_GROUPS, zh['opt.group.catalog']]) expect(headings()).toContain(title)
+    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(POLICY_ROWS)
+    // The retired per-server cap is neither a row nor a word in the page.
+    expect(container.querySelector('[data-optimize-field="maxTools"]')).toBeNull()
+    expect(dictionary['opt.maxTools']).toBeUndefined()
+    expect(dictionary['mcp.form.toolsOverBudget']).toBeUndefined()
+  })
+
+  it('reads the mode in effect when the page hands none down', async () => {
+    await mount(props())
+    for (const title of [...POLICY_GROUPS, zh['opt.group.catalog']]) expect(headings()).toContain(title)
+  })
+
+  it('carries the catalogue alone under 全部加载, and the catalogue still works there', async () => {
+    const face = await mount(props({ loading: 'eager', useMcpSettings: selector => selector({ available: true, writable: true, loading: 'eager', descriptions: {}, tools: {}, optimize: storedPolicy, lifecycle: {} }) }))
+    // Every policy row is read by the on-demand tools, which 全部加载 does not
+    // register: none of them is on the page, not even as a disabled control.
+    expect(headings()).toEqual([zh['opt.group.catalog']])
+    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(0)
+    expect(container.querySelectorAll('input[type="checkbox"], input[type="number"]')).toHaveLength(0)
+    // The catalogue feeds the roster's tool counts in every mode, so it stays.
+    expect(container.textContent).toContain(summary(2, 7))
+    await click(refreshLabel())
+    expect(face.refreshCatalog).toHaveBeenCalledTimes(1)
+    expect(face.setOptimize).not.toHaveBeenCalled()
+  })
+
+  it('brings the groups back with what was stored when the page stops showing 全部加载', async () => {
+    const face = props({ loading: 'eager', useMcpSettings: selector => selector({ available: true, writable: true, loading: 'eager', descriptions: {}, tools: {}, optimize: storedPolicy, lifecycle: {} }) })
+    await mount(face)
+    expect(headings()).toEqual([zh['opt.group.catalog']])
+    await act(async () => { root!.render(<McpOptimizeSection {...face} loading="dynamic" />) })
+    for (const title of POLICY_GROUPS) expect(headings()).toContain(title)
+    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(POLICY_ROWS)
+    // Hidden was not cleared.
+    const search = container.querySelector<HTMLInputElement>('[data-optimize-field="search"] input[type="checkbox"]')
+    expect(search?.checked).toBe(true)
   })
 })

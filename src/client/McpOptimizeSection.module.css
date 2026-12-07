@@ -4,7 +4,8 @@
  * this file styles the panel's blocks only. Preference rows follow the host's
  * own settings-row recipe (title and description on the left, control on the
  * right, a hairline between rows); colours come from the `--dsw-alias-*`
- * tokens so both themes are covered by ui-theme.
+ * tokens so both themes are covered by ui-theme. The auto-close group on the
+ * same tab is built from these blocks too.
  */
 
 .section {
@@ -100,10 +101,6 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.rowState[data-state='saved'] {
-  color: var(--dsw-alias-state-success-primary);
-}
-
 .rowState[data-state='failed'] {
   color: var(--dsw-alias-state-error-primary);
 }
@@ -123,6 +120,14 @@
   text-align: right;
 }
 
+/* A row whose one control is a block with lines of its own: the block spans
+   the row, so its first line puts the name at the left and the state and the
+   control at the right, and the rest reads under them. */
+.rowFill > * {
+  flex: 1;
+  min-width: 0;
+}
+
 /* ---- Catalogue status ---- */
 
 /* Persisted cache state is nested under its cache-group heading, not a policy
@@ -131,10 +136,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 14px;
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-alias-bg-layer-1);
-  box-shadow: var(--dsw-elevation-stroke);
+  padding: 14px 0;
 }
 
 .statusHead {
@@ -163,48 +165,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.catalogList {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 220px;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.catalogRow {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 4px 2px;
-}
-
-.catalogKey {
-  min-width: 0;
-  overflow: hidden;
-  font: 12px/18px var(--ds-font-family-code);
-  color: var(--dsw-alias-label-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.catalogMeta {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-tertiary);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.catalogExpired {
-  color: var(--dsw-alias-state-warn-label);
-}
-
 .catalogFeedback {
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-secondary);
@@ -230,18 +190,6 @@
 
 .catalogFeedback[data-tone='error'] {
   color: var(--dsw-alias-state-error-primary);
-}
-
-@container mcp-manager (max-width: 480px) {
-  .catalogRow {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 2px;
-  }
-
-  .catalogMeta {
-    text-align: left;
-  }
 }
 
 /* ---- Status lines ---- */

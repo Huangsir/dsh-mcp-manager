@@ -40,7 +40,7 @@ const makeRows = (count: number): McpServer[] => presets.flatMap(preset => Array
 })))
 let rows = makeRows(config.count)
 let readRoster = async () => { reads += 1; await new Promise(resolve => setTimeout(resolve, config.refreshDelay)); return { servers: rows, presets, globalWritable: true } }
-const snapshot: McpSectionState = { available: true, writable: true, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {} }
+const snapshot: McpSectionState = { available: true, writable: true, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {}, lifecycle: {} }
 let refresh: () => void = () => {}
 const control = {
   async refresh(count = config.count) {
@@ -70,6 +70,7 @@ const common = {
   presetName,
   useMcpSettings: <T,>(selector: (state: McpSectionState) => T): T => selector(snapshot),
   setMcpLoading: async () => {}, setOptimize: async () => {}, updateMcpDescription: async () => {}, updateMcpTools: async () => {},
+  setLifecycleDefault: async () => {}, setMcpLifecycle: async () => {},
   addMcp: mutation, editMcp: mutation, disableMcp: mutation,
   describeMcp: async (request: { target: { scope: 'global' } | { scope: 'preset'; agentPreset: string }; entryId: string }) => ({
     target: request.target, entryId: request.entryId,

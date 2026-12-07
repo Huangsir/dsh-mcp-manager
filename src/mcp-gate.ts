@@ -113,9 +113,17 @@ export interface McpPreloadGate {
   dispose(): void
 }
 
-/** Stable key for one row, matching the settings UI's description key. */
-export function mcpRowKey(target: McpTarget, serverName: string): string {
-  return target.scope === 'preset' ? `preset:${target.agentPreset}:${serverName}` : `global:${serverName}`
+/**
+ * Stable key for one row, matching the settings UI's description key.
+ *
+ * The key is built from the row's entry id, never from its MCP namespace: a
+ * renamed row keeps the description and tool rules stored under it.
+ * @param target - the plane the row lives in.
+ * @param rowId - the row's local Loader entry id.
+ * @returns the key every per-row setting is stored under.
+ */
+export function mcpRowKey(target: McpTarget, rowId: string): string {
+  return target.scope === 'preset' ? `preset:${target.agentPreset}:${rowId}` : `global:${rowId}`
 }
 
 /** The loader entry surface this gate drives. */
@@ -166,7 +174,11 @@ export interface GateTree {
  * whatever it did into that file on the next write.
  */
 export interface McpGlobalRow {
-  /** The Loader's own entry id, which is also what `mcp_load` accepts. */
+  /**
+   * The row's local Loader entry id, which is what every row key is built
+   * from. The namespace the model loads the server by is {@link config}'s
+   * `serverName`.
+   */
   readonly entryId: string
   /** The row's effective enablement, inherited from any owning group. */
   readonly enabled: boolean

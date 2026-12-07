@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { McpCatalog } from '../src/mcp-catalog.ts'
 import { databaseCatalogStorage } from '../src/mcp-catalog-store.ts'
 import { mcpEntryConfig } from '../src/mcp-config.ts'
-import { MCP_OPTIMIZE_DEFAULTS } from '../src/mcp-optimize.ts'
+import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.ts'
 import type { LazyTool } from '../src/mcp-carrier.ts'
 import { McpManager } from '../lib/index.mjs'
 
@@ -14,25 +14,29 @@ const sdk = vi.hoisted(() => ({
   clients: [] as { closed: number }[],
   fail: false,
   tools: null as null | { name: string; description: string; inputSchema: { type: string } }[],
+  /** The `nextCursor` every page hands back; absent, a page is the last one. */
+  next: undefined as string | undefined,
 }))
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({ Client: class {
   closed = 0
   constructor() { sdk.clients.push(this) }
   async connect() { if (sdk.fail) throw new Error('fixture refused') }
-  async listTools() { return { tools: sdk.tools ?? [{ name: 'probe_tool', description: 'A tool', inputSchema: { type: 'object' } }] } }
+  async listTools() {
+    return { tools: sdk.tools ?? [{ name: 'probe_tool', description: 'A tool', inputSchema: { type: 'object' } }], ...sdk.next === undefined ? {} : { nextCursor: sdk.next } }
+  }
   async close() { this.closed += 1 }
 } }))
 vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({ StdioClientTransport: class {} }))
 vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({ StreamableHTTPClientTransport: class {} }))
 const contexts: Context[] = []
 const root = resolve(import.meta.dirname, '../../.scratch/mcp-probe-tests', randomUUID())
-function manager(catalog: McpCatalog<LazyTool>, policy = MCP_OPTIMIZE_DEFAULTS) {
+function manager(catalog: McpCatalog<LazyTool>) {
   const ctx = new Context()
   contexts.push(ctx)
   ctx.provide('loader', {} as never)
-  return new McpManager(ctx, { reconcile: async () => {} } as never, () => [], {} as never, () => 'dynamic', () => policy, catalog as never)
+  return new McpManager(ctx, { reconcile: async () => {} } as never, () => [], {} as never, () => 'dynamic', catalog as never)
 }
-beforeEach(() => { sdk.clients.length = 0; sdk.fail = false; sdk.tools = null })
+beforeEach(() => { sdk.clients.length = 0; sdk.fail = false; sdk.tools = null; sdk.next = undefined })
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
 
 describe('connection probe database persistence', () => {
@@ -72,11 +76,27 @@ describe('connection probe database persistence', () => {
     expect(sdk.clients.every(client => client.closed === 1)).toBe(true)
   })
 
-  it('collects the same policy cap a load would, instead of the built-in default', async () => {
-    sdk.tools = Array.from({ length: 3 }, (_, index) => ({ name: `tool_${index}`, description: 'A tool', inputSchema: { type: 'object' } }))
-    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'capped.sqlite')))
-    const result = await manager(catalog, { ...MCP_OPTIMIZE_DEFAULTS, maxTools: 2 }).listMcpTools({ serverName: 'big', spec: { type: 'stdio', command: 'node' } })
-    expect(result.tools.map(tool => tool.name)).toEqual(['tool_0', 'tool_1'])
+  it('lists every tool for the page: nothing caps the listing, and all of it is remembered', async () => {
+    // One more tool than the 2,000 this build once read the page under, and one
+    // more than a record of the catalogue was accepted to hold.
+    sdk.tools = Array.from({ length: 2_001 }, (_, index) => ({ name: `tool_${index}`, description: 'A tool', inputSchema: { type: 'object' } }))
+    const file = join(root, 'whole.sqlite')
+    const spec = { type: 'stdio' as const, command: 'node' }
+    const result = await manager(new McpCatalog<LazyTool>(databaseCatalogStorage(file))).listMcpTools({ serverName: 'big', spec })
+    expect(result.tools).toHaveLength(2_001)
+    expect(result.truncated).toBe(false)
+    const restarted = new McpCatalog<LazyTool>(databaseCatalogStorage(file))
+    await restarted.restore()
+    expect(restarted.getFor('global:big', mcpEntryConfig(spec, 'big'))?.tools).toHaveLength(2_001)
+  })
+
+  it('says so when the server\'s pages repeat instead of ending', async () => {
+    // Every page hands back the same cursor, so the walk is going round in a circle.
+    sdk.next = 'same'
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'truncated.sqlite')))
+    const result = await manager(catalog).listMcpTools({ serverName: 'loop', spec: { type: 'stdio', command: 'node' } })
+    expect(result.truncated).toBe(true)
+    expect(sdk.clients[0]?.closed).toBe(1)
   })
 })
 
@@ -90,7 +110,7 @@ describe('explicit server catalogue refresh', () => {
     const ctx = new Context(); contexts.push(ctx)
     ctx.provide('loader', { entries: () => [], } as never)
     const external = { rows: () => [{ owner: 'fixture', serverName: 'local', config: local }, { owner: 'fixture', serverName: 'cloud', config: cloud }] }
-    const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', () => MCP_OPTIMIZE_DEFAULTS, catalog as never)
+    const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', catalog as never)
     const result = await service.refreshCatalog({})
     expect(result).toEqual({ refreshed: 1, failed: [] })
     expect(sdk.clients).toHaveLength(1)
@@ -103,17 +123,71 @@ describe('explicit server catalogue refresh', () => {
     expect(catalog.getFor('remote', cloud)?.tools[0]?.name).toBe('probe_tool')
   })
 
-  it('re-discovers a refreshed HTTP row up to the policy cap', async () => {
+  it('re-discovers a refreshed HTTP row in full', async () => {
     sdk.tools = Array.from({ length: 2 }, (_, index) => ({ name: `cloud_${index}`, description: 'A tool', inputSchema: { type: 'object' } }))
-    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh-cap.sqlite')))
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh-full.sqlite')))
     const cloud = mcpEntryConfig({ type: 'http', url: 'https://example.test' }, 'cloud')
     const ctx = new Context(); contexts.push(ctx)
     ctx.provide('loader', { entries: () => [] } as never)
     const external = { rows: () => [{ owner: 'fixture', serverName: 'cloud', config: cloud }] }
-    const policy = { ...MCP_OPTIMIZE_DEFAULTS, maxTools: 1 }
-    const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', () => policy, catalog as never)
+    const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', catalog as never)
     expect(await service.refreshCatalog({})).toEqual({ refreshed: 1, failed: [] })
-    expect(catalog.getFor('remote', cloud)?.tools.map(tool => tool.name)).toEqual(['cloud_0'])
-    expect(catalog.getFor('remote', cloud)?.truncated).toBe(true)
+    expect(catalog.getFor('remote', cloud)?.tools.map(tool => tool.name)).toEqual(['cloud_0', 'cloud_1'])
+    expect(catalog.getFor('remote', cloud)?.truncated).toBe(false)
+  })
+})
+
+describe('tool counts on the roster', () => {
+  const config = mcpEntryConfig({ type: 'stdio', command: 'do-not-run' }, 'local')
+  /** A host whose only row is one global stdio row, declared by the Loader. */
+  function host(catalog: McpCatalog<LazyTool>, pool?: ReturnType<typeof createMcpConnectionPool>) {
+    const ctx = new Context(); contexts.push(ctx)
+    ctx.provide('loader', {
+      entries: () => [{ id: 'include:local', disabled: false, options: { id: 'include:local', name: '@deepseek-ai/dsh-mcp-client', config } }],
+    } as never)
+    const gate = { reconcile: async () => {}, suppressedEntryIds: () => [], globalRows: () => [] }
+    return new McpManager(ctx, gate as never, () => [], {} as never, () => 'dynamic', catalog as never, pool)
+  }
+
+  it('relays a count the catalogue already holds, and connects to nothing to get one', async () => {
+    const catalog = new McpCatalog<LazyTool>()
+    catalog.remember(config, { tools: [{ name: 'saved' }, { name: 'saved-too' }], truncated: true })
+    const roster = await host(catalog).listMcps({})
+    expect(roster.entries.map(row => [row.entryId, row.serverName, row.toolCount])).toEqual([
+      ['local', 'local', { count: 2, truncated: true }],
+    ])
+    expect(sdk.clients).toHaveLength(0)
+    // Looking bound no row key: the catalogue still reports its fallback label.
+    expect(catalog.stats()[0]?.key).toBe('local:local')
+  })
+
+  it('answers from the live pooled connection first, and from the catalogue once that is gone', async () => {
+    const catalog = new McpCatalog<LazyTool>()
+    catalog.remember(config, { tools: [{ name: 'saved' }], truncated: false })
+    const pool = createMcpConnectionPool({
+      open: async () => ({
+        client: { listTools: async () => ({ tools: [] }), callTool: async () => ({}), close: async () => {} },
+        tools: [{ name: 'live' }, { name: 'live-too' }, { name: 'live-three' }],
+        truncated: false,
+      }),
+      onToolsChanged: () => {},
+      onConnectionLost: () => {},
+      warn: () => {},
+    })
+    const identity = { rowKey: 'global:local', serverName: 'local', fingerprint: connectionFingerprint(config) }
+    const connection = await pool.acquire(identity, config)
+    pool.claim(identity, connection, 'session-a')
+    expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 3, truncated: false })
+    await pool.release(connection, 'session-a')
+    expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 1, truncated: false })
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('reports no count for a row neither source recorded, and for one with no usable config', async () => {
+    const catalog = new McpCatalog<LazyTool>()
+    expect((await host(catalog).listMcps({})).entries[0]).not.toHaveProperty('toolCount')
+    catalog.remember(mcpEntryConfig({ type: 'stdio', command: 'other' }, 'local'), { tools: [{ name: 'other' }], truncated: false })
+    // A count recorded for a different command is not this row's.
+    expect((await host(catalog).listMcps({})).entries[0]).not.toHaveProperty('toolCount')
   })
 })

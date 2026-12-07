@@ -14,14 +14,19 @@ paths:
 
 ## 设置命名空间(src/settings.ts)
 
-`mcp-manager-ui` 命名空间属于本插件,字段四个:`loading`(加载模式)、`descriptions`(行描述)、
-`tools`(每行工具过滤规则)、`optimize`(上下文预算策略,见「优化策略」)。键统一是
-`mcpRowKey(target, serverName)`(`preset:<id>:<name>` / `global:<name>`),`optimize` 例外——它是全局策略,不分行。
+`mcp-manager-ui` 命名空间属于本插件,字段五个:`loading`(加载模式)、`descriptions`(行描述)、
+`tools`(每行工具过滤规则)、`optimize`(上下文预算策略,见「优化策略」)、`lifecycle`(stdio 自动关闭:统一默认 +
+单台覆盖,见 [rules/connection-pool.md](connection-pool.md) 的「自动关闭」)。按行存的字段键统一是
+`mcpRowKey(target, rowId)`:`preset:<preset>:<entryId>` / `global:<entryId>` —— **按 entry id,不按服务器名**(D36):
+entry id 是行的地址,`serverName` 是工具名里的命名空间,两者由 `declaredServerName` / `rowServerName`
+(`src/mcp-config.ts`)分开读。`optimize` 例外——它是全局策略,不分行。
 
 **schema 用 `z.dict(z.any())`,不要在设置 schema 里校验规则。** 设置由用户手写在 active profile 的 `cordis.patch.yml` 里,
 schema 拒绝一个字段会让**整个 `mcp-manager-ui` 命名空间**回退到上一次好的值(warn 后静默失效),
 所以畸形值必须在读取时收敛:`parseMcpToolFilter` 跳过无法解析的条目,空规则不过滤任何东西,
-`parseMcpOptimizeFlags` 把每个 `optimize` 字段收敛到默认值(越界数字夹到区间,类型不对取默认)。
+`parseMcpOptimizeFlags` 把每个 `optimize` 字段收敛到默认值(越界数字夹到区间,类型不对取默认),
+`parseMcpLifecycle`(`src/mcp-lifecycle.ts`)把不是对象的条目、不认识的方式、不是 ≥1 整数的秒数收敛到默认值;
+写回时只动被改的那一格(`withLifecycleDefault` / `withLifecycleOverride`),不认识的字段原样带着。
 
 ## MCP 行编写(src/mcp-authoring.ts)
 

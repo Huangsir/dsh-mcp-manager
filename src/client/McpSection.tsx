@@ -25,11 +25,12 @@ import { Button, IconChevronDownOutlineRegular, Menu, SegmentedControl, Segmente
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AddMcpRequest, DescribeMcpRequest, DescribeMcpResult, EditMcpRequest, McpRowReadOnly } from '../types.ts'
-import { MAX_DESCRIPTION_CHARS } from '../mcp-inventory.ts'
+import { parseMcpLifecycle } from '../mcp-lifecycle.ts'
 import { toolRuleEntries } from '../mcp-tool-filter.ts'
 import { formatMcpConfigIssues } from './config-issues.ts'
 import { McpEditor, type McpEditorMode, type McpEditorRequest, type McpEditorTab } from './McpEditor.tsx'
-import { McpOptimizeSection, saveFailureMessage } from './McpOptimizeSection.tsx'
+import { McpLifecycleSection } from './McpLifecycleSection.tsx'
+import { McpOptimizeSection } from './McpOptimizeSection.tsx'
 import {
   MCP_LOADING_OPTIONS,
   mcpRowKey,
@@ -114,11 +115,6 @@ type RowAction =
   | { readonly phase: 'enabling' | 'disabling' }
   | { readonly phase: 'failed'; readonly message: string; readonly target: boolean }
 
-/** The loading-mode write, as the picker reports it. */
-type ModeSave =
-  | { readonly phase: 'idle' | 'saving' }
-  | { readonly phase: 'failed'; readonly mode: McpLoadingOption }
-
 /** Non-empty fiber-phase → localized status key. */
 const PHASE_LABEL = {
   loading: 'mcp.status.loading',
@@ -142,12 +138,38 @@ const MODE_LABEL = {
   lazy: 'mcp.mode.lazy',
 } as const satisfies Record<McpLoadingOption, McpSectionKey>
 
-/** MCP loading mode → localized one-line explanation. */
-const MODE_DESC = {
-  eager: 'mcp.mode.eager.desc',
-  dynamic: 'mcp.mode.dynamic.desc',
-  lazy: 'mcp.mode.lazy.desc',
-} as const satisfies Record<McpLoadingOption, McpSectionKey>
+/** The points every loading mode is explained by, in reading order. */
+const MODE_ASPECTS = ['when', 'tools', 'call', 'cache', 'rules', 'close'] as const
+
+type ModeAspect = (typeof MODE_ASPECTS)[number]
+
+/** Loading mode × point → localized explanation of how the mode works there. */
+const MODE_FACTS = {
+  eager: {
+    when: 'mcp.mode.eager.when',
+    tools: 'mcp.mode.eager.tools',
+    call: 'mcp.mode.eager.call',
+    cache: 'mcp.mode.eager.cache',
+    rules: 'mcp.mode.eager.rules',
+    close: 'mcp.mode.eager.close',
+  },
+  dynamic: {
+    when: 'mcp.mode.dynamic.when',
+    tools: 'mcp.mode.dynamic.tools',
+    call: 'mcp.mode.dynamic.call',
+    cache: 'mcp.mode.dynamic.cache',
+    rules: 'mcp.mode.dynamic.rules',
+    close: 'mcp.mode.dynamic.close',
+  },
+  lazy: {
+    when: 'mcp.mode.lazy.when',
+    tools: 'mcp.mode.lazy.tools',
+    call: 'mcp.mode.lazy.call',
+    cache: 'mcp.mode.lazy.cache',
+    rules: 'mcp.mode.lazy.rules',
+    close: 'mcp.mode.lazy.close',
+  },
+} as const satisfies Record<McpLoadingOption, Record<ModeAspect, McpSectionKey>>
 
 /** One thrown value as the line a reader can act on. */
 function failureText(cause: unknown): string {
@@ -204,200 +226,83 @@ function statusOf(server: McpServer, hasSwitch: boolean, t: Translate): { label:
 }
 
 /**
- * The MCP loading mode picker: the shared segmented control for the three-way
- * choice, with the selected mode's one-line explanation underneath, so the
- * trade-off (prompt cost and cache-prefix churn against tool-binding quality) is
- * readable without leaving the page. The write reports its own saving and failed
- * states next to the control.
+ * The MCP loading mode picker: one settings row with the name on the left and
+ * the shared three-way segmented control on the right, and what belongs to the
+ * mode on screen — how it works, point by point — hanging under that row.
+ *
+ * Picking a segment is the write, the way every other row's control is, and the
+ * control shows the mode that was picked from the click on. The write runs
+ * behind the page: the control stays usable and nothing reports how the write
+ * stands.
+ * @param props.shown - the mode the control shows: the one in effect, or the
+ *   one a pick asked for.
+ * @param props.disabled - whether the settings document is writable.
+ * @param props.onPick - make this mode the one in effect.
+ * @param props.t - the section's translator.
+ * @returns the row with its explanation.
  */
-function McpLoadingPicker({ value, disabled, status, onPick, onRetry, t }: {
-  readonly value: string
+function McpLoadingPicker({ shown, disabled, onPick, t }: {
+  readonly shown: McpLoadingOption
   readonly disabled: boolean
-  readonly status: ModeSave
   readonly onPick: (mode: McpLoadingOption) => void
-  readonly onRetry: (mode: McpLoadingOption) => void
   readonly t: Translate
 }): ReactNode {
   const pickerId = useId()
-  const current = loadingMode(value)
   const options = MCP_LOADING_OPTIONS.map(mode => ({
     value: mode,
     label: t(MODE_LABEL[mode]),
     ...(disabled ? { disabled: true, title: t('unavailable') } : {}),
   }))
   return (
-    <div className={css.modeBlock}>
-      <SegmentedControl<McpLoadingOption>
-        id={pickerId}
-        value={current}
-        options={options}
-        onChange={onPick}
-        label={t('mcp.mode.title')}
-        disabled={disabled}
-      />
-      {/* One panel per mode, all mounted and hidden when unselected: the
-          control names each with `aria-controls`, so every referenced panel has
-          to exist in the document. */}
-      {MCP_LOADING_OPTIONS.map(mode => (
-        <div
-          key={mode}
-          id={`${pickerId}-${mode}-panel`}
-          role="tabpanel"
-          aria-labelledby={`${pickerId}-${mode}`}
-          hidden={mode !== current}
-        >
-          <p className={css.modeDesc}>{t(MODE_DESC[mode])}</p>
-        </div>
-      ))}
-      {status.phase === 'saving' ? (
-        <p className={css.modeStatus} role="status">{t('mcp.mode.saving')}</p>
-      ) : null}
-      {status.phase === 'failed' ? (
-        <div className={css.mcpFailure}>
-          <p role="alert">{t('mcp.mode.saveFailed')}</p>
-          <Button variant="outline" size="sm" disabled={disabled} onClick={() => { onRetry(status.mode) }}>
-            {t('mcp.retry')}
-          </Button>
-        </div>
-      ) : null}
+    <div className={css.modeRow} data-mode-picker="">
+      {/* The row itself: the name at one end, the choice at the other. The
+          control's `label` is its accessible name only, so the name is on
+          screen once. */}
+      <div className={css.modeHead}>
+        <span className={css.modeLabel} id={`${pickerId}-label`}>{t('mcp.mode.title')}</span>
+        <SegmentedControl<McpLoadingOption>
+          id={pickerId}
+          className={css.modeControl}
+          value={shown}
+          options={options}
+          onChange={onPick}
+          label={t('mcp.mode.title')}
+          disabled={disabled}
+        />
+      </div>
+      <div className={css.modeSub}>
+        {/* One panel per mode, all mounted and hidden when unselected: the
+            control names each with `aria-controls`, so every referenced panel has
+            to exist in the document. Only the mode on screen carries its text, so
+            the page says one mode at a time. */}
+        {MCP_LOADING_OPTIONS.map(mode => (
+          <div
+            key={mode}
+            id={`${pickerId}-${mode}-panel`}
+            role="tabpanel"
+            aria-labelledby={`${pickerId}-${mode}`}
+            hidden={mode !== shown}
+          >
+            {mode === shown ? (
+              <dl className={css.modeFacts}>
+                {MODE_ASPECTS.map(aspect => (
+                  <div key={aspect} className={css.modeFact}>
+                    <dt className={css.modeTerm}>{t(`mcp.mode.aspect.${aspect}`)}</dt>
+                    <dd className={css.modeDetail}>{t(MODE_FACTS[mode][aspect])}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
 
-/**
- * One row's authoring description.
- *
- * The description is the only user-written text that reaches the model (it is
- * the roster line in the system prompt), so it reads as content rather than as
- * an empty field: a borderless text at rest, a real input only while it is being
- * edited. Only an over-budget description warns, because the model sees the
- * first {@link MAX_DESCRIPTION_CHARS} characters of it and nothing says so
- * anywhere else.
- * @param props.value - the committed description.
- * @param props.disabled - whether the row's actions are closed.
- * @param props.onCommit - persist the edited text; rejects with the save reason.
- * @param props.t - the section's translator.
- * @returns the description control.
- */
-function McpDescription({ value, disabled, onCommit, t }: {
-  readonly value: string
-  readonly disabled: boolean
-  readonly onCommit: (next: string) => Promise<void>
-  readonly t: Translate
-}): ReactNode {
-  const [draft, setDraft] = useState<string | null>(null)
-  // One async save runs per commit, and the row says where it stands: saving,
-  // saved, or failed with the reason. A failed write keeps the draft in the
-  // box — the user retries by committing again — instead of reverting to the
-  // last committed text as if the edit never happened.
-  const [save, setSave] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
-  const [failure, setFailure] = useState<string | null>(null)
-  const composing = useRef(false)
-  const savedTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => {
-    if (savedTimer.current !== undefined) clearTimeout(savedTimer.current)
-  }, [])
-  const commit = async (next: string): Promise<void> => {
-    if (next === value) {
-      setDraft(null)
-      return
-    }
-    setSave('saving')
-    setFailure(null)
-    try {
-      await onCommit(next)
-      setDraft(null)
-      setSave('saved')
-      if (savedTimer.current !== undefined) clearTimeout(savedTimer.current)
-      savedTimer.current = window.setTimeout(() => {
-        savedTimer.current = undefined
-        setSave(previous => (previous === 'saved' ? 'idle' : previous))
-      }, 2_500)
-    } catch (cause) {
-      setSave('failed')
-      setFailure(saveFailureMessage(cause, t))
-    }
-  }
-  if (draft === null) {
-    return (
-      <>
-        <button
-          type="button"
-          className={css.descText}
-          data-empty={value === ''}
-          disabled={disabled}
-          title={value === '' ? t('mcp.descriptionPlaceholder') : value}
-          // The description is edited in place, so its click must not also reach
-          // the row and open the row editor behind it.
-          onClick={(event) => {
-            event.stopPropagation()
-            setDraft(value)
-            setSave('idle')
-            setFailure(null)
-          }}
-        >
-          {value === '' ? t('mcp.description.add') : value}
-        </button>
-        {save === 'saved' ? (
-          <span className={css.descState} role="status">{t('opt.state.saved')}</span>
-        ) : null}
-      </>
-    )
-  }
-  return (
-    <>
-      <input
-        className={css.mcpDesc}
-        value={draft}
-        autoFocus
-        placeholder={t('mcp.descriptionPlaceholder')}
-        aria-label={t('mcp.descriptionLabel')}
-        aria-invalid={draft.length > MAX_DESCRIPTION_CHARS}
-        onChange={(event) => { setDraft(event.currentTarget.value) }}
-        onCompositionStart={() => { composing.current = true }}
-        onCompositionEnd={() => { composing.current = false }}
-        onBlur={() => {
-          // A blur that arrives mid-composition (an IME candidate window
-          // closing) must not commit half-conformed text.
-          if (composing.current) return
-          void commit(draft)
-        }}
-        onKeyDown={(event) => {
-          // Enter confirms an IME candidate as often as it submits; only a
-          // real Enter may leave the field (keyCode 229 is composition too).
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-            event.currentTarget.blur()
-          }
-          if (event.key === 'Escape') {
-            // Only the draft is cancelled here. Left to bubble, the settings
-            // shell treats the same Escape as "close this dialog" and takes the
-            // whole page away from the user mid-edit.
-            event.stopPropagation()
-            setDraft(null)
-            setSave('idle')
-            setFailure(null)
-          }
-        }}
-      />
-      {draft.length > MAX_DESCRIPTION_CHARS ? (
-        <span className={css.descOver} role="status">
-          {t('mcp.description.budget').replace('{n}', String(MAX_DESCRIPTION_CHARS))}
-        </span>
-      ) : null}
-      {save === 'saving' ? (
-        <span className={css.descState} role="status">{t('opt.state.saving')}</span>
-      ) : null}
-      {save === 'failed' ? (
-        <span className={css.descState} data-state="failed" role="alert">
-          {failure ?? t('opt.state.failed')}
-        </span>
-      ) : null}
-    </>
-  )
-}
 
 /** One rendered MCP server row: name, plugin-owned description, scope, status, and row actions. */
-function McpRow({ server, presetLabel, description, suppressed, action, onEditDescription, onEdit, onToggleDisabled, onRetry, actionsDisabled, actionsReason, t }: {
+function McpRow({ server, presetLabel, description, describes, suppressed, action, onEdit, onToggleDisabled, onRetry, actionsDisabled, actionsReason, t }: {
   readonly server: McpServer
   readonly presetLabel: string
   readonly description: string
@@ -411,9 +316,14 @@ function McpRow({ server, presetLabel, description, suppressed, action, onEditDe
    * was the only way to tell "the mode holds it" from "the user turned it off".
    */
   readonly suppressed: boolean
+  /**
+   * Whether the row's description is shown. It is the roster line the
+   * on-demand inventory writes into the system prompt, and 全部加载 writes
+   * none, so under that mode the row carries no description to show.
+   */
+  readonly describes: boolean
   /** This row's in-flight enablement change, or the failure it ended in. */
   readonly action: RowAction | null
-  readonly onEditDescription: (value: string) => Promise<void>
   /** Open this row's editor on one of its panes. */
   readonly onEdit: (tab: McpEditorTab) => void
   readonly onToggleDisabled: (enabled: boolean) => void
@@ -456,6 +366,12 @@ function McpRow({ server, presetLabel, description, suppressed, action, onEditDe
   const editorTab: McpEditorTab = server.secretKeys.length > 0 ? 'credentials' : 'config'
   /** The plane marker's text: the global plane's own name, or the preset's id. */
   const planeLabel = server.scope === 'global' ? t('mcp.scopeGlobal') : presetLabel
+  // How many tools the server published, as far as the Host already knows. A
+  // count that stopped at a cap is a floor and is written with a “+”; no
+  // record at all is not a zero, so it is named as unread.
+  const toolCountText = server.toolCount === undefined
+    ? t('mcp.row.toolsUnread')
+    : t(server.toolCount.truncated ? 'mcp.row.toolsAtLeast' : 'mcp.row.tools').replace('{n}', server.toolCount.count.toLocaleString())
   const openEditor = (): void => { onEdit(editorTab) }
   // The card itself is the edit affordance. A closed row has nothing to open,
   // so it is not given the pointer, and the controls inside keep working on
@@ -503,8 +419,21 @@ function McpRow({ server, presetLabel, description, suppressed, action, onEditDe
       {...clickProps}
     >
       <div className={css.mcpMain}>
-        <span className={css.mcpName}>{server.serverName}</span>
-        <McpDescription value={description} disabled={actionsDisabled} onCommit={onEditDescription} t={t} />
+        {/* The name and the tool count share the row's first line: the count is
+            a property of the server, like the name, and a line of its own would
+            add one to every row of a long roster. */}
+        <div className={css.mcpTitle}>
+          <span className={css.mcpName}>{server.serverName}</span>
+          <span className={css.toolCount} data-mcp-tools="" title={t('mcp.row.tools.hint')}>{toolCountText}</span>
+        </div>
+        {/* The description reads as content, not as a field: like everything
+            else about the row it is edited in the row's editor, so the text is
+            no control of its own and a click on it opens that editor. */}
+        {describes ? (
+          <span className={css.descText} data-empty={description === ''}>
+            {description === '' ? t('mcp.description.add') : description}
+          </span>
+        ) : null}
         {/* The failed action stays in its row with a retry, so the roster and
             the last good state remain on screen while the user decides. */}
         {failure === null ? null : (
@@ -573,6 +502,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
   const {
     useMcpSettings, t, setMcpLoading, addMcp, editMcp, disableMcp, describeMcp, listMcpTools,
     suppressedMcps, mcps, presets, presetName, updateMcpDescription, updateMcpTools, enableGlobalPlane,
+    setMcpLifecycle,
   } = props
   const state = useMcpSettings(snapshot => snapshot)
   const [tab, setTab] = useState<McpTab>('servers')
@@ -588,8 +518,12 @@ export function McpSection(props: McpSectionProps): ReactNode {
    * on whatever pane the user left it.
    */
   const [openedTab, setOpenedTab] = useState<McpEditorTab>('config')
-  /** The plane a dialog opened from the section starts on; the dialog owns it from there. */
-  const [openedPlane, setOpenedPlane] = useState<McpPlane>('agent')
+  /**
+   * The plane a new row's dialog starts on; the dialog owns the choice from
+   * there. A new row starts on the global plane: it is the home that reaches
+   * every session, and a narrower one is the pick to make.
+   */
+  const [openedPlane, setOpenedPlane] = useState<McpPlane>('global')
   const [editorBusy, setEditorBusy] = useState(false)
   const [editorError, setEditorError] = useState<string | null>(null)
   /**
@@ -612,7 +546,35 @@ export function McpSection(props: McpSectionProps): ReactNode {
     setMcpActionError({ text, seq: noticeSeq.current })
   }
   const [rowAction, setRowAction] = useState<Record<string, RowAction>>({})
-  const [modeSave, setModeSave] = useState<ModeSave>({ phase: 'idle' })
+  /**
+   * The mode a pick asked for, which the page shows from that click on. Like a
+   * row's switch, the control shows the target at once; the write behind it is
+   * not waited for and nothing is said about it. It stops being the picked one
+   * once the stored mode is that one. A write that fails leaves it: the page
+   * stays on the mode that was picked, and a reload shows the stored one.
+   */
+  const [savingMode, setSavingMode] = useState<McpLoadingOption | null>(null)
+  /** Writes this page has started and not yet seen settle. */
+  const [pendingWrites, setPendingWrites] = useState(0)
+  const committedMode = loadingMode(state.loading)
+  /** The mode the page is showing: the one being saved, else the one in effect. */
+  const shownMode = savingMode ?? committedMode
+  /**
+   * Whether rows carry their description. The description is what the
+   * on-demand inventory tells the model, and only 动态插入 and 延迟加载 write
+   * one; the page follows the mode it is showing, so the moment 全部加载 is
+   * picked the rows are already the ones that mode has. What is stored stays.
+   */
+  const describes = shownMode !== 'eager'
+  useEffect(() => {
+    // A pick that became the stored mode — its write landed, or the same
+    // change was made elsewhere — is no longer pending. A write still on its
+    // way has the last word: picking A, then B, then A again puts the page
+    // back on A before B's write answers, and B landing afterwards must not
+    // move the page off the mode that was picked last.
+    if (savingMode === null || savingMode !== committedMode || pendingWrites > 0) return
+    setSavingMode(null)
+  }, [savingMode, committedMode, pendingWrites])
   /** A global-plane enablement in flight: the plane has no file until it lands. */
   const [enablingGlobal, setEnablingGlobal] = useState(false)
   const [search, setSearch] = useState('')
@@ -630,6 +592,8 @@ export function McpSection(props: McpSectionProps): ReactNode {
   const [agentFilter, setAgentFilter] = useState<string>(MCP_ALL_PRESETS)
   const [presetMenuOpen, setPresetMenuOpen] = useState(false)
   const disabled = !state.available || !state.writable
+  /** The stdio auto-close policies: the default, and the rows that differ from it. */
+  const lifecycle = parseMcpLifecycle(state.lifecycle)
   const servers = mcpView.status === 'ready' ? mcpView.servers : []
   const presetNames = mcpView.status === 'ready' ? mcpView.presets : []
   const globalServers = servers.filter(server => server.scope === 'global')
@@ -662,10 +626,12 @@ export function McpSection(props: McpSectionProps): ReactNode {
   const descriptionOf = (server: McpServer): string => server.description ?? state.descriptions[mcpRowKey(server)] ?? ''
   // The name filter is a view over the same roster: it never changes which rows
   // the composition declares, so the reported totals stay the composition's.
+  // A description the rows do not show is not searched: a hit nobody can see
+  // would read as a row that matched nothing.
   const needle = search.trim().toLowerCase()
   const matches = (server: McpServer): boolean => needle === ''
     || server.serverName.toLowerCase().includes(needle)
-    || descriptionOf(server).toLowerCase().includes(needle)
+    || (describes && descriptionOf(server).toLowerCase().includes(needle))
   const visibleGlobal = globalServers.filter(matches)
   const visiblePreset = presetServers.filter(matches)
   const visibleCount = visibleGlobal.length + visiblePreset.length
@@ -725,31 +691,40 @@ export function McpSection(props: McpSectionProps): ReactNode {
   }, [mcps, suppressedMcps, mcpRequest])
 
   /**
-   * Persisting the mode changes which rows are mounted, so the roster is
-   * re-read once the Host has applied it: the gate read resolves only after
-   * every composed row reached its new state. The picker reports the write's own
-   * saving and failed states; a failing gate read after a committed write is not
-   * a failed save, so the roster is refreshed from whatever the read can answer.
+   * Picking a mode is the write. The page shows the picked mode from the click
+   * on and does not wait for the write: the control stays usable, so a second
+   * pick can follow before the first has landed, and the writes queue in pick
+   * order — the last pick is the one that ends up stored. Nothing reports how
+   * the write stands, a failure included.
+   *
+   * The stored mode decides which rows are mounted, so the roster is re-read
+   * once the Host has applied it: the gate read resolves only after every
+   * composed row reached its new state. A failing gate read after a committed
+   * write is not a failed save, so the roster is refreshed from whatever the
+   * read can answer.
    */
   const pickMode = (mode: McpLoadingOption): void => {
-    setModeSave({ phase: 'saving' })
-    setNotice(null)
+    // The page already shows this mode; there is nothing to ask for.
+    if (mode === shownMode) return
+    setSavingMode(mode)
+    setPendingWrites(count => count + 1)
     void (async () => {
+      let written = true
       try {
         await setMcpLoading(mode)
       } catch {
-        setModeSave({ phase: 'failed', mode })
-        return
+        written = false
+      } finally {
+        setPendingWrites(count => count - 1)
       }
-      setModeSave({ phase: 'idle' })
-      reportNotice(t('mcp.notice.modeSaved'))
+      if (!written) return
       await suppressedMcps().catch((): readonly string[] => [])
       refreshMcps()
     })()
   }
 
-  const openAdd = (plane: McpPlane = 'agent'): void => {
-    setOpenedPlane(plane)
+  const openAdd = (): void => {
+    setOpenedPlane('global')
     setOpenedTab('config')
     setEditor({ mode: 'add', server: undefined, open: true })
     setEditorError(null)
@@ -772,6 +747,10 @@ export function McpSection(props: McpSectionProps): ReactNode {
     if (editorBusy) return
     setEditor(previous => ({ ...previous, open: false }))
     setEditorError(null)
+    // The tools pane records what the server published, and the roster shows
+    // that count on its row. A dialog closed without saving changed nothing
+    // else, so this refresh only picks the count up.
+    refreshMcps()
   }
 
   const refreshMcps = (): void => {
@@ -805,6 +784,14 @@ export function McpSection(props: McpSectionProps): ReactNode {
     }
   }
 
+  /**
+   * Write the row the editor describes, then let the editor continue.
+   *
+   * A refusal is reported here AND rethrown: the editor writes the row's
+   * description and tool rules after this call, and those belong under a row
+   * that exists. Swallowing the failure here let it write them for a row the
+   * Host never created.
+   */
   const submitEditor = async (request: McpEditorRequest): Promise<void> => {
     setEditorBusy(true)
     setEditorError(null)
@@ -816,6 +803,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
       refreshMcps()
     } catch (cause) {
       setEditorError(failureText(cause))
+      throw cause
     } finally {
       setEditorBusy(false)
     }
@@ -868,9 +856,9 @@ export function McpSection(props: McpSectionProps): ReactNode {
         server={server}
         presetLabel={server.presetId === undefined ? '' : presetName(presetNames.find(preset => preset.id === server.presetId) ?? { id: server.presetId })}
         description={descriptionOf(server)}
+        describes={describes}
         suppressed={mcpView.status === 'ready' && mcpView.suppressed.has(key)}
         action={rowAction[key] ?? null}
-        onEditDescription={(value) => updateMcpDescription(key, value)}
         onEdit={(tab) => { openEdit(server, tab) }}
         onToggleDisabled={(enabled) => { toggleDisabled(server, enabled) }}
         onRetry={(enabled) => { toggleDisabled(server, enabled) }}
@@ -908,20 +896,16 @@ export function McpSection(props: McpSectionProps): ReactNode {
   /**
    * The loading mode lives on the settings tab: it is one of the two inputs that
    * govern the roster (the row switch is the other), but it is a page-level
-   * preference, not a property of the list it sits beside.
+   * preference, not a property of the list it sits beside. It is one settings
+   * row — the name is the row's own label, so the block has no heading.
    */
   const loadingSection = (
     <section className={css.block}>
-      <div className={css.blockHead}>
-        <h3 className={css.blockTitle}>{t('mcp.mode.title')}</h3>
-      </div>
       {!state.available ? <p className={css.unavailable}>{t('unavailable')}</p> : null}
       <McpLoadingPicker
-        value={state.loading}
+        shown={shownMode}
         disabled={disabled}
-        status={modeSave}
         onPick={pickMode}
-        onRetry={pickMode}
         t={t}
       />
     </section>
@@ -988,8 +972,9 @@ export function McpSection(props: McpSectionProps): ReactNode {
             type="search"
             className={css.rosterSearch}
             value={search}
-            placeholder={t('mcp.search.placeholder')}
-            aria-label={t('mcp.search.label')}
+            // A description the rows do not show is not searched, so it is not offered.
+            placeholder={t(describes ? 'mcp.search.placeholder' : 'mcp.search.placeholder.name')}
+            aria-label={t(describes ? 'mcp.search.label' : 'mcp.search.label.name')}
             onChange={(event) => { setSearch(event.currentTarget.value) }}
           />
           {presetChoices.length > 0 ? (
@@ -1008,6 +993,9 @@ export function McpSection(props: McpSectionProps): ReactNode {
               </Button>} />
           ) : null}
         </div>
+        {/* What the filter means for a session: the names in it are the Host's
+            agent presets, which the list alone does not say. */}
+        {presetChoices.length > 0 ? <p className={css.filterScope}>{t('mcp.filter.scope')}</p> : null}
         <div className={css.rosterBody} role="region" aria-label={t('mcp.list.title')} tabIndex={0}>
           {mcpView.status === 'loading' ? <McpRosterSkeleton label={t('mcp.loading')} /> : null}
           {mcpView.status === 'error' ? (
@@ -1077,7 +1065,12 @@ export function McpSection(props: McpSectionProps): ReactNode {
         hidden={tab !== 'settings'}
       >
         {loadingSection}
-        <McpOptimizeSection {...props} />
+        {/* Everything below follows the mode the page is showing — the one in
+            effect, or the one a pick asked for — so picking 全部加载 shows at
+            once the page as that mode leaves it (a setting that cannot be used
+            there is not shown). */}
+        <McpLifecycleSection {...props} loading={shownMode} />
+        <McpOptimizeSection {...props} loading={shownMode} />
       </div>
       <McpEditor
         open={editor.open}
@@ -1100,11 +1093,17 @@ export function McpSection(props: McpSectionProps): ReactNode {
           ? ''
           : descriptionOf(editor.server)}
         onUpdateDescription={updateMcpDescription}
-        toolRulesInitial={editor.server === undefined ? [] : toolRuleEntries(state.tools[mcpRowKey(editor.server)])}
+        toolRulesInitial={editor.server === undefined
+          ? []
+          : toolRuleEntries(state.tools[mcpRowKey(editor.server)] ?? [])}
         onUpdateTools={updateMcpTools}
+        lifecycleDefault={lifecycle.stdio}
+        lifecycleOverride={editor.server === undefined ? undefined : lifecycle.overrides[mcpRowKey(editor.server)]}
+        loading={shownMode}
+        onUpdateLifecycle={setMcpLifecycle}
         t={t}
         onClose={closeEditor}
-        onSubmit={(request) => { void submitEditor(request) }}
+        onSubmit={submitEditor}
       />
     </div>
   )

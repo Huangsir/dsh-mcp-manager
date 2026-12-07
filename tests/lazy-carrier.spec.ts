@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { carrierFor, nativeDefinitions, swapNativeTools, visibleToolName } from '../src/mcp-carrier.ts'
-import type { LazyClient, LazyTool } from '../src/mcp-carrier.ts'
+import type { LazyTool, McpToolInvoker } from '../src/mcp-carrier.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 
 /** The definitions resolve services through this; the fake adapter reads nothing. */
@@ -10,12 +10,8 @@ const ctx = { logger: { warn: (): void => {} } } as unknown as Context
 /** The harness adapter's contract reduced to what the carrier passes through. */
 const adapter = (_ctx: Context, options: unknown): unknown => options
 
-/** A connection double: the carrier only forwards calls into it. */
-const client: LazyClient = {
-  listTools: async () => ({ tools: [] }),
-  callTool: async () => ({ content: [] }),
-  close: async () => {},
-}
+/** An invoker double: the carrier only forwards calls into it. */
+const invoke: McpToolInvoker = async () => ({ content: [] })
 
 /** A registry double that records live names and can reject one of them. */
 function fakeRegistry(reject?: string): {
@@ -86,7 +82,7 @@ describe('nativeDefinitions', () => {
     const definitions = nativeDefinitions(ctx, adapter, 'srv', [
       tool('get_item'),
       tool('admin.reset'),
-    ], client)
+    ], invoke)
     expect([...definitions.keys()]).toEqual([
       'mcp__srv__get_item',
       expect.stringMatching(/^mcp__srv__admin_reset_[0-9a-f]{12}$/),
@@ -95,7 +91,7 @@ describe('nativeDefinitions', () => {
 
   it('keeps the upstream schema so arguments bind natively', () => {
     const schema = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }
-    const definitions = nativeDefinitions(ctx, adapter, 'srv', [tool('get_item', { inputSchema: schema })], client)
+    const definitions = nativeDefinitions(ctx, adapter, 'srv', [tool('get_item', { inputSchema: schema })], invoke)
     expect(definitions.get('mcp__srv__get_item')).toMatchObject({
       name: 'mcp__srv__get_item',
       rawName: 'get_item',
@@ -104,28 +100,25 @@ describe('nativeDefinitions', () => {
   })
 
   it('falls back to an unconstrained schema when the server declared none', () => {
-    const definitions = nativeDefinitions(ctx, adapter, 'srv', [tool('bare')], client)
+    const definitions = nativeDefinitions(ctx, adapter, 'srv', [tool('bare')], invoke)
     expect(definitions.get('mcp__srv__bare')).toMatchObject({ inputSchema: {} })
   })
 
   it('forwards the upstream output schema and a required task support', () => {
     const definitions = nativeDefinitions(ctx, adapter, 'srv', [
       tool('structured', { outputSchema: { type: 'object' }, execution: { taskSupport: 'required' } }),
-    ], client)
+    ], invoke)
     expect(definitions.get('mcp__srv__structured')).toMatchObject({
       outputSchema: { type: 'object' },
       taskRequired: true,
     })
   })
 
-  it('forwards one call to the connected client with its cancellation signal', async () => {
+  it('forwards one call to the invoker by upstream name, with its cancellation signal', async () => {
     const calls: unknown[][] = []
-    const spy: LazyClient = {
-      ...client,
-      callTool: async (...args: unknown[]) => {
-        calls.push(args)
-        return { content: [] }
-      },
+    const spy: McpToolInvoker = async (...args) => {
+      calls.push(args)
+      return { content: [] }
     }
     const definitions = nativeDefinitions(ctx, adapter, 'srv', [tool('get_item')], spy)
     const definition = definitions.get('mcp__srv__get_item') as {
@@ -133,11 +126,11 @@ describe('nativeDefinitions', () => {
     }
     const controller = new AbortController()
     await definition.call({ id: 'x' }, { signal: controller.signal })
-    expect(calls).toEqual([[{ name: 'get_item', arguments: { id: 'x' } }, undefined, { signal: controller.signal }]])
+    expect(calls).toEqual([['get_item', { id: 'x' }, { signal: controller.signal }]])
   })
 
   it('rejects a server that lists one raw name twice', () => {
-    expect(() => nativeDefinitions(ctx, adapter, 'srv', [tool('dup'), tool('dup')], client))
+    expect(() => nativeDefinitions(ctx, adapter, 'srv', [tool('dup'), tool('dup')], invoke))
       .toThrow(/listed tool "dup" more than once/)
   })
 })

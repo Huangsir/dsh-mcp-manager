@@ -31,11 +31,14 @@ import type {
   McpFiberPhase,
   McpMutationResult,
   McpRowReadOnly,
+  McpRosterToolCount,
   RefreshMcpCatalogRequest,
   RefreshMcpCatalogResult,
 } from '../types.ts'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import { withLifecycleDefault, withLifecycleOverride, type McpLifecyclePolicy } from '../mcp-lifecycle.ts'
+import { localEntryId } from './mcp-row-state.ts'
 
 /** Settings namespace registered Host-side by @guowenzhang/dsh-mcp-manager: its Loader row id. */
 export const MCP_SETTINGS_NS = 'mcp-manager-ui'
@@ -51,28 +54,23 @@ export type McpPhase = McpFiberPhase
  */
 export type McpPlane = 'global' | 'agent'
 
-/** Stable key for one MCP row (`<scope>:<name>` or `preset:<id>:<name>`), matching the Host's `mcpRowKey`. */
-export function mcpRowKey(server: McpServer): string {
-  return server.scope === 'preset' ? `preset:${server.presetId ?? ''}:${server.serverName}` : `${server.scope}:${server.serverName}`
-}
-
 /**
- * The local Loader row id from a loader-qualified id. A global mcp-client row
- * is addressed as `<includePath>:<id>`, and the host writes `serverName` into
- * the row's config; in the default add flow the local id equals that name.
- * @param qualified - loader-qualified entry id.
- * @returns the id segment after the last `:` separator.
+ * Row keys are pure string rules defined beside `rowAllowed`, so the editor can
+ * use them without loading this controller, which pulls in the client store.
+ * They are re-exported here because the section has always imported the key
+ * from this module.
  */
-function localEntryId(qualified: string): string {
-  const separator = qualified.lastIndexOf(':')
-  return separator < 0 ? qualified : qualified.slice(separator + 1)
-}
+export { mcpRowKey, mcpRowKeyOf } from './mcp-row-state.ts'
 
 /** One loaded MCP server, as the management section presents it. */
 export interface McpServer {
-  /** Loader entry id, or null when a preset row declares no id. */
+  /** Loader entry id, or null when a preset row declares no id. Never changes. */
   entryId: string | null
-  /** MCP namespace shown in tool names. */
+  /**
+   * The MCP namespace the row's config declares: the row's display name, what
+   * the model loads it by, and the prefix of its tool names. Renaming it
+   * leaves the entry id, and so every setting keyed by it, alone.
+   */
   serverName: string
   /** Authoring description; plugin-owned, resolved by the section from `descriptions`. */
   description?: string
@@ -110,6 +108,14 @@ export interface McpServer {
    * to switch it on.
    */
   configIssue?: readonly McpConfigIssue[]
+  /**
+   * The tool count the Host already holds for this row — from a connection a
+   * session opened, or from the discovery catalogue.
+   *
+   * Absent when neither recorded one: the roster never starts a server to
+   * count, so an unread count is not a zero and the row says so.
+   */
+  toolCount?: McpRosterToolCount
 }
 
 /** The fields this plugin persists for the MCP management surface. */
@@ -126,6 +132,11 @@ export interface McpSettingsFlags {
    * malformed entry cannot roll the namespace back.
    */
   optimize: Record<string, unknown>
+  /**
+   * When an on-demand stdio server stops on its own: the default policy and
+   * the per-row overrides, as one open map the Host converges at read time.
+   */
+  lifecycle: Record<string, unknown>
 }
 
 /**
@@ -219,6 +230,8 @@ export interface McpSectionState {
   tools: Record<string, unknown>
   /** Plugin-owned context-budget policy, as stored; the Host converges it at read time. */
   optimize: Record<string, unknown>
+  /** Plugin-owned stdio auto-close policy, as stored; the Host converges it at read time. */
+  lifecycle: Record<string, unknown>
 }
 
 /** Registration-side face for the section. */
@@ -243,6 +256,17 @@ export interface McpSectionFace {
    * not, so the page can show a per-row save state instead of a silent no-op.
    */
   setOptimize: (field: string, value: unknown) => Promise<void>
+  /**
+   * Persist the default stdio auto-close policy, replacing both of its fields.
+   * Resolves once the Host accepted the write and rejects with the reason it
+   * did not.
+   */
+  setLifecycleDefault: (policy: McpLifecyclePolicy) => Promise<void>
+  /**
+   * Persist one MCP row's own auto-close policy, or clear it so the row follows
+   * the default again. Resolves and rejects like `setLifecycleDefault`.
+   */
+  setMcpLifecycle: (key: string, override: McpLifecyclePolicy | undefined) => Promise<void>
   /** Add one MCP row through the Claude-compatible Host Remote. */
   addMcp: (request: AddMcpRequest) => Promise<McpMutationResult>
   /** Edit one MCP row through the Claude-compatible Host Remote. */
@@ -288,7 +312,9 @@ export function mapMcpServers(roster: ListMcpsResult): readonly McpServer[] {
   for (const entry of roster.entries) {
     rows.push({
       entryId: entry.entryId,
-      serverName: localEntryId(entry.entryId ?? ''),
+      // A page can outlive the Host it talks to: an older Host reports no
+      // namespace, and then the entry id stands in for it.
+      serverName: entry.serverName ?? localEntryId(entry.entryId ?? ''),
       scope: 'global',
       presetId: undefined,
       enabled: entry.enabled,
@@ -299,13 +325,16 @@ export function mapMcpServers(roster: ListMcpsResult): readonly McpServer[] {
       fiberPhase: entry.fiberPhase,
       secretKeys: entry.secretKeys ?? [],
       ...entry.configIssue === undefined ? {} : { configIssue: entry.configIssue },
+      // A page can outlive the Host it talks to: an older Host reports no
+      // count, and the row then reads as not read.
+      ...entry.toolCount === undefined ? {} : { toolCount: entry.toolCount },
     })
   }
   for (const preset of roster.presets) {
     for (const row of preset.rows) {
       rows.push({
         entryId: row.entryId,
-        serverName: localEntryId(row.entryId ?? row.moduleName),
+        serverName: row.serverName ?? localEntryId(row.entryId ?? row.moduleName),
         scope: 'preset',
         presetId: preset.id,
         enabled: row.enabled,
@@ -314,6 +343,7 @@ export function mapMcpServers(roster: ListMcpsResult): readonly McpServer[] {
         fiberPhase: row.fiberPhase,
         secretKeys: row.secretKeys ?? [],
         ...row.configIssue === undefined ? {} : { configIssue: row.configIssue },
+        ...row.toolCount === undefined ? {} : { toolCount: row.toolCount },
       })
     }
   }
@@ -339,6 +369,13 @@ export class McpSettingsController {
   private writeQueue: Promise<void> = Promise.resolve()
   /** Optimization fields this controller wrote, ahead of a possibly stale snapshot. */
   private optimizeWritten: Record<string, unknown> = {}
+  /**
+   * The loading mode this controller wrote that the snapshot has not shown yet.
+   * While it is set, a stored value equal to the mode asked for is not proof
+   * that nothing needs writing: that value is the one an earlier pick is about
+   * to replace, so the new pick is written all the same.
+   */
+  private loadingWritten: McpLoadingOption | undefined
 
   /**
    * @param scope - the `mcp-manager` configuration form.
@@ -373,6 +410,8 @@ export class McpSettingsController {
       updateMcpDescription: (key, description) => this.updateMcpDescription(key, description),
       updateMcpTools: (key, patterns) => this.updateMcpTools(key, patterns),
       setOptimize: (field, value) => this.setOptimize(field, value),
+      setLifecycleDefault: policy => this.setLifecycleDefault(policy),
+      setMcpLifecycle: (key, override) => this.setMcpLifecycle(key, override),
       addMcp: this.authoring.addMcp,
       editMcp: this.authoring.editMcp,
       disableMcp: this.authoring.disableMcp,
@@ -402,7 +441,7 @@ export class McpSettingsController {
    * @returns the map as the snapshot currently reports it.
    * @throws {@link McpSaveError} when the document cannot be written.
    */
-  private async readWritable(field: 'optimize' | 'descriptions' | 'tools'): Promise<Record<string, unknown>> {
+  private async readWritable(field: 'optimize' | 'descriptions' | 'tools' | 'lifecycle'): Promise<Record<string, unknown>> {
     const snapshot = this.scope.getSnapshot()
     if (snapshot.status !== 'ready' || !snapshot.writable) {
       throw new McpSaveError('not-writable', 'the MCP settings document is not writable')
@@ -433,6 +472,34 @@ export class McpSettingsController {
     })
   }
 
+  /**
+   * Write the default auto-close policy.
+   *
+   * The field is one open map like `optimize`, so this is a read-modify-write
+   * of it: the per-row overrides stored beside the default are carried over.
+   * @param policy - the default policy, both of its fields.
+   * @throws {@link McpSaveError} when the document is not writable.
+   */
+  private setLifecycleDefault(policy: McpLifecyclePolicy): Promise<void> {
+    return this.enqueueWrite(async () => {
+      const next = withLifecycleDefault(await this.readWritable('lifecycle'), policy)
+      await this.scope.set('lifecycle', next)
+    })
+  }
+
+  /**
+   * Write one row's own auto-close policy, or clear it.
+   * @param key - the row's settings key.
+   * @param override - the row's policy, or undefined to follow the default.
+   * @throws {@link McpSaveError} when the document is not writable.
+   */
+  private setMcpLifecycle(key: string, override: McpLifecyclePolicy | undefined): Promise<void> {
+    return this.enqueueWrite(async () => {
+      const next = withLifecycleOverride(await this.readWritable('lifecycle'), key, override)
+      await this.scope.set('lifecycle', next)
+    })
+  }
+
   private async updateMcpDescription(key: string, description: string): Promise<void> {
     await this.enqueueWrite(async () => {
       const map = (await this.readWritable('descriptions')) as Record<string, string>
@@ -453,13 +520,35 @@ export class McpSettingsController {
     })
   }
 
-  private async setMcpLoading(mode: McpLoadingOption): Promise<void> {
-    const snapshot = this.scope.getSnapshot()
-    if (snapshot.status !== 'ready' || !snapshot.writable) return
-    if (snapshot.value?.loading === mode) return
-    // The form answers whether the Host accepted the write; the section shows
-    // the committed value through the mirror either way.
-    await this.scope.set('loading', mode)
+  /**
+   * Write the loading mode.
+   *
+   * Like every other write it queues behind the ones already asked for, so two
+   * picks in a row land in pick order and the last pick is the mode that ends
+   * up stored.
+   * @param mode - the mode a pick asked for.
+   */
+  private setMcpLoading(mode: McpLoadingOption): Promise<void> {
+    return this.enqueueWrite(async () => {
+      const snapshot = this.scope.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable) return
+      // Nothing to write when the stored mode already is this one — unless a
+      // write of ours is still on its way to the snapshot, because that write
+      // is what this pick has to answer.
+      if (snapshot.value?.loading === mode && this.loadingWritten === undefined) return
+      // The form answers whether the Host accepted the write; the section shows
+      // the picked value through the mirror either way. The mark goes down
+      // before the wait: the snapshot can show this mode while the write is
+      // still open, and that publication is the acknowledgement which clears
+      // it — setting the mark afterwards would leave it standing.
+      this.loadingWritten = mode
+      try {
+        await this.scope.set('loading', mode)
+      } catch (error) {
+        if (this.loadingWritten === mode) this.loadingWritten = undefined
+        throw error
+      }
+    })
   }
 
   private projection(): McpSectionState {
@@ -471,10 +560,15 @@ export class McpSettingsController {
       descriptions: snapshot.value?.descriptions ?? {},
       tools: snapshot.value?.tools ?? {},
       optimize: snapshot.value?.optimize ?? {},
+      lifecycle: snapshot.value?.lifecycle ?? {},
     }
   }
 
   private publish(): void {
+    const snapshot = this.scope.getSnapshot()
+    // The snapshot showing the mode this controller last wrote is that write's
+    // acknowledgement: from here on a stored value is proof again.
+    if (snapshot.value?.loading === this.loadingWritten) this.loadingWritten = undefined
     this.store.set(this.projection())
   }
 }

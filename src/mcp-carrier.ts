@@ -101,6 +101,23 @@ export interface ToolRegistry {
 export type McpToolAdapter = (ctx: Context, options: McpToolDefinitionOptions) => unknown
 
 /**
+ * Runs one upstream tool call for the session that owns the definitions.
+ *
+ * The definitions hold no client of their own: their owner decides which
+ * connection a call runs on, so a server the pool stopped for sitting unused
+ * is started again instead of being called on a transport that is gone.
+ * @param rawName - the tool's upstream name.
+ * @param args - the arguments the model bound.
+ * @param options - the caller's cancellation signal.
+ * @returns the raw MCP result.
+ */
+export type McpToolInvoker = (
+  rawName: string,
+  args: Record<string, unknown>,
+  options: { signal?: AbortSignal },
+) => Promise<unknown>
+
+/**
  * Choose one on-demand mode's carrier.
  *
  * The mode owns this decision: it is what decides whether the model argues from
@@ -164,7 +181,7 @@ function toolInputSchema(schema: unknown): Record<string, unknown> {
  * @param adapter - the harness `createMcpToolDefinition` export.
  * @param serverName - the row's namespace.
  * @param visible - the tools the row's rules admit, in the server's own order.
- * @param client - the connected SDK client every definition forwards to.
+ * @param invoke - where every definition forwards a call to, by upstream name.
  * @returns definitions keyed by model-facing public name.
  * @throws when the server lists one raw name twice, which would collapse two
  *   distinct tools onto a single public name.
@@ -174,7 +191,7 @@ export function nativeDefinitions(
   adapter: McpToolAdapter,
   serverName: string,
   visible: readonly LazyTool[],
-  client: LazyClient,
+  invoke: McpToolInvoker,
 ): Map<string, unknown> {
   const definitions = new Map<string, unknown>()
   for (const tool of visible) {
@@ -189,11 +206,7 @@ export function nativeDefinitions(
       inputSchema: toolInputSchema(tool.inputSchema),
       ...tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema },
       ...tool.execution?.taskSupport === 'required' ? { taskRequired: true } : {},
-      call: (args, execution) => client.callTool(
-        { name: tool.name, arguments: args },
-        undefined,
-        { signal: execution.signal },
-      ),
+      call: (args, execution) => invoke(tool.name, args, { signal: execution.signal }),
     }))
   }
   return definitions

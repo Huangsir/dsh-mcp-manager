@@ -82,9 +82,33 @@ describe('readMcpRoster', () => {
     expect(roster.presets).toEqual([{
       id: 'standard',
       name: 'Standard',
-      rows: [{ entryId: 'slow-server', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: 'loading', secretKeys: [] }],
+      rows: [{ entryId: 'slow-server', serverName: 'slow-server', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: 'loading', secretKeys: [] }],
     }])
     expect(activating.wasAwaited()).toBe(false)
+  })
+
+  it('reports each row under the namespace its config declares, not its entry id', () => {
+    const ctx = contextWith([
+      loaderEntry({ id: 'include', name: 'cordis:include' }, { subtree: { filename: '/tmp/cordis.yml', config: {} } }),
+      loaderEntry(
+        { id: 'include:srv', name: MCP_CLIENT, config: { serverName: 'renamed' } },
+        { disabled: false, fiber: { state: 2 } },
+      ),
+    ], [{
+      id: 'preset-standard',
+      name: AGENT_PRESET,
+      config: { id: 'standard', plugins: [{ id: 'prow', name: MCP_CLIENT, config: { serverName: 'preset-name' } }] },
+    }])
+    const roster = readMcpRoster(ctx, () => [])
+    expect(roster.entries.map(row => [row.entryId, row.serverName])).toEqual([['srv', 'renamed']])
+    expect(roster.presets[0]?.rows.map(row => [row.entryId, row.serverName])).toEqual([['prow', 'preset-name']])
+  })
+
+  it('falls back to the entry id for a row whose config declares no namespace', () => {
+    const ctx = contextWith([], [{
+      id: 'preset-standard', name: AGENT_PRESET, config: { id: 'standard', plugins: [{ id: 'bare', name: MCP_CLIENT }] },
+    }])
+    expect(readMcpRoster(ctx, () => []).presets[0]?.rows.map(row => row.serverName)).toEqual(['bare'])
   })
 
   it('preserves raw preset names, including authored empty names, for client locale resolution', () => {
@@ -114,8 +138,8 @@ describe('readMcpRoster', () => {
     // These rows live in the host's own root Include, which is never a write
     // target, so the global plane reports them read-only.
     expect(readMcpRoster(ctx, () => []).entries).toEqual([
-      { entryId: 'context7', moduleName: MCP_CLIENT, enabled: true, writable: false, readOnly: 'no-writable-include', fiberPhase: 'active', secretKeys: [] },
-      { entryId: 'kingdee', moduleName: MCP_CLIENT, enabled: false, writable: false, readOnly: 'no-writable-include', fiberPhase: null, secretKeys: [] },
+      { entryId: 'context7', serverName: 'context7', moduleName: MCP_CLIENT, enabled: true, writable: false, readOnly: 'no-writable-include', fiberPhase: 'active', secretKeys: [] },
+      { entryId: 'kingdee', serverName: 'kingdee', moduleName: MCP_CLIENT, enabled: false, writable: false, readOnly: 'no-writable-include', fiberPhase: null, secretKeys: [] },
     ])
   })
 
@@ -138,9 +162,9 @@ describe('readMcpRoster', () => {
       rows: [
         // A group's enablement is inherited, and a `!!js` node stays conditional
         // because only a mount can evaluate it.
-        { entryId: 'grouped', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: null, secretKeys: [] },
-        { entryId: 'gated', moduleName: MCP_CLIENT, enabled: 'conditional', writable: true, fiberPhase: null, secretKeys: [] },
-        { entryId: 'plain', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: null, secretKeys: [] },
+        { entryId: 'grouped', serverName: 'grouped', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: null, secretKeys: [] },
+        { entryId: 'gated', serverName: 'gated', moduleName: MCP_CLIENT, enabled: 'conditional', writable: true, fiberPhase: null, secretKeys: [] },
+        { entryId: 'plain', serverName: 'plain', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: null, secretKeys: [] },
       ],
     }])
   })
@@ -163,7 +187,7 @@ describe('readMcpRoster', () => {
 
     expect(readMcpRoster(ctx, () => [mountOf(held)]).presets).toEqual([{
       id: 'standard',
-      rows: [{ entryId: 'held', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: null, secretKeys: [] }],
+      rows: [{ entryId: 'held', serverName: 'held', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: null, secretKeys: [] }],
     }])
   })
 
@@ -184,7 +208,7 @@ describe('readMcpRoster', () => {
     const mount = () => [mountOf(held)]
 
     expect(readMcpRoster(ctx, mount, ['held']).presets[0]?.rows).toEqual([
-      { entryId: 'held', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: 'held', secretKeys: [] },
+      { entryId: 'held', serverName: 'held', moduleName: MCP_CLIENT, enabled: true, writable: true, fiberPhase: 'held', secretKeys: [] },
     ])
     // A row that is not held keeps reporting its real fiber state.
     expect(readMcpRoster(ctx, mount, []).presets[0]?.rows[0]?.fiberPhase).toBeNull()
@@ -202,7 +226,7 @@ describe('readMcpRoster', () => {
     }
 
     expect(readMcpRoster(ctx, () => [mountOf(off)]).presets[0]?.rows).toEqual([
-      { entryId: 'off', moduleName: MCP_CLIENT, enabled: false, writable: true, fiberPhase: null, secretKeys: [] },
+      { entryId: 'off', serverName: 'off', moduleName: MCP_CLIENT, enabled: false, writable: true, fiberPhase: null, secretKeys: [] },
     ])
   })
 
@@ -350,5 +374,53 @@ describe('readMcpRoster', () => {
       [],
     ])
     expect(JSON.stringify(roster)).not.toContain(secret)
+  })
+
+  it('carries the tool count a reader already knows, addressed the way a session loads the row', () => {
+    // The roster must never start a server to count its tools: it only relays
+    // what a live connection or the discovery catalogue already recorded.
+    const ctx = contextWith([
+      loaderEntry({ id: 'include', name: 'cordis:include' }, { subtree: { filename: '/tmp/cordis.yml', config: {} } }),
+      loaderEntry(
+        { id: 'include:srv', name: MCP_CLIENT, config: { serverName: 'renamed', transport: 'stdio', command: 'node', args: ['a.mjs'] } },
+        { disabled: false, fiber: { state: 2 } },
+      ),
+    ], [{
+      id: 'preset-standard',
+      name: AGENT_PRESET,
+      config: {
+        id: 'standard',
+        plugins: [
+          { id: 'prow', name: MCP_CLIENT, config: { serverName: 'preset-name', transport: 'stdio', command: 'node' } },
+          { id: 'never-read', name: MCP_CLIENT, config: { serverName: 'never-read', transport: 'stdio', command: 'node' } },
+        ],
+      },
+    }])
+    const asked: unknown[] = []
+    const toolCountOf = (row: unknown): { count: number; truncated: boolean } | undefined => {
+      asked.push(row)
+      return row.key === 'global:srv' ? { count: 7, truncated: false } : row.serverName === 'preset-name' ? { count: 200, truncated: true } : undefined
+    }
+
+    const roster = readMcpRoster(ctx, () => [], [], [], toolCountOf)
+
+    expect(asked).toEqual([
+      { key: 'global:srv', serverName: 'renamed', config: { serverName: 'renamed', transport: 'stdio', command: 'node', args: ['a.mjs'] } },
+      { key: 'preset:standard:prow', serverName: 'preset-name', config: { serverName: 'preset-name', transport: 'stdio', command: 'node' } },
+      { key: 'preset:standard:never-read', serverName: 'never-read', config: { serverName: 'never-read', transport: 'stdio', command: 'node' } },
+    ])
+    expect(roster.entries[0]?.toolCount).toEqual({ count: 7, truncated: false })
+    expect(roster.presets[0]?.rows[0]?.toolCount).toEqual({ count: 200, truncated: true })
+    expect(roster.presets[0]?.rows[1]).not.toHaveProperty('toolCount')
+  })
+
+  it('addresses a composed global row by its leaf id, and asks nothing when no reader is given', () => {
+    const ctx = contextWith([])
+    const composed = { entryId: 'gv', enabled: true, held: true, mounted: false, config: { serverName: 'gv', transport: 'stdio', command: 'node' } }
+    const asked: unknown[] = []
+    const roster = readMcpRoster(ctx, () => [], [], [composed], (row) => { asked.push(row); return { count: 0, truncated: false } })
+    expect(asked).toEqual([{ key: 'global:gv', serverName: 'gv', config: composed.config }])
+    expect(roster.entries[0]?.toolCount).toEqual({ count: 0, truncated: false })
+    expect(readMcpRoster(ctx, () => [], [], [composed]).entries[0]).not.toHaveProperty('toolCount')
   })
 })

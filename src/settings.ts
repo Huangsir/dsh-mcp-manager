@@ -41,11 +41,20 @@ export interface McpSettingsFlags {
   tools: Record<string, unknown>
   /**
    * The context-budget policy: search, paging, names-only listings,
-   * the collection cap, and the annotation policy. Kept as one open map so
+   * and the annotation policy. Kept as one open map so
    * a malformed entry converges at read time (`parseMcpOptimizeFlags`) instead
    * of rejecting the namespace; see `src/mcp-optimize.ts` for every field.
    */
   optimize: Record<string, unknown>
+  /**
+   * When an on-demand stdio server stops on its own: the default policy and
+   * the per-row overrides, keyed the same way as the rules above. Kept as one
+   * open map for the same reason as `optimize` — a malformed entry converges at
+   * read time (`parseMcpLifecycle`) instead of rejecting the namespace. Read
+   * whenever the connection pool decides about a live connection, never cached;
+   * see `src/mcp-lifecycle.ts`.
+   */
+  lifecycle: Record<string, unknown>
 }
 
 /** The same fields as live configuration. */
@@ -58,6 +67,8 @@ export interface Config {
   tools: Volatile<Record<string, unknown>>
   /** Optimization policy, read fresh at every load and search. */
   optimize: Volatile<Record<string, unknown>>
+  /** stdio auto-close policy, read fresh whenever the pool decides about one. */
+  lifecycle: Volatile<Record<string, unknown>>
 }
 
 /** Schema served to settings clients for this namespace.
@@ -78,6 +89,9 @@ export const Config = z.object({
   // so a typo in one switch cannot roll the whole namespace back and silently
   // drop the user's loading mode, descriptions, and rules with it.
   optimize: z.dict(z.any()).default({}).volatile(),
+  // Same reason once more: the auto-close policy is hand-editable, and one bad
+  // entry must converge (`parseMcpLifecycle`) rather than roll the namespace back.
+  lifecycle: z.dict(z.any()).default({}).volatile(),
 })
 
 /** Composition-layer defaults accepted under the row's `config:`. */
@@ -103,5 +117,6 @@ export function readMcpSettings(config: Config): McpSettingsSource {
     descriptions: { ...config.descriptions.get() },
     tools: { ...config.tools.get() },
     optimize: { ...config.optimize.get() },
+    lifecycle: { ...config.lifecycle.get() },
   })
 }

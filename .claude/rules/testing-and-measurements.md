@@ -44,6 +44,30 @@ main 侧的历史读数。
 下拉、全局不可写时的灰项与原因、必填 `*` 与自动命名、工具列表 token 与居中 loading、设置页无残留描述、名册无导入
 按钮、JSON 校验落在字段标签行且失焦才判、工具页签无加载按钮且进页签即列举）见 [docs/testing.md](../docs/testing.md)
 第十一至十七节。
+**2026-12-06 快照（五项修复 + stdio 自动关闭，D36–D40）**：`pnpm run typecheck` 退出码 0、`pnpm test` **38 文件 / 424 项通过**
+（新增 `tests/mcp-identity.spec.ts` 4 项、`tests/row-keys.spec.tsx` 6 项（其中 3 项名字键回退用例于 2026-12-07 删除）、`tests/mcp-tool-count.spec.tsx` 3 项、
+`tests/mcp-lifecycle.spec.ts` 11 项、`tests/mcp-lifecycle-override.spec.tsx` 7 项、`tests/mcp-loading-preview.spec.tsx` 10 项；
+`tests/mcp-pool.spec.ts` 增「stdio auto-close」8 项、`tests/mcp-load.spec.ts` 增「stdio auto-close through the on-demand
+tools」4 项）、`pnpm run build` 通过；产物 `lib/index.mjs` = `5592FE94…`（248139 字节）、`lib/client.js` = `F4B1A4FF…`
+（242593 字节）。**harness 车道在本机跑不了**：没有源码 checkout（`../../deepseek-harness` 不存在）。用临时配置对已安装的
+宿主包跑，结果与未改动的基线（`git archive HEAD` 导出到临时目录）逐文件一致 —— 6 个文件失败 / 1 个通过
+（`on-demand-pool` 4/4），共 15 失败 / 12 通过；失败来自环境、不是改动引入，**不能当回归证据**；临时文件已删除。
+**当时隔离实例未跑**；后续补测见下面 2026-12-07 快照。明细见
+[docs/testing.md](../docs/testing.md) 的「2026-12-06 五项修复与 stdio 自动关闭」一节。
+**2026-12-07 web profile 真实宿主补测**：用户授权使用 web profile 临时安装工作区插件，并临时搬运 desktop 模型配置。
+动态插入 + 单台空闲 10 秒：模型首次调用 PID 36648，10.004 秒后退出；不重新加载直接调用启动 PID 36986，10.003 秒后退出；
+连续两次调用复用 PID 37341，距末次调用 10.007 秒退出。GUI 已验证预览/应用/刷新保持、默认与单台策略保存、61 项工具内部滚动与名册计数、Agent 说明。
+真实浏览器发现 `.panel { display: flex }` 覆盖 `[hidden]`，已加显式隐藏规则并重建验证。
+最终 `typecheck`、`pnpm test` **38/421**、`build` 均退出码 0；host 产物仍为 `5592FE94…`（248139 字节），浏览器实测所用 client 为
+`D816A2B0…`（242628 字节），最终 client 为 `605C8FF6…`（241579 字节；删去基于错误前提的名字键回退后只跑了单元测试，另在真实浏览器确认三个页面能正常渲染，未重做交互实测）。web 配置已按备份逐字节恢复，插件链接与测试行移除、后台实例与浏览器关闭；
+两条测试会话仅归档，仍在共享会话存储；pnpm 内部校验时间戳未恢复。不是完全独立的 DSH_HOME。
+观察到一次重启后短暂拉起宿主原生客户端（约 432 ms），原因未定位，不宣称所有启动路径零拉起。
+真实 lazy、即用即停、常驻、HTTP、全部加载对照及改名保存未实测，harness 车道问题仍在；详见 testing.md 新节。
+**2026-12-07 设置页布局统一（D41）**：`pnpm run typecheck` 退出码 0、`pnpm test` **38 文件 / 423 项通过**（`tests/mcp-loading-preview.spec.tsx` 12 项：新增左右结构 1 项、「点选全部加载即隐藏、还原即恢复、两项设置都未写入」1 项），`pnpm run build` 通过；产物 `lib/index.mjs` 仍为 `5592FE94…`（248139 字节），`lib/client.js` = `CEAA160B…`（242500 字节）。真实浏览器（web profile 临时链接安装）验证点选「全部加载」后默认方式与秒数框隐藏、点「还原」恢复；未点击「应用」，测试实例的加载方式未变。一次构建失败曾让 `lib/client.js` 短暂缺失，使读产物的 `tests/preset-name.spec.ts` 失败 1 项；重建后连续 20 轮 423 项全过。明细见 testing.md 的 D41 一节。
+**2026-12-07 全部加载下隐藏用不上的内容（D42）**：`pnpm run typecheck` 退出码 0、`pnpm test` **38 文件 / 435 项通过**（构建后连续 3 轮相同），`pnpm run build` 通过；产物 `lib/index.mjs` 仍为 `5592FE94…`（248139 字节），`lib/client.js` = `AEA83221…`（244388 字节）。真实浏览器（web profile 临时链接安装）验证：预览「全部加载」时设置页只剩加粗的「MCP 加载方式」与「工具目录缓存」，名册行无描述、搜索只按名称，编辑器无描述/自动关闭、工具列表无勾选框；点「还原」全部恢复；未点「应用」。明细见 testing.md 的 D42 一节。
+**2026-12-07 选了即刻保存、读全清单、删「已保存」、关闭方式行（D43–D46）**：`pnpm run typecheck` 退出码 0、`pnpm test` **38 文件 / 442 项通过**（最终构建后又连续两轮相同），`pnpm run build` 通过；产物 `lib/index.mjs` = `BF6F53EC…`（247961 字节），`lib/client.js` = `95E58411…`（238381 字节）。`tests/mcp-loading-preview.spec.tsx` 改名为 `tests/mcp-loading-mode.spec.tsx`（19 项）。真实浏览器（web profile 临时链接安装，实例未重启，宿主半边的「读全」只由自动化测试验证）：点「全部加载」的瞬间分组隐藏、三段禁用并显示「正在保存加载方式……」，约 1.5 秒后恢复可用并弹出「加载方式已保存」，没有任何按钮；点回「动态插入」全部恢复；切换一个开关两次，行内只出现「保存中」后归于空白；「加载与列出」只剩一行；「关闭方式」行名称与说明在左、三段在右，秒数框与说明句依次在下，640/520 宽窗口无横向溢出。测试实例已恢复为动态插入。明细见 testing.md 的 D43–D46 一节。
+**2026-12-07 新增默认全局、加载方式后台保存、行描述只读、同字号、目录只报总数（D47–D51）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 455 项通过**（最终产物上又跑一轮相同），`pnpm run build` 通过；产物 `lib/index.mjs` 仍为 `BF6F53EC…`（247961 字节，宿主半边未改），`lib/client.js` = `E1D07011…`（229621 字节）。新增 `tests/settings-controller-loading.spec.ts`（4 项）；`tests/mcp-loading-mode.spec.tsx` 增至 23 项，`tests/mcp-connection-probe.spec.tsx` 增至 25 项，`tests/mcp-catalog-controls.spec.tsx` 改写为只断言两个总数（14 项）。保存耗时实测：切到「全部加载」的保存请求 1800 毫秒才返回而文件约 70 毫秒已写好，切回「动态插入」159 / 86 毫秒——慢在宿主等新方式生效，不在写文件。真实浏览器（web profile 临时链接安装，实例未重启、只刷新页面）：点加载方式后控件立刻显示所点的那一档、从不变灰、没有任何提示；连点「全部加载」「动态插入」最终存的是后者；「新增 MCP」落点为「全局」；点行上的描述打开编辑窗口；「关闭方式」与「空闲多久后关闭（秒）」同为 14px；目录缓存只报「已缓存 2 台服务器 / 94 个工具」。明细见 testing.md 的 D47–D51 一节。
+**2026-12-07 跟随默认时秒数框只读（D52）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 456 项通过**（构建后又跑一轮相同），`pnpm run build` 通过；产物 `lib/index.mjs` 仍为 `BF6F53EC…`（247961 字节），`lib/client.js` = `57170EC5…`（230543 字节）。`tests/mcp-lifecycle-override.spec.tsx` 增至 10 项（跟随默认时秒数框禁用、显示默认值并跟着变、点「空闲超时」恢复可改并可保存），`tests/mcp-loading-mode.spec.tsx` 的设置页用例断言秒数框不禁用。真实浏览器：跟随默认时数字灰显 rgb(129,133,140)、外层带原因提示；点「空闲超时」恢复黑字可改；点回再次禁用；点「取消」未保存，设置文件未动。明细见 testing.md 的 D52 一节。
 **隔离实例实测通过（最终产物 `121B8C0A…`/`E1B1051A…`）**：`dynamic` 启动后四个 marker 全不存在、进程 0、
 stderr 为空；`eager` 对照四台长期存活；多次 `mcp_load` 复用同一条子进程（同一 pid）、末位释放才停；全局行的
 开关（形状 A：行写在自己的 Include 文件里）在设置页真正可用，被用户停用的行开关立即显示为关。
@@ -57,3 +81,4 @@ GUI 里由模型决定的调用路径、`tools/list_changed` 跨会话 resync、
 **行为验证记录在 [docs/testing.md](../docs/testing.md)**：harness 回归的覆盖矩阵与结果、隔离实例实测（启动零拉起 /
 常驻复用 / `eager` 对照）的读数、复现命令与未覆盖项。改加载、池或闸门行为后按它复跑，并把新结果写回去；
 **没跑过的项不要写成已通过**。
+**2026-12-07 代码验收后的六条修复（D53）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 461 项通过**，`node --test tests/plugin-metadata.test.mjs` 2 项通过，`pnpm run build` 通过；产物 `lib/index.mjs` = `1535C26C…`（247941 字节，少了未使用的 `optimize` 构造参数），`lib/client.js` = `97EBDFC5…`（231066 字节）。新增 5 项测试（重复名只收一次、清空描述、A→B→A 连点、写入未返回时快照先到、重启用失败保留 claim）；其中 A→B→A 连点与「快照先到」两项先在未修复的代码上确认是红的，其余三项只在修复后跑过。本轮没有真实浏览器复跑：改动全在 jsdom 已覆盖的分支上，页面外观未变。明细见 testing.md 的 D53 一节。

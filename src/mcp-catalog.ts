@@ -79,7 +79,7 @@ export function validCatalogRecord(value: unknown): value is StoredRecord<Catalo
     && entry !== null && entry !== undefined
     && entry.transport === item.transport
     && Number.isFinite(entry.fetchedAt) && entry.fetchedAt >= 0 && entry.fetchedAt <= Date.now()
-    && typeof entry.truncated === 'boolean' && Array.isArray(entry.tools) && entry.tools.length <= 2_000
+    && typeof entry.truncated === 'boolean' && Array.isArray(entry.tools)
     && entry.tools.every(validTool)
     && (entry.serverTtlMs === undefined || (Number.isFinite(entry.serverTtlMs) && entry.serverTtlMs >= 0))
 }
@@ -141,6 +141,17 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
   get(key: string, now = Date.now()): McpCatalogEntry<T> | undefined {
     const identity = this.bindings.get(key)
     const entry = identity === undefined ? undefined : this.records.get(identity)?.entry
+    return entry === undefined || this.expired(entry, now) ? undefined : entry
+  }
+
+  /**
+   * The fresh record for one exact config, for a reader that only looks.
+   *
+   * Unlike {@link getFor}, this binds no row key to the record and so changes
+   * nothing a later `get`, `invalidate` or `stats` would answer.
+   */
+  peek(config: McpEntryConfig, now = Date.now()): McpCatalogEntry<T> | undefined {
+    const entry = this.records.get(catalogIdentity(config))?.entry
     return entry === undefined || this.expired(entry, now) ? undefined : entry
   }
 

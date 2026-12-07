@@ -154,6 +154,13 @@ export interface ListMcpToolsRequest {
 export interface ListMcpToolsResult {
   /** Published tools in the server's own order. */
   readonly tools: readonly McpToolRow[]
+  /**
+   * Whether the walk could not reach the end of the server's list — it repeated
+   * a cursor or a page, or ran past the page budget — so `tools` may be only its
+   * first part. An older Host reports nothing here; the page then shows the
+   * listing without a verdict.
+   */
+  readonly truncated?: boolean
 }
 
 /** Request for the runtime preload gate's current view. */
@@ -186,7 +193,7 @@ export interface McpCatalogEntryView {
   readonly tools: number
   /** How long ago the record was made. */
   readonly ageMs: number
-  /** Whether the collection cap cut the server's listing short. */
+  /** Whether the server's listing could not be read to its end. */
   readonly truncated: boolean
   /** Normalized transport; only remote catalogues can expire or be refreshed. */
   readonly transport: 'stdio' | 'streamable-http'
@@ -281,10 +288,31 @@ export type McpRowReadOnly =
   /** The one addressable file could not be read, so its rows are unknown. */
   | 'unreadable-include'
 
+/**
+ * How many tools a roster row's server published, as far as the Host already
+ * knows without starting anything.
+ */
+export interface McpRosterToolCount {
+  /** How many tools the last listing collected. */
+  readonly count: number
+  /**
+   * Whether that listing could not be read to its end, so the server publishes
+   * at least this many tools.
+   */
+  readonly truncated: boolean
+}
+
 /** One MCP client row a composition declares, read without waiting for its activation. */
 export interface McpRosterRow {
   /** Loader-qualified row id for a global row, the local row id for a preset row. */
   readonly entryId: string | null
+  /**
+   * The MCP namespace the row's config declares, which is what the model loads
+   * the server by and what tool names are prefixed with. It is the row's
+   * display name, and renaming it leaves the entry id (and so every setting
+   * stored under it) alone.
+   */
+  readonly serverName: string
   /** Module specifier the row names. */
   readonly moduleName: string
   /** Effective enablement; `conditional` marks a `!!js` gate only a mount can resolve. */
@@ -315,6 +343,14 @@ export interface McpRosterRow {
    * gap, unlike the preload gate's live/unmounted state, is not a loading mode.
    */
   readonly configIssue?: readonly McpConfigIssue[]
+  /**
+   * The tool count the Host already holds for this row: from a connection a
+   * session opened, or from the discovery catalogue.
+   *
+   * Omitted when neither recorded one, which is the common case for a row
+   * nothing has loaded yet: the roster never starts a server to count.
+   */
+  readonly toolCount?: McpRosterToolCount
 }
 
 /** One agent preset that can own MCP rows. */

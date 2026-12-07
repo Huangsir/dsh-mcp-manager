@@ -73,10 +73,12 @@ export function McpTargetSelect({ label, value, presets, presetName, globalSelec
         onChange={(event) => { onChange(event.currentTarget.value) }}
       >
         <option value="" disabled={!globalSelectable}>{t('mcp.scopeGlobal')}</option>
+        {/* A mode is named by its own name, the way the session picker names
+            it; a "preset" prefix only made the reader ask what a preset is. */}
         {presets.map(option => (
-          <option key={option.id} value={option.id}>{`${t('mcp.scopePreset')} · ${presetName(option)}`}</option>
+          <option key={option.id} value={option.id}>{presetName(option)}</option>
         ))}
-        {unlisted ? <option value={value}>{`${t('mcp.scopePreset')} · ${presetName({ id: value })}`}</option> : null}
+        {unlisted ? <option value={value}>{presetName({ id: value })}</option> : null}
       </select>
     </>
   )

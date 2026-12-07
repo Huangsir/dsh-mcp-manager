@@ -17,12 +17,13 @@
 包放在 `packages/*` 下会被装成错误的东西。
 
 - `src/` —— host 入口 `index.ts`；浏览器半边在 `src/client/`（`McpSection.tsx`、`McpEditor.tsx`、
-  `McpTargetSelect.tsx`、`McpOptimizeSection.tsx`、`locales.ts`，纯规则 `agent-filter.ts`、`mcp-row-state.ts`）。
+  `McpTargetSelect.tsx`、`McpOptimizeSection.tsx`、`McpLifecycleSection.tsx`、`McpLifecycleControl.tsx`、`locales.ts`，
+  纯规则 `agent-filter.ts`、`mcp-row-state.ts`）。
   过滤规则放 `agent-filter.ts`，**不要挪回 controller**（`settings-controller.ts` 会经
   `@deepseek-ai/dsh-client-store` 拉进 `zustand`，在 Node 里加载即报 `Cannot find package 'zustand'`）。
 - 纯逻辑模块（只 import `node:crypto` 与同仓纯模块，不碰 harness 运行时，vitest 直接跑）：`mcp-carrier.ts`、
   `mcp-pool.ts`、`mcp-inventory.ts`、`mcp-tool-filter.ts`、`mcp-optimize.ts`、`mcp-spec.ts`、
-  `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`。
+  `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`、`mcp-lifecycle.ts`（stdio 自动关闭的策略与设置收敛）。
 - 宿主侧其余：`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
   `mcp-global-include.ts`（缺可写 Include 时创建 profile 自己的 `mcp.cordis.yml` 并往 patch 层追加
   `cordis:include` 行，再触发热重载）、`preset-mounts.ts` / `preset-source.ts`、`external-mcp.ts`、`mcp-tokens.ts`（工具定义 token 估算）、
@@ -65,6 +66,9 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
    "改 Include 文件 + `Include.refresh()`"，或遮蔽 + `entry.update`（`Entry.update` 不写文件）。
 3. **连接属于宿主，不属于加载它的会话**：池按「行身份 + 连接配置指纹」去重、按 claim 引用计数释放，
    **最后一个 claim 释放时才关闭连接**；指纹只进键与日志，`env`/`headers` 的值不落日志、不进错误消息。
+   例外只有一种：**stdio 按需连接按用户策略自动关闭**（空闲超时 / 即用即停 / 常驻，规则只在 `mcp-lifecycle.ts`）——
+   只停 stdio、只在**没有调用进行中**时停、主动关闭不算丢失也不重试、未释放的 claim 原样交给重启后的连接；
+   调用一律走 `pool.callTool`，不要自己拿连接去调 `client.callTool`。
 4. **注册落点不可错**：按需工具必须注册进**调用方 agent 作用域**（`agent.ctx.get('tools')`，用插件 root ctx
    那份会变成全局注册、漏给所有会话）；按需工具本身的注册落 host 平面（`apply` 时的 root ctx + `ctx.effect`），
    **不要放 preset 作用域**（实测会让 preset 每 ~5 秒重挂一次）。
@@ -74,7 +78,7 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 6. **不依赖已移除的契约**：`livePresetMounts` 已删；不要再写 `agent.cordis.yml`，不要再调
    `tree.refresh()`/`standingKeyFor`；preset 行只能经 `configEditor.edit` 写。
 7. **规则只实现一份**：`mcp-spec.ts`（JSON 推断）、`mcp-optimize.ts`（策略默认值与收敛）、`mcp-tool-name.ts`
-   （工具名契约）、`createMcpToolDefinition`（工具定义）、`rowAllowed`（客户端开关判据）都不许有第二份实现。
+   （工具名契约）、`mcp-lifecycle.ts`（自动关闭策略与收敛）、`createMcpToolDefinition`（工具定义）、`rowAllowed`（客户端开关判据）都不许有第二份实现。
 8. **凭据纪律**：不要把 spec / `env` / `headers` 的值打进日志、错误消息或诊断。
 9. **活设置不要靠重建注册**：除加载模式与 `search` 开关外，策略字段一律在调用点读活值。
 10. **没跑过的项不要写成已通过**；改加载、池或闸门行为后按 `docs/testing.md` 复跑并把新结果写回去。
@@ -86,11 +90,11 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 
 - [loading-modes-and-carrier.md](.claude/rules/loading-modes-and-carrier.md)：`loading` 三模式、载体选择、`native` 注册契约与作用域语义、模式切换生效；改加载模式/载体/工具面时读。
 - [preload-gate.md](.claude/rules/preload-gate.md)：三条抑制路径、归属判据、`reconcile` 与「不写声明」红线；改闸门或排查「启动被拉起 / 切回 `eager` 不恢复」时读。
-- [connection-pool.md](.claude/rules/connection-pool.md)：常驻池去重键、claim 引用计数、`mcp_unload` 三分支、存活语义与凭据纪律；改池或释放语义时读。
+- [connection-pool.md](.claude/rules/connection-pool.md)：常驻池去重键、claim 引用计数、`mcp_unload` 三分支、存活语义、**stdio 自动关闭**与凭据纪律；改池、释放语义或自动关闭时读。
 - [tool-filtering.md](.claude/rules/tool-filtering.md)：`tools` 规则语法、四个实现约束、`global:` 为何不生效、`hidden` 计数与编辑弹窗工具列表；改过滤或工具选择 UI 时读。
 - [context-budget.md](.claude/rules/context-budget.md)：按需清单（预算/截断/原文）、`optimize` 三层粒度、游标分页、目录缓存、`mcp_search` 纪律；改清单或优化策略时读。
 - [settings-and-roster.md](.claude/rules/settings-and-roster.md)：设置命名空间与收敛、两条行写入路径、配置诊断、名册读取与可写判据；改设置/写入/名册时读。
-- [settings-ui-and-spec.md](.claude/rules/settings-ui-and-spec.md)：设置页分区与行级只读、行内布局与工具列表 token 估算、MCP JSON 推断；改设置页交互、工具列表或 spec 解析时读。
+- [settings-ui-and-spec.md](.claude/rules/settings-ui-and-spec.md)：设置页分区与行级只读、加载方式选了即后台保存、新增默认落在全局、行上描述只读、自动关闭的两个入口、行内布局与工具列表 token 估算、MCP JSON 推断；改设置页交互、工具列表或 spec 解析时读。
 - [build-and-contract.md](.claude/rules/build-and-contract.md)：目录与文档分工、构建细节、Cordis 契约、Typert Remote、部署/安装/接线、发版；动构建或通信契约时读。
 - [testing-and-measurements.md](.claude/rules/testing-and-measurements.md)：测试命令与覆盖矩阵、隔离实例测量数据与未覆盖项；跑测试或更新验证记录时读。
-- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D33 决策表；动相关代码前扫一遍或查决策理由时读。
+- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D53 决策表；动相关代码前扫一遍或查决策理由时读。

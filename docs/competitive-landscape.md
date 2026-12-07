@@ -157,8 +157,10 @@ lilyblessing 记录过一次事故：**运行期写 preset 文件会触发 stand
 5. **回合末 schema 回收 + 连接闲置回收。**
    证据：leaforbook `releaseOnTurnEnd` + `warmIdleMs`（默认 5 分钟）是当前最完整的形态；
    ben7am1n 与 lilyblessing 也各有 5 分钟 / 30 秒的回收。我们的 `lazy`/`dynamic` 一旦加载，schema 就留在会话历史里收不回；
-   **连接**这一半已由宿主级常驻池满足（跨会话复用、按 claim 释放），但池没有空闲 TTL。
-   落点：维护每个 agent 的可见集合与"回合末撤回注册"，并给池条目加空闲超时。
+   **连接**这一半已由宿主级常驻池满足（跨会话复用、按 claim 释放）。
+   **连接闲置回收已完成（2026-12-06，[D39](design-decisions.md)）**：`dynamic` / `lazy` 下的 stdio 连接按策略自动关闭——默认空闲 5 分钟，
+   另可选「即用即停」与「常驻」，并支持单台覆盖；池在每次决定时读活设置，提交后已打开的连接立刻按新策略重算。
+   仍未做：回合末 schema 回收（落点：维护每个 agent 的可见集合与"回合末撤回注册"）。
 6. **用 `tools.restrict()` 让全局行的工具过滤生效。**
    证据：全局行这一轮已并入按需语义（见上表「覆盖非 preset 行」），**剩下的限制只是工具过滤对全局行不生效**——
    全局行由组合直接挂载，插件没有"少注册几个"的插手点。`restrict()` 正是 leaforbook 与 AllenLogo 覆盖第三方行的手段。
@@ -169,7 +171,7 @@ lilyblessing 记录过一次事故：**运行期写 preset 文件会触发 stand
    证据：wings1848 与 ben7am1n 的元数据落盘让搜索不必启动进程；labmimors 的 `catalogTtl` / `idleDisconnect` 是现成参数表。
    落点：缓存 `listTools` 结果（含 schema），供编辑弹窗复用；给已加载连接加空闲超时。
    **部分完成（2026-10-15）**：进程内目录缓存（TTL + 服务器 `ttlMs` + `tools/list_changed` 失效）已落地，检索命中缓存时确实不启动进程；
-   仍未做：落盘（冷启动即可检索）与已加载连接的空闲回收。
+   落盘已于 2026-10-28 完成（[D35](design-decisions.md)），已加载连接的空闲回收已于 2026-12-06 完成（[D39](design-decisions.md)）。
 8. **量化并公布 token 收益，同时测出 `dynamic` 的前缀代价。**
    证据：leaforbook 给出 95.6% / 94.4% / 88.8%（合计 9,727 → 581）；wings1848 给出 5,313 → 381；
    labmimors 给出 1,114 B vs 647,962 B；lilyblessing 量化了缓存 miss 的 5–12.5 倍费率；

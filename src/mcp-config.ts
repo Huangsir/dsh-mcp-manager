@@ -64,6 +64,35 @@ export function storedCredentialKeys(config: unknown): readonly string[] {
   return [...Object.keys(credentials.env), ...Object.keys(credentials.headers)]
 }
 
+/**
+ * The MCP namespace a stored row config declares.
+ *
+ * This is the one reader every plane goes through. A row has two names: the
+ * Loader entry id, which is its address and never changes, and this namespace,
+ * which is what the model calls the server by and what the settings page
+ * renames. Deriving the second from the first is what made a rename change
+ * nothing the model or the page could see.
+ * @param config - the row config as the Loader holds it, of unknown shape.
+ * @returns the declared namespace, or undefined when the config declares none.
+ */
+export function declaredServerName(config: unknown): string | undefined {
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) return undefined
+  const serverName = (config as { readonly serverName?: unknown }).serverName
+  return typeof serverName === 'string' && serverName !== '' ? serverName : undefined
+}
+
+/**
+ * The name a row answers to: the namespace its config declares, or the row's
+ * own id when it declares none (a hand-written row, or one written before the
+ * namespace was required).
+ * @param config - the row config as the Loader holds it.
+ * @param rowId - the row's local Loader id.
+ * @returns the namespace tools are registered and loaded under.
+ */
+export function rowServerName(config: unknown, rowId: string): string {
+  return declaredServerName(config) ?? rowId
+}
+
 /** The connection config written into an mcp-client entry. */
 export type McpEntryConfig = McpTransportConfig & {
   serverName: string
@@ -136,4 +165,24 @@ export function specFromEntryConfig(config: McpEntryConfig): McpSpec {
     return { type: 'stdio', command: config.command, args: config.args, env: config.env, cwd: config.cwd }
   }
   return { type: 'streamable-http', url: config.url, headers: config.headers }
+}
+
+/**
+ * The connection config a stored row resolves to, or undefined when the row
+ * cannot be used as one.
+ *
+ * This is the round trip every load path takes — stored config, to spec, back
+ * to the normalized config — so an identity derived from the result is the
+ * identity a load records under. It is for readers that must not throw or
+ * connect (the roster); an authoring path still uses the throwing pair.
+ * @param config - the row config as the Loader holds it, of unknown shape.
+ * @param serverName - the row's namespace.
+ * @returns the normalized connection config, or undefined when there is none.
+ */
+export function rowEntryConfig(config: unknown, serverName: string): McpEntryConfig | undefined {
+  try {
+    return mcpEntryConfig(specFromEntryConfig(config as McpEntryConfig), serverName)
+  } catch {
+    return undefined
+  }
 }

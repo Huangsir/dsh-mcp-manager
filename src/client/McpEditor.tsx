@@ -15,6 +15,7 @@ import { admits, parseMcpToolFilter } from '../mcp-tool-filter.ts'
 import { mcpEntryConfig } from '../mcp-config.ts'
 import { isBlockingConfigIssue, diagnoseMcpSpec } from '../mcp-diagnostics.ts'
 import { flattenSpec, parseSpecText, serverNameFromSpec } from '../mcp-spec.ts'
+import type { McpLifecyclePolicy } from '../mcp-lifecycle.ts'
 import {
   credentialText,
   credentialValues,
@@ -22,9 +23,11 @@ import {
   type CredentialKind,
 } from './credential-fields.ts'
 import { formatMcpConfigIssues } from './config-issues.ts'
+import { McpLifecycleControl } from './McpLifecycleControl.tsx'
 import { McpTargetSelect, initialTarget } from './McpTargetSelect.tsx'
 import { MCP_READ_ONLY_REASON, type McpSectionKey } from './locales.ts'
-import type { McpGlobalEnableOutcome, McpPlane, McpPresetOption, McpServer } from './settings-controller.ts'
+import { mcpRowKey, mcpRowKeyOf } from './mcp-row-state.ts'
+import type { McpGlobalEnableOutcome, McpLoadingOption, McpPlane, McpPresetOption, McpServer } from './settings-controller.ts'
 import css from './McpSection.module.css'
 
 /** Localized `t` bound to this section's dictionary namespace. */
@@ -91,14 +94,29 @@ interface McpEditorProps {
   readonly toolRulesInitial: readonly string[]
   /** Persist the row's tool rules; an empty list clears them. */
   readonly onUpdateTools: (key: string, patterns: readonly string[]) => Promise<void>
+  /** The default auto-close policy, which this row follows unless it has one of its own. */
+  readonly lifecycleDefault: McpLifecyclePolicy
+  /** This row's own auto-close policy; undefined while it follows the default. */
+  readonly lifecycleOverride: McpLifecyclePolicy | undefined
+  /**
+   * The loading mode the settings page is showing: the one being saved, else
+   * the one in effect. Under 全部加载 the Host
+   * mounts every server itself and no on-demand inventory is written, so this
+   * row's auto-close policy, its tool rules and its description reach nothing:
+   * those controls are not shown, and what is stored stays for when the mode
+   * changes.
+   */
+  readonly loading: McpLoadingOption
+  /** Persist this row's own auto-close policy; undefined makes it follow the default again. */
+  readonly onUpdateLifecycle: (key: string, override: McpLifecyclePolicy | undefined) => Promise<void>
   readonly t: Translate
   readonly onClose: () => void
-  readonly onSubmit: (request: McpEditorRequest) => void
-}
-
-/** Settings key for one row (`global:<name>` or `preset:<id>:<name>`), shared with the Host's `mcpRowKey`. */
-function rowKey(scope: 'global' | 'preset', agentPreset: string, serverName: string): string {
-  return scope === 'preset' ? `preset:${agentPreset}:${serverName}` : `global:${serverName}`
+  /**
+   * Write the row this request describes. It resolves when the row exists and
+   * rejects when the Host refused it; the dialog only stores the row's
+   * description and tool rules after a resolved call.
+   */
+  readonly onSubmit: (request: McpEditorRequest) => Promise<void>
 }
 
 /**
@@ -128,6 +146,16 @@ function editorTarget(
 function specJson(describe: DescribeMcpResult | undefined): string {
   const spec = describe?.spec ?? { type: 'stdio', command: '', args: [], env: {} }
   return JSON.stringify(flattenSpec(spec), null, 2)
+}
+
+/**
+ * Whether two auto-close policies say the same thing, two absent ones included.
+ * @param a - one policy, or undefined for "follow the default".
+ * @param b - the other policy, or undefined for "follow the default".
+ * @returns whether a save would store nothing new.
+ */
+function sameLifecycle(a: McpLifecyclePolicy | undefined, b: McpLifecyclePolicy | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.mode === b.mode && a.idleTimeoutSec === b.idleTimeoutSec)
 }
 
 /**
@@ -183,7 +211,7 @@ function McpCredentialsPane({ json, kind, baseline, disabled, onPush, t }: {
 }
 
 /** Modal editor split into a pane for the row's fields and a pane for its tools. */
-export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, t, onClose, onSubmit }: McpEditorProps): ReactNode {
+export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit }: McpEditorProps): ReactNode {
   const [tab, setTab] = useState<McpEditorTab>(openTab)
   const tabId = useId()
   /**
@@ -204,6 +232,11 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   const [presetLoaded, setPresetLoaded] = useState(false)
   const [title, setTitle] = useState(server?.serverName ?? '')
   const [description, setDescription] = useState(descriptionInitial)
+  /**
+   * The row's auto-close choice as this form holds it. Like the description
+   * and the tool rules, it is written on Save, once the row exists.
+   */
+  const [lifecycleChoice, setLifecycleChoice] = useState<McpLifecyclePolicy | undefined>(lifecycleOverride)
   const [json, setJson] = useState('')
   /**
    * The JSON box as it stood when the credentials pane opened, so a save only
@@ -227,6 +260,32 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   const nameTouched = useRef(false)
   const [localError, setLocalError] = useState<string | null>(null)
   /**
+   * Have the Host create the global plane's file, for a write that names the
+   * global plane and has no file to land in yet.
+   *
+   * Choosing that plane is what asks for the file — the call is the fix for the
+   * closed plane, so the picker does not have to send the user to a second
+   * control — and a new row starts on that plane, so opening its dialog asks
+   * just the same.
+   * @returns whether the global plane is writable now.
+   */
+  const ensureGlobal = async (): Promise<boolean> => {
+    if (globalWritable || globalEnabled) return true
+    if (!globalCreatable || enablingGlobal) return false
+    setEnablingGlobal(true)
+    try {
+      const outcome = await onEnableGlobal()
+      if (outcome === 'ready') {
+        setGlobalEnabled(true)
+        return true
+      }
+      if (outcome === 'pending') setLocalError(t('mcp.global.createdPending'))
+      return false
+    } finally {
+      setEnablingGlobal(false)
+    }
+  }
+  /**
    * What is wrong with the JSON box, if anything, shown under the box itself.
    *
    * A document that cannot be read is the one failure the user can fix right
@@ -237,7 +296,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   const [configNotice, setConfigNotice] = useState<string | null>(null)
   const [probe, setProbe] = useState<
     | { readonly status: 'pending' }
-    | { readonly status: 'success'; readonly count: number; readonly local: boolean }
+    | { readonly status: 'success'; readonly count: number; readonly local: boolean; readonly truncated: boolean }
     | { readonly status: 'failed'; readonly reason: string }
     | null
   >(null)
@@ -251,7 +310,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     resetProbe()
     onClose()
   }
-  const [loading, setLoading] = useState(false)
+  const [probing, setProbing] = useState(false)
   /**
    * What the rendered listing was taken for, so opening the pane again after the
    * form changed lists again instead of showing a listing that no longer
@@ -259,17 +318,25 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
    */
   const listedFor = useRef<string | null>(null)
   const [tools, setTools] = useState<readonly McpToolRow[] | null>(null)
+  /**
+   * Whether the rendered listing may be only the start of the server's list:
+   * the walk could not reach its end, so the count on screen is a floor.
+   */
+  const [toolsTruncated, setToolsTruncated] = useState(false)
   const [hiddenTools, setHiddenTools] = useState<ReadonlySet<string>>(() => new Set<string>())
   const [toolsBusy, setToolsBusy] = useState(false)
   const [toolsError, setToolsError] = useState<string | null>(null)
   const editKey = `${server?.scope ?? ''}:${server?.presetId ?? ''}:${server?.entryId ?? ''}`
-  /** The credential map this row's transport carries; `env` until the transport is known. */
-  const credentialKind: CredentialKind = (() => {
-    try {
-      const parsed = parseSpecText(json, t('mcp.form.jsonInvalid'))
-      return parsed.spec.type === 'stdio' ? 'env' : 'headers'
-    } catch { return 'env' }
+  /** The transport the JSON box describes, or undefined while the box cannot be read. */
+  const specType = (() => {
+    try { return parseSpecText(json, t('mcp.form.jsonInvalid')).spec.type }
+    catch { return undefined }
   })()
+  /** The credential map this row's transport carries; `env` until the transport is known. */
+  const credentialKind: CredentialKind = specType === undefined || specType === 'stdio' ? 'env' : 'headers'
+  // Only a local server has a process this plugin may stop, so only that one
+  // is asked how it should stop.
+  const specIsStdio = specType === 'stdio'
 
   /**
    * Name a new row from the spec it describes, while the user has not named it.
@@ -335,6 +402,9 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     void listMcpTools({ spec, serverName }).then(
       (result) => {
         setTools(result.tools)
+        // Only an explicit `true` counts: an older Host reports nothing here,
+        // and silence is not a verdict.
+        setToolsTruncated(result.truncated === true)
         // What this listing describes, so returning to the pane can tell whether
         // the form has moved on since.
         listedFor.current = listingKey(serverName, spec)
@@ -386,7 +456,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
 
   /** Probe the unsaved connection without admitting tools or saving the MCP row. */
   const probeConnection = async (): Promise<void> => {
-    if (!open || mode !== 'add' || formDisabled || loading || probeRun.current !== null) return
+    if (!open || mode !== 'add' || formDisabled || probing || probeRun.current !== null) return
     resetProbe()
     setLocalError(null)
     const problem = jsonProblem(jsonBox.current)
@@ -404,7 +474,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     try {
       const result = await listMcpTools({ spec: parsed.spec, serverName })
       if (probeRun.current !== run) return
-      setProbe({ status: 'success', count: result.tools.length, local: parsed.spec.type === 'stdio' })
+      setProbe({ status: 'success', count: result.tools.length, local: parsed.spec.type === 'stdio', truncated: result.truncated === true })
     } catch (cause) {
       if (probeRun.current !== run) return
       setProbe({ status: 'failed', reason: cause instanceof Error ? cause.message : String(cause) })
@@ -457,13 +527,14 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
    * and lists again when the form changed since the listing it already has.
    * `tools` stays null until a listing was actually shown, which is what keeps
    * the save from rewriting the stored rules with an empty set.
+   *
+   * A row that cannot carry rules (a global row) is listed as well: seeing what
+   * a server publishes, and what each definition costs, is the pane's other
+   * half, and it needs no rule to be useful. Its controls stay disabled.
    */
   const pickTab = (next: McpEditorTab): void => {
     setTab(next)
-    if (next !== 'tools' || loading || toolsBusy) return
-    // A global row's rules could not take effect, so listing its tools would spawn
-    // a connection for a pane the user cannot use.
-    if (toolsReadOnly) return
+    if (next !== 'tools' || probing || toolsBusy) return
     if (tools === null) {
       loadToolsFromForm(true)
       return
@@ -490,12 +561,11 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     // mounted while it is closed, so the pane cannot come from the state
     // initializer alone — it has to be applied on every open.
     setTab(openTab)
-    // A new row opens on the home the caller started the dialog from — its own
-    // plane, or the preset the list was narrowed to, which is the one the section
-    // will write into. Losing that here left the picker on the first preset, so a
-    // row landed somewhere the user was not looking. `preset` is deliberately not
-    // a dependency: the list can refresh while this dialog is open, and re-running
-    // this effect would reset the form under the user.
+    // A new row opens on the home the caller named: the global plane, which
+    // every session carries. `preset` names the one the list was narrowed to,
+    // for a caller that starts on the agent plane. `preset` is deliberately not
+    // a dependency: the list can refresh while this dialog is open, and
+    // re-running this effect would reset the form under the user.
     setChoice(initialTarget(plane, preset))
     setGlobalEnabled(false)
     setEnablingGlobal(false)
@@ -503,30 +573,41 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     nameTouched.current = false
     setTitle(server?.serverName ?? '')
     setDescription(descriptionInitial)
+    // Like `preset`, the override is read only when the form opens.
+    setLifecycleChoice(lifecycleOverride)
     setTools(null)
+    setToolsTruncated(false)
     listedFor.current = null
     setHiddenTools(new Set<string>())
     setToolsError(null)
     setToolsBusy(false)
-    setLoading(false)
+    setProbing(false)
     void presets().then(
       (list) => {
         if (!current) return
         setPresetOptions(list)
         setPresetLoaded(true)
-        // A new row needs one addressable home. A global plane that has nothing to
-        // write falls back to the first preset, the only other home there is, and
-        // an agent-plane open waits for the list to name one; the picker lets the
-        // user change it from there.
+        // A new row starts on the global plane. A plane with no file yet gets
+        // one from this dialog — the same call picking that plane makes — while
+        // one the Host cannot open at all falls back to the first preset, the
+        // only other home there is. The picker lets the user change it from
+        // there.
         setChoice((previous) => {
           if (previous !== '' || mode !== 'add') return previous
-          return plane === 'global' && globalWritable ? previous : list[0]?.id ?? previous
+          return plane === 'global' && (globalWritable || globalCreatable) ? previous : list[0]?.id ?? previous
         })
+        if (mode === 'add' && plane === 'global' && !globalWritable && globalCreatable) {
+          void ensureGlobal().then((ready) => {
+            if (!current || ready) return
+            // No file could be made, so the first preset is the home left.
+            setChoice((previous) => (previous === '' ? list[0]?.id ?? previous : previous))
+          })
+        }
       },
       () => { if (current) { setPresetOptions([]); setPresetLoaded(true) } },
     )
     if (mode === 'edit' && server?.entryId) {
-      setLoading(true)
+      setProbing(true)
       const target = server.scope === 'global'
         ? { scope: 'global' as const }
         : { scope: 'preset' as const, agentPreset: server.presetId ?? '' }
@@ -539,7 +620,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
           // The credentials pane records the document it opened with, so a save
           // writes back only the fields the user changed.
           setCredentialBase(text)
-          setLoading(false)
+          setProbing(false)
         },
         () => {
           if (!current) return
@@ -547,7 +628,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
           jsonBox.current = text
           setJson(text)
           setCredentialBase(text)
-          setLoading(false)
+          setProbing(false)
         },
       )
     } else {
@@ -593,18 +674,39 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
         spec,
         ...(entryId === undefined ? {} : { entryId }),
       } as McpEditorRequest
-      onSubmit(request)
-      const key = rowKey(
-        target.scope === 'global' ? 'global' : 'preset',
-        target.scope === 'global' ? '' : target.agentPreset,
-        serverName,
-      )
-      if (description.trim() !== '') await onUpdateDescription(key, description.trim())
+      // The row write decides what happens next. A refused save is reported by
+      // the section, and the description and rules below stay untouched: they
+      // belong to a row, and a row the Host did not write has none.
+      try {
+        await onSubmit(request)
+      } catch {
+        return
+      }
+      // Settings are keyed by the row's entry id, which an edit keeps and an
+      // add takes from the name it is written under — never by a new name.
+      const key = server === undefined
+        ? mcpRowKeyOf(
+          target.scope === 'global' ? 'global' : 'preset',
+          target.scope === 'global' ? undefined : target.agentPreset,
+          serverName,
+        )
+        : mcpRowKey(server)
+      // The description is written when it changed, and an emptied one is a
+      // change: this form is now the only place to clear it. Under 全部加载 the
+      // field is not shown, so the form holds the stored text and writes
+      // nothing.
+      if (description.trim() !== descriptionInitial.trim()) await onUpdateDescription(key, description.trim())
       // Only a listing the user actually saw may rewrite the rules; a server
       // that never answered leaves the stored rules exactly as they were. A
-      // global row never lists one, because its rules cannot take effect.
+      // global row never writes one: its pane is for looking only.
       if (tools !== null && !toolsReadOnly) {
         await onUpdateTools(key, tools.filter(tool => hiddenTools.has(tool.name)).map(tool => `!${tool.name}`))
+      }
+      // The auto-close choice is written like the description and the rules:
+      // after the row exists, and only when it changed. A row that is not local
+      // has no process to stop, so a choice left over in the form is not stored.
+      if (spec.type === 'stdio' && !sameLifecycle(lifecycleChoice, lifecycleOverride)) {
+        await onUpdateLifecycle(key, lifecycleChoice)
       }
     } catch (cause) {
       // Everything this catch reports is about the connection spec, so the pane
@@ -648,7 +750,13 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   // Rules are enforced by this plugin's own carriers, which only run for rows it
   // loads. A global row is mounted by the composition, so its tools are in every
   // request already and a rule could not hide them.
-  const toolsReadOnly = mode === 'edit' ? server?.scope === 'global' : choice === ''
+  // Whether a rule written here would reach a request. A global row is
+  // mounted by the composition, which registers all of its tools; under
+  // 全部加载 the Host does the same for every row. In both cases the listing
+  // is for looking: no checkbox, no bulk toggle, and the reason is said.
+  const rulesNowhere = loading === 'eager'
+  const globalTarget = mode === 'edit' ? server?.scope === 'global' : choice === ''
+  const toolsReadOnly = globalTarget || rulesNowhere
   /** The global plane after this dialog's own creation call, before the roster re-read lands. */
   const globalWritableNow = globalWritable || globalEnabled
   /**
@@ -667,34 +775,18 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     ? t('mcp.form.noTarget')
     : t('mcp.global.unavailable')
   /**
-   * Switch a new row's home. Choosing the still-closed global plane first asks
-   * the Host to create the file it needs — that call is the fix for the closed
-   * plane, so the picker does not have to send the user to a second control.
+   * Switch a new row's home. The global plane is asked for its file first when
+   * it has none, and a plane that stays closed leaves the home as it was.
    * @param next - the chosen home; the empty value is the global plane.
    */
   const pickTarget = async (next: string): Promise<void> => {
     setLocalError(null)
-    if (next !== '' || globalWritableNow) {
-      setChoice(next)
-      return
-    }
-    if (!globalCreatable || enablingGlobal) return
-    setEnablingGlobal(true)
-    try {
-      const outcome = await onEnableGlobal()
-      if (outcome === 'ready') {
-        setGlobalEnabled(true)
-        setChoice('')
-      } else if (outcome === 'pending') {
-        setLocalError(t('mcp.global.createdPending'))
-      }
-    } finally {
-      setEnablingGlobal(false)
-    }
+    if (next === '' && !(await ensureGlobal())) return
+    setChoice(next)
   }
   /** The plane this row is written to, as the dialog states it for an edited row. */
   const scopeLabel = mode === 'edit'
-    ? (server?.scope === 'global' ? t('mcp.scopeGlobal') : `${t('mcp.scopePreset')} · ${presetName(presetOptions.find(preset => preset.id === server?.presetId) ?? { id: server?.presetId ?? '' })}`)
+    ? (server?.scope === 'global' ? t('mcp.scopeGlobal') : presetName(presetOptions.find(preset => preset.id === server?.presetId) ?? { id: server?.presetId ?? '' }))
     : undefined
   return (
     <Modal
@@ -753,6 +845,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
                   onChange={(next) => { void pickTarget(next) }}
                   t={t}
                 />
+                <span className={css.fieldHint}>{t('mcp.form.scope.hint')}</span>
               </label>
               {globalWritableNow ? null : globalCreatable
                 ? (
@@ -766,6 +859,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
             <label className={css.formField}>
               <span className={css.formLabel}>{t('mcp.form.scope')}</span>
               <span className={css.fieldHint}>{scopeLabel}</span>
+              <span className={css.fieldHint}>{t('mcp.form.scope.hint')}</span>
             </label>
           )}
           <label className={css.formField}>
@@ -787,10 +881,15 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
               }}
             />
           </label>
-          <label className={css.formField}>
-            <span className={css.formLabel}>{t('mcp.form.description')}</span>
-            <Input value={description} disabled={formDisabled} aria-label={t('mcp.form.description')} onChange={(event) => { setDescription(event.currentTarget.value); setLocalError(null) }} />
-          </label>
+          {/* The description is the roster line the on-demand inventory writes
+              into the system prompt. 全部加载 writes no inventory, so there the
+              field would promise the model something it never sees. */}
+          {loading === 'eager' ? null : (
+            <label className={css.formField}>
+              <span className={css.formLabel}>{t('mcp.form.description')}</span>
+              <Input value={description} disabled={formDisabled} aria-label={t('mcp.form.description')} onChange={(event) => { setDescription(event.currentTarget.value); setLocalError(null) }} />
+            </label>
+          )}
           <label className={css.formField}>
             {/* The document's own verdict sits on the label line, beside the
                 field it is about: under the box it would be the last thing the
@@ -823,10 +922,28 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
               onBlur={() => { setJsonError(jsonProblem(jsonBox.current)) }}
             />
           </label>
+          {/* How this row's process stops: asked only while the JSON describes a
+              local server (a remote one has no process here to stop) and only
+              under a mode this plugin's connection pool serves. */}
+          {specIsStdio && loading !== 'eager' ? (
+            <div className={css.formField} data-lifecycle-override="">
+              <span className={css.formLabel}>{t('mcp.form.lifecycle')}</span>
+              <McpLifecycleControl
+                value={lifecycleChoice}
+                defaultPolicy={lifecycleDefault}
+                allowDefault
+                disabled={formDisabled}
+                onChange={setLifecycleChoice}
+                label={t('mcp.form.lifecycle')}
+                t={t}
+              />
+              <span className={css.fieldHint}>{t('mcp.form.lifecycle.hint')}</span>
+            </div>
+          ) : null}
           {mode === 'add' ? (
             <div className={css.formField}>
               <div>
-                <Button variant="outline" size="sm" disabled={formDisabled || loading || probe?.status === 'pending'} onClick={() => { void probeConnection() }}>
+                <Button variant="outline" size="sm" disabled={formDisabled || probing || probe?.status === 'pending'} onClick={() => { void probeConnection() }}>
                   {t('mcp.form.probe')}
                 </Button>
               </div>
@@ -835,11 +952,12 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
                   : probe.status === 'success' ? (
                     <span className={css.fieldHint} role="status">
                       {t(probe.local ? 'mcp.form.probeSuccessLocal' : 'mcp.form.probeSuccessRemote').replace('{n}', probe.count.toLocaleString())}
+                      {probe.truncated ? ` ${t('mcp.form.probeTruncated').replace('{n}', probe.count.toLocaleString())}` : ''}
                     </span>
                   ) : <span className={css.formError} role="alert">{t('mcp.form.probeFailed').replace('{reason}', probe.reason)}</span>}
             </div>
           ) : null}
-          {loading ? <p className={css.mcpStatus}>{t('mcp.loading')}</p> : null}
+          {probing ? <p className={css.mcpStatus}>{t('mcp.loading')}</p> : null}
         </div>
         <div
           id={`${tabId}-credentials-panel`}
@@ -848,7 +966,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
           className={css.editorPanel}
           hidden={tab !== 'credentials'}
         >
-          {loading
+          {probing
             ? <p className={css.mcpStatus}>{t('mcp.credential.busy')}</p>
             : (
               <McpCredentialsPane
@@ -871,13 +989,13 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
           {/* One row, always present: the count and the bulk toggles appear with
               a listing, and the line under it must not move when they do. */}
           <div className={css.toolsHead}>
-            {tools !== null ? <span className={css.toolsCount}>{`${enabledCount}/${tools.length}`}</span> : null}
-            {tools !== null && tools.length > 0 ? (
+            {tools !== null && !toolsReadOnly ? <span className={css.toolsCount}>{`${enabledCount}/${tools.length}`}</span> : null}
+            {tools !== null && tools.length > 0 && !toolsReadOnly ? (
               <span className={css.toolsActions}>
-                <Button variant="ghost" size="sm" disabled={formDisabled || toolsReadOnly} onClick={() => { setHiddenTools(new Set<string>()) }}>
+                <Button variant="ghost" size="sm" disabled={formDisabled} onClick={() => { setHiddenTools(new Set<string>()) }}>
                   {t('mcp.form.toolsAll')}
                 </Button>
-                <Button variant="ghost" size="sm" disabled={formDisabled || toolsReadOnly} onClick={() => { setHiddenTools(new Set(tools.map(tool => tool.name))) }}>
+                <Button variant="ghost" size="sm" disabled={formDisabled} onClick={() => { setHiddenTools(new Set(tools.map(tool => tool.name))) }}>
                   {t('mcp.form.toolsNone')}
                 </Button>
               </span>
@@ -887,30 +1005,52 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
               definitions a request carries and the ones a rule keeps out of it. */}
           <span className={css.fieldHint}>
             {toolsReadOnly
-              ? t('mcp.form.toolsGlobal')
+              ? t(globalTarget ? 'mcp.form.toolsGlobal' : 'mcp.form.toolsEager')
               : t('mcp.form.toolsHint')
                 .replace('{n}', loadedTokens.toLocaleString())
                 .replace('{m}', droppedTokens.toLocaleString())}
           </span>
+          {/* A listing on screen is not always the whole answer: the server's
+              pages never reached an end, so the page stopped following them and
+              the count is a floor. Said where the checkboxes are. */}
+          {tools !== null && toolsTruncated ? (
+            <p className={css.toolsNotice} role="status">
+              {t('mcp.form.toolsTruncated').replace('{n}', tools.length.toLocaleString())}
+            </p>
+          ) : null}
           {toolsError !== null ? <p className={css.formError} role="alert">{toolsError}</p> : null}
           {tools !== null && tools.length === 0 && !toolsBusy ? <p className={css.mcpStatus}>{t('mcp.form.toolsEmpty')}</p> : null}
           {tools !== null && tools.length > 0 ? (
             <div className={css.toolsList}>
               {tools.map(tool => (
-                <label key={tool.name} className={css.toolRow} title={tool.description}>
-                  <input
-                    type="checkbox"
-                    checked={!hiddenTools.has(tool.name)}
-                    disabled={formDisabled || toolsReadOnly}
-                    aria-label={tool.name}
-                    onChange={() => { toggleTool(tool.name) }}
-                  />
-                  <span className={css.toolName}>{tool.name}</span>
-                  {tool.description === '' ? null : <span className={css.toolDesc}>{tool.description}</span>}
-                  <span className={css.toolTokens}>
-                    {t('mcp.form.toolTokens').replace('{n}', tool.tokens.toLocaleString())}
-                  </span>
-                </label>
+                // A listing to look at is a plain row: a `<label>` with no
+                // control in it would only make the row look editable.
+                toolsReadOnly
+                  ? (
+                    <div key={tool.name} className={`${css.toolRow} ${css.toolRowStatic}`} title={tool.description}>
+                      <span className={css.toolName}>{tool.name}</span>
+                      {tool.description === '' ? null : <span className={css.toolDesc}>{tool.description}</span>}
+                      <span className={css.toolTokens}>
+                        {t('mcp.form.toolTokens').replace('{n}', tool.tokens.toLocaleString())}
+                      </span>
+                    </div>
+                  )
+                  : (
+                    <label key={tool.name} className={css.toolRow} title={tool.description}>
+                      <input
+                        type="checkbox"
+                        checked={!hiddenTools.has(tool.name)}
+                        disabled={formDisabled}
+                        aria-label={tool.name}
+                        onChange={() => { toggleTool(tool.name) }}
+                      />
+                      <span className={css.toolName}>{tool.name}</span>
+                      {tool.description === '' ? null : <span className={css.toolDesc}>{tool.description}</span>}
+                      <span className={css.toolTokens}>
+                        {t('mcp.form.toolTokens').replace('{n}', tool.tokens.toLocaleString())}
+                      </span>
+                    </label>
+                  )
               ))}
             </div>
           ) : null}

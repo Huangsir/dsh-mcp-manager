@@ -50,7 +50,7 @@ paths:
 
 **`native` 载体怎么工作:** SDK 直连 → `listTools` → `filterMcpTools` 只留可见的 → `nativeDefinitions` 用
 harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公开根导出,经 loader 取同一实例)造定义 →
-`swapNativeTools` 注册进 **`agent.ctx.get('tools')`**。三条必须记住的事:
+`swapNativeTools` 注册进 **`agent.ctx.get('tools')`**。四条必须记住的事:
 
 1. **注册必须落在调用方 agent 作用域。** 用 `agent.ctx.get('tools')`,不要用插件 root ctx 上那份 —— Cordis 的
    `ctx.get` 返回 scope 绑定的可追踪代理(`reflect.get` → `getTraceable`),`this.ctx` 因此是该 agent 的 ctx,
@@ -61,6 +61,12 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
 3. **`tools/list_changed` 要重新同步**:SDK 没有该通知的专用 handler,它走 `client.fallbackNotificationHandler`
    (现在由池装在连接上)。重新列目录后,对**每个持有该连接的会话视图**按**加载时那套规则**重算可见集合,再换一代注册
    (`resyncView`):工具目录是连接级的,可见集合是会话级的。
+4. **定义不持有连接,持有的是调用回调。** `nativeDefinitions(ctx, adapter, serverName, visible, invoke)` 收
+   `McpToolInvoker`,每个定义的 `call` 都转发给它(`invoke(tool.name, args, { signal })`)。连接会被按行的自动关闭策略
+   停掉并在池里换一条(见 [rules/connection-pool.md](connection-pool.md) 的「自动关闭」),所以 `lazy-mcp.ts` 的
+   `callUpstream` **每次调用先 `pool.acquire`** 拿当前那条(换了就把所有还指着旧连接的视图改指新的),再走
+   `pool.callTool(live, …, signal)`。**不要**在定义里闭包住某个连接直接调 `connection.client.callTool`:
+   那会打在一条已停掉的连接上,还绕开 `inFlight` 计数与空闲定时器 ——「调用进行中不关闭」靠的就是这份计数。
 
 **`mcp_call` 只服务 `proxy`**:其余载体的行调用它会直接报错让模型按名字调。因为 `dynamic` 下的工具是原生注册的,
 它**只在 `lazy` 下注册** —— 那个模式不注册任何工具,代理是唯一的调用通道。
@@ -105,6 +111,13 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
   即可;`HANDOFF_ID` 必须等于 `package.json` 的包名,改它会让 Web 启动图找不到该插件。
 - **模式与规则是活设置**:加载模式、行描述、工具过滤提交后对所有会话的**下一次请求**生效,不需要重启。
   提交不同的加载模式会重建工具面并释放该模式的会话引用,无人再持有的按需连接随之停止(池对象本身只在插件卸载时关闭,
-  见「按需连接池」)。
-- **按需连接在宿主进程内常驻**:首次 `mcp_load` 起,活到最后一个会话释放引用、模式切换或插件卸载;
+  **设置页里点分段就是提交,选了即刻生效**(2026-12-07 用户要求,见 D43;推翻 D40 的「先预览、点应用」):点选立刻写
+  `loading` 字段,下方换成那个模式的六条说明(`McpSection.tsx` 的 `MODE_FACTS`:加载时机 / 工具怎么交给模型 / 模型怎么调用 /
+  对请求缓存的影响 / 按行设置的工具规则 / 自动关闭;**写原理,不写比喻**);选择器里没有按钮。**写入在后台,页面不等它、也不提示**(见 D48):控件从点击起显示点的那一档且
+  从不变灰,没有进行中、成功、失败的任何提示。宿主的 `settings/mutate` 要等新方式完全生效才回话
+  (「全部加载」要把服务器都启动连上,约 1.8 秒),所以不要让页面等这次保存。
+- **按需连接在宿主进程内常驻,或按 stdio 自动关闭策略停止**:首次 `mcp_load` 起,活到最后一个会话释放引用、模式切换、
+  插件卸载,**或被这一行的自动关闭策略停掉**(空闲超时 / 即用即停 / 常驻;只作用于 `dynamic`/`lazy` 下的 stdio 行,
+  HTTP 行与 `eager` 不停,规则与决定点见 [rules/connection-pool.md](connection-pool.md) 的「自动关闭」);
   **不跨宿主重启**(重启后需要重新 `mcp_load`);而"启动与声明重建永不 spawn"是无条件的,与之前是否加载过无关。
+  被策略停掉**不算丢失**:会话的视图与工具注册都保留,下一次调用自动重启服务器,不警告、不重试。

@@ -1,11 +1,12 @@
 ---
 paths:
   - "src/mcp-pool.ts"
+  - "src/mcp-lifecycle.ts"
   - "src/index.ts"
   - "src/mcp-carrier.ts"
 ---
 
-> 覆盖：宿主级常驻池的去重键、claim 引用计数、`mcp_unload` 三分支返回值、存活语义、**传输层掉线的感知与恢复**与凭据纪律，以及「按需工具注册不要放 preset 作用域」的实测坑。何时读：改池、常驻/释放语义、掉线恢复、模式切换时的连接回收，或排查「重复起子进程 / 连接不释放 / 崩溃后工具永久失效」时。
+> 覆盖：宿主级常驻池的去重键、claim 引用计数、`mcp_unload` 三分支返回值、存活语义、**stdio 连接的自动关闭（空闲超时 / 即用即停 / 常驻）**、**传输层掉线的感知与恢复**与凭据纪律，以及「按需工具注册不要放 preset 作用域」的实测坑。何时读：改池、常驻/释放语义、自动关闭策略、掉线恢复、模式切换时的连接回收，或排查「重复起子进程 / 连接不释放 / 进程到期不退 / 崩溃后工具永久失效」时。
 
 # 按需连接池(src/mcp-pool.ts)
 
@@ -26,9 +27,10 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
   进程与连接都保留)。
 - 会话销毁(`bindAgentScope` 用 `agent.ctx.effect` 注册一次清理,每个会话只注册一次)同样只释放该会话的令牌;
   **最后一个 claim 释放时才关闭连接**。
-- **存活语义**:连接在宿主进程内保持,直到最后一个会话释放引用、或**提交了不同的加载模式**(工具面重建、
-  该模式的引用释放,无人再持有时停止)、或插件卸载。常驻 = **宿主进程生命周期内**,**不是**跨宿主重启持久化
-  ——宿主重启后需要重新 `mcp_load`;而"启动与声明重建永不 spawn"是无条件的(见「预加载闸门」)。
+- **存活语义**:连接在宿主进程内保持,直到最后一个会话释放引用、**按行的自动关闭策略被停掉**(见下「自动关闭」)、
+  或**提交了不同的加载模式**(工具面重建、该模式的引用释放,无人再持有时停止)、或插件卸载。常驻 =
+  **宿主进程生命周期内**,**不是**跨宿主重启持久化——宿主重启后需要重新 `mcp_load`;而"启动与声明重建永不 spawn"是无条件的
+  (见「预加载闸门」)。
 - **掉线感知与恢复(2026-10-16)**:连接有**两种结束**——我们自己 `dispose()` 的,和传输层自己断的——必须分开。
   `LazyClient.onclose` 是 SDK 的传输结束回调,它**对我们自己的 `close()` 同样触发**,所以它本身分不清两者;
   池在 `watch` 里把它接到这条连接自己的 `end(lost)` 闸门上,已结束过的连接直接返回,**主动关闭不会被记成丢失**。
@@ -40,13 +42,41 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
      所以末位释放仍会走一次 `dispose()` 释放 transport;用 `closed` 挡掉 `dispose()` 会漏掉句柄。
   2. **不要复用 `closed` 代替 `disposed` 做幂等判据**,否则第二次 `release` 或丢失后的 `release` 行为会漂。
   3. **`claim` 拒绝丢失的连接**(它 `closed`),死连接不得登记回池。
-  4. **不要给池加自动重连监督器或空闲 TTL**:池是按需语义,没有"保持在线"的义务;崩溃后最便宜的恢复是下次
+  4. **不要给池加自动重连监督器**:池是按需语义,没有"保持在线"的义务;崩溃后最便宜的恢复是下次调用或
      `mcp_load` 重开。理由与否决方案见 [docs/design-decisions.md](../docs/design-decisions.md) D23。
+     (**空闲回收不再是禁区**:2026-12-06 起按下面的「自动关闭」执行,它是用户可选的策略,不是监督器。)
   **未覆盖**:stdio 子进程被强杀后传输层是否**必然**回调,本轮没有实测;**挂死**(进程还在、既不结束也不响应)
   既没有 `onclose` 也没有超时,池不会做任何事。
 - 池的操作串行化,两个会话同时加载同一台不会开出两条连接;连接配置变化会开出**新条目**,旧连接继续服务仍在
   用它的会话。指纹只进键与日志,**`env`/`headers` 的值不落日志、不进错误消息**(易崩清单第 12 条)。
 - `eager` 不走池:preset 是 standing mount,全局共享一个实例。
+
+**自动关闭(2026-12-06,D39):规则在 `src/mcp-lifecycle.ts`,执行在池。**
+
+- **三种方式**:`idle`(空闲超时,默认 300 秒)、`per-call`(即用即停)、`keep-alive`(常驻,即原行为)。设置字段
+  `lifecycle = { stdio: {…}, overrides: { <rowKey>: {…} } }`:统一默认 + 单台覆盖,读取时收敛坏的值(`parseMcpLifecycle`)。
+  **只有 stdio 行会被停**:HTTP 没有进程可停,`connectionLifecycle` 对它恒答常驻;`eager` 不走池,设置页显示这一档时不显示自动关闭分组(D42)。
+- **决定点只有一个:`settle(connection)`**,在三种时刻被调——连接打开后、一次调用结束后(`callTool` 的 `finally`)、
+  以及 `reconcilePolicies()`。它:有调用在进行(`inFlight > 0`)或连接已结束 → 什么都不做(这次调用的结束会再决定一次);
+  已无人持有(`unclaimed`)→ 直接关;策略是常驻 → 不排定时器;否则按「空闲秒数 − 距上次调用结束已过去的时间」排一个
+  定时器(`per-call` 就是静默期 0)。**计时从上一次调用结束(或打开)起算。**
+- **调用必须走 `pool.callTool(connection, request, signal)`**,不要自己拿 `connection.client.callTool`:前者维护
+  `inFlight`、清掉并重排定时器、把取消信号传下去,并在串行队列**之外**执行(同一连接上的调用可以并发)。
+  调用前后连接可能已经被停掉并在池里换了一条,所以 `lazy-mcp.ts` 的 `callUpstream` **每次调用都先
+  `pool.acquire`**,拿到当前那条,再把指向旧连接的视图改指向新的;`nativeDefinitions(...)` 因此收的是调用回调
+  (`invoke`),不是连接。
+- **主动关闭不夺走 claim**:定时器到点时若 `claims.size === 0` 就 `close`(移出池);否则只 `connection.dispose()`,
+  **条目留着**,连接呈休眠(`closed` 为真、`lost` 为假)。下一次 `acquire` 发现条目里的连接已结束且不是丢失,就把它的
+  **同一个 `claims` Set** 交给新连接——末位释放才停的语义因此不变,对休眠连接 `release` 会去关"现在正在跑的那条"
+  (`Activity.slot`),也不会把服务器再拉起来。这次重启**失败**时条目回退成那条休眠连接,claim 仍留在表里(D53):
+  否则下次成功启用的连接拿不到这些 claim,那些会话的 `release` 永远关不掉它。这是**主动关闭**,不算 D23 的丢失:
+  不警告、不撤回视图、不重试。
+- **策略是活的**:`ConnectionOpener.lifecycle?(key, config)` 在 `settle` 里被调,`index.ts` 把它接到
+  `readSettings().lifecycle`,所以提交设置不需要重建注册;`commit()` 末尾调 `pool.reconcilePolicies()`,已打开的连接
+  立刻按新策略重算(常驻 → 空闲超时,老连接也开始计时)。
+- **已定取舍**:`per-call` 下 `mcp_load` 一返回进程就停;重开沿用视图加载时的配置,不追溯;重开后不强制刷新各会话的工具集。
+- **定时器要清**:`close` 与 `dispose` 都清 `idleTimer`(`tests/mcp-pool.spec.ts` 的「leaves no timer behind」守着);
+  `callTool` 开始时清、结束时重排。新增结束连接的路径时照样清,否则池销毁后还会残留一个回调。
 
 **坑(实测):不要把注册放在 preset 作用域。** 曾把按需工具做成 preset 行(`inject: ['tools']`,在 preset 的
 standing 作用域里 `ctx.tools.register`),结果 **preset 每 ~5 秒被重挂一次**(MCP 子进程反复重启)。
@@ -56,5 +86,6 @@ standing 作用域里 `ctx.tools.register`),结果 **preset 每 ~5 秒被重挂�
 `loader/volatile-update` 上先 `dispose()` 掉旧注册(工具面重建、该模式的会话 claim 一并释放,无人再持有的连接
 随之停止)再按新模式注册 —— 交换对**所有会话的下一次请求**生效。池对象本身跨这次重建存活,只在插件卸载时
 整体 `dispose()`(见「按需连接池」)。`parseMcpLoadingMode` 把无法识别的存量值收敛回 `dynamic`(设置文档是用户可编辑的,
-不能因为一个拼错的值让提交失败)。UI 侧是 `McpSection.tsx` 的 `McpLoadingPicker`(一个 `SegmentedControl` 三选一,
-选中项的说明显示在下方),读写 `loading` 字段。
+不能因为一个拼错的值让提交失败)。UI 侧是 `McpSection.tsx` 的 `McpLoadingPicker`(一个 `SegmentedControl` 三选一):
+**点分段就是保存**(2026-12-07 用户要求,见 D43;「取消」「应用」两颗按钮已删),选择器里只有三段控件;
+自动关闭的默认方式(行名「关闭方式」)在同页的 `McpLifecycleSection.tsx`,单台的覆盖在编辑器里,两者共用 `McpLifecycleControl.tsx`。
