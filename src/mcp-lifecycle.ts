@@ -12,7 +12,7 @@
  * malformed entry converges to its default at read time (`parseMcpLifecycle`)
  * instead of rejecting the whole settings namespace.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-lifecycle
+ * @module @huangsir/dsh-mcp-manager/mcp-lifecycle
  */
 
 import type { McpEntryConfig } from './mcp-config.ts'

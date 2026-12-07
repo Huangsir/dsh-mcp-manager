@@ -8,7 +8,7 @@
  * the MCP management section into a `window.__ModuleLoader__` handoff artifact
  * served at `/plugins/<id>/client.js`.
  *
- * @module @guowenzhang/dsh-mcp-manager
+ * @module @huangsir/dsh-mcp-manager
  */
 
 

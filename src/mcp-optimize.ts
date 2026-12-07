@@ -25,7 +25,7 @@
  * malformed value has to converge at the read site rather than fail the commit
  * that carried it.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-optimize
+ * @module @huangsir/dsh-mcp-manager/mcp-optimize
  */
 
 /** The MCP tool annotations the spec defines (2025-06-18). */

@@ -15,7 +15,7 @@ import * as plugin from '../lib/index.mjs'
 import { createMcpClientFixture } from './fixtures/mcp-client-fixture.ts'
 
 const MCP = '@deepseek-ai/dsh-mcp-client'
-const MANAGER = '@guowenzhang/dsh-mcp-manager'
+const MANAGER = '@huangsir/dsh-mcp-manager'
 
 const contexts: Context[] = []
 const dirs: string[] = []

@@ -67,6 +67,7 @@ kind: "package-reference"
 | D51 | 工具目录缓存只报两个总数:已缓存几台服务器、几个工具(2026-12-07) | 用户原话「就不需要列出工具列表了,列两个总数即可」 |
 | D52 | 编辑窗口选「跟随默认」时,空闲秒数只读:显示设置页的数字并跟着变,不能改(2026-12-07) | 用户要求「如果选了默认跟随,空闲多久关闭也跟随」;此前跟着显示却可以改,一改就变成这台自己选了「空闲超时」 |
 | D53 | 代码验收结论落地：重复工具名只收一次、描述能清空、连点不被旧写入带回、失败的重启用不丢 claim（2026-12-07） | Neon 验收提出 6 条 P0/P1，逐条复现后修复；都是「平常用得上、到边角就出错」的那类 |
+| D54 | fork 用自己的包名 `@huangsir/dsh-mcp-manager`，安装改为从 Git 仓取（2026-12-07） | 沿用原名时装的还是「同名的包换了个来源」，DSH 与插件市场会把它当成 npm 上那个包，更新时可能被顶回 1.7.4 |
 
 ### D35 统一工具目录数据库
 
@@ -860,3 +861,13 @@ tool search 默认开启：会话启动时进上下文的只有**工具名 + 服
 - 顺手删掉的死代码：`McpManager` 未使用的 `optimize` 构造参数（连同文档里那句「两个发现入口都按它采集」的错说法）、`src/client/McpSection.module.css` 里重复的 `.formJson:focus-visible`；禁用的秒数框加 `pointer-events: none`，让外层的提示真能被悬停到；改正反着写的注释（「切到空闲超时保留秒数」说的是相反的事）与几处「页面有自己的上限」的过期注释。
 - 没做：D47 的几个边角（创建还在进行时重开配置界面会显示失败、名册加载中「新增」可点、创建失败时弹窗里不报错）只是假设场景，按奥卡姆不动；各设置行自己的保存状态在连点时会互相覆盖，已知，记录在此不扩。
 - 测试：`tests/mcp-discovery.spec.ts`（重复页结果只留 `['a','b']` 且 `truncated`）、`tests/mcp-load.spec.ts`（页重复时 `total`/`loaded` 都是 2，且动态插入真的注册出 `mcp__alpha__a`/`b`）、`tests/mcp-connection-probe.spec.tsx`（清空保存写入 `''`、没动过不写）、`tests/mcp-loading-mode.spec.tsx`（A→B→A：B 的快照落地后页面仍停在 A）、`tests/settings-controller-loading.spec.ts`（写入未返回时快照先显示这一档，再点同一档不再写）、`tests/mcp-pool.spec.ts`（重启用失败后 claim 仍在，release 仍能停掉下一个进程）。新增 5 项；其中 A→B→A 连点与「快照先到」两项先在未修复的代码上确认是红的，其余三项只在修复后跑过。
+
+### D54 fork 独立包名与安装方式（2026-12-07）
+
+- 起因：用户指出「都已经 fork 了新的项目，为什么安装方式还是旧的」。核对后两处仍是旧身份：`package.json` 的 `name` 还是 `@guowenzhang/dsh-mcp-manager`、`repository` 还指着原作者的仓库；README 的安装命令 `… add @guowenzhang/dsh-mcp-manager` 装的是 npm 上那个 1.7.4。经确认改成用户自己的 scope。
+- 规则：包名改为 `@huangsir/dsh-mcp-manager`，仓库地址、homepage、bugs 指向 `github.com/Huangsir/dsh-mcp-manager`；安装一律从 Git 仓取（`dsh plugin add github:Huangsir/dsh-mcp-manager`，可用 `#v1.9.0` 固定 tag），不再从 npm 装。沿用原名会让 DSH 与插件市场把它当成 npm 上的那个包，`pnpm add` 的更新路径可能把 fork 顶回 1.7.4，这正是「安装方式还是旧的」的根子。
+- 跟着改的：`build-client.mjs` 的 `HANDOFF_ID`（必须等于包名）、`cordis.patch.yml` 的行 `name` 与那条安装顺序守卫里按模块名比的字符串、`src/remote.ts` 的 typert `package` 与 owner、`lazy-mcp.ts` 里 MCP `Client` 的 name、`preset-mounts.ts` 的 `Symbol.for` 键、各文件的 `@module` 注释、测试里写死的包名、README 与 `AGENTS.md`、`.claude/rules/build-and-contract.md` 的安装与发版命令。
+- 不变的：设置命名空间仍是 `mcp-manager-ui`（Loader 行 id），已存的描述、工具规则、加载方式、自动关闭策略照旧读得到；`lib/` 照旧随源码提交。
+- 已在用这个插件的 profile 要一起改：profile 的 `dsh.profile.bundles` 里那条名字、`cordis.patch.yml` 里那一行的 `name`，否则重启后这一行找不到模块。桌面端 profile 已按此换装（`remove` 旧名 → `add github:Huangsir/dsh-mcp-manager#v1.9.0`）。
+- 版本与标签：改名是一次新发布，`1.8.0` → `1.9.0`，tag `v1.9.0`（`v1.8.0` 仍指旧名的最后一次提交）。
+- 测试：`pnpm run typecheck` 退出码 0；`pnpm test` 39 文件 / 461 项通过；`pnpm run test:metadata` 2 项通过（这两项正是「locale 标题等于包名去掉 scope」与「bundle 补丁按包名守卫」）；`pnpm run build` 通过。

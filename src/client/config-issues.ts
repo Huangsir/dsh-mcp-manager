@@ -9,7 +9,7 @@
  * `reason` only as the fallback for a kind this bundle predates.
  *
  * Pure, and free of harness imports, so vitest drives it directly.
- * @module @guowenzhang/dsh-mcp-manager/client/config-issues
+ * @module @huangsir/dsh-mcp-manager/client/config-issues
  */
 
 import type { McpConfigIssue } from '../types.ts'

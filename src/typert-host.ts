@@ -11,7 +11,7 @@
  * registry contract without `register()`, so the generated artifact's types are
  * mirrored locally rather than imported.
  *
- * @module @guowenzhang/dsh-mcp-manager/typert-host
+ * @module @huangsir/dsh-mcp-manager/typert-host
  */
 
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'

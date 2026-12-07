@@ -10,7 +10,7 @@
  * without deduplication, tagged with where it is configured (`global` or a
  * preset id). Descriptions and tool rules are plugin-owned: stored in the
  * `mcp-manager` namespace and merged onto the rows here.
- * @module @guowenzhang/dsh-mcp-manager/client/settings-controller
+ * @module @huangsir/dsh-mcp-manager/client/settings-controller
  */
 
 import type {
@@ -40,7 +40,7 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { withLifecycleDefault, withLifecycleOverride, type McpLifecyclePolicy } from '../mcp-lifecycle.ts'
 import { localEntryId } from './mcp-row-state.ts'
 
-/** Settings namespace registered Host-side by @guowenzhang/dsh-mcp-manager: its Loader row id. */
+/** Settings namespace registered Host-side by @huangsir/dsh-mcp-manager: its Loader row id. */
 export const MCP_SETTINGS_NS = 'mcp-manager-ui'
 
 /** Lifecycle phase of one MCP row, as its owning fiber reports it. */

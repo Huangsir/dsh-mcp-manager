@@ -11,5 +11,5 @@
 # mountable and keeps `mcp-manager-ui` addressing this plugin's Config.
 - insert:
     - id: mcp-manager-ui
-      name: '@guowenzhang/dsh-mcp-manager'
-      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === '@guowenzhang/dsh-mcp-manager' && e.options.id !== 'mcp-manager-ui' && !e.disabled)"
+      name: '@huangsir/dsh-mcp-manager'
+      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === '@huangsir/dsh-mcp-manager' && e.options.id !== 'mcp-manager-ui' && !e.disabled)"

@@ -8,7 +8,7 @@
  * another would make those readers depend on each other's import graph instead
  * of on the name itself.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-modules
+ * @module @huangsir/dsh-mcp-manager/mcp-modules
  */
 
 /** Module specifier of the plugin that declares one agent preset. */

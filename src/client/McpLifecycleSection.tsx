@@ -9,7 +9,7 @@
  * itself, outside the connection pool that stops one, so nothing here reaches a
  * connection. What is stored stays and the group returns with the mode.
  *
- * @module @guowenzhang/dsh-mcp-manager/client/McpLifecycleSection
+ * @module @huangsir/dsh-mcp-manager/client/McpLifecycleSection
  */
 
 import { useState, type ReactNode } from 'react'

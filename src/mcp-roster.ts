@@ -17,7 +17,7 @@
  * exactly as a mount would evaluate it; a declaration read outside a mount
  * cannot evaluate one, so such a row reports `conditional` rather than a guess.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-roster
+ * @module @huangsir/dsh-mcp-manager/mcp-roster
  */
 
 import type { Context } from '@deepseek-ai/cordis'

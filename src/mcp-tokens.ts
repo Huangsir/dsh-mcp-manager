@@ -12,7 +12,7 @@
  * description, and argument schema. Text is counted at four characters per
  * token, except CJK, which most tokenizers split nearer two characters per
  * token.
- * @module @guowenzhang/dsh-mcp-manager/mcp-tokens
+ * @module @huangsir/dsh-mcp-manager/mcp-tokens
  */
 
 /** One tool definition, as far as its size is concerned. */

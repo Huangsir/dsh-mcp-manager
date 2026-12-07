@@ -30,7 +30,7 @@
  * on purpose — their tree is a file-backed `Include` whose `write()` would
  * persist whatever this gate did to them.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-gate
+ * @module @huangsir/dsh-mcp-manager/mcp-gate
  */
 
 import type { Context } from '@deepseek-ai/cordis'

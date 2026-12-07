@@ -6,10 +6,10 @@
  * much of a tool list enters a request.
  *
  * The section reads and writes the `mcp-manager` namespace the Host
- * `@guowenzhang/dsh-mcp-manager` plugin owns, so the surface and the loading
+ * `@huangsir/dsh-mcp-manager` plugin owns, so the surface and the loading
  * behavior share one setting. The roster it renders comes from that plugin's
  * own `listMcps` Remote, which never waits for an MCP row's activation.
- * @module @guowenzhang/dsh-mcp-manager/client
+ * @module @huangsir/dsh-mcp-manager/client
  */
 
 import type { Context } from '@deepseek-ai/cordis'

@@ -30,7 +30,7 @@
  * claim is released as before. Nothing is retried across that stop: a call that
  * was running is never cut, and a call that failed is reported, not sent again.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-pool
+ * @module @huangsir/dsh-mcp-manager/mcp-pool
  */
 
 import { createHash } from 'node:crypto'

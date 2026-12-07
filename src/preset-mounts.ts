@@ -34,7 +34,7 @@ export interface PresetScopeLookup {
 }
 
 /** Plugin-owned, root-local weak state survives manager-only HMR/re-enablement. */
-const PRESET_STATE = Symbol.for('@guowenzhang/dsh-mcp-manager:preset-state')
+const PRESET_STATE = Symbol.for('@huangsir/dsh-mcp-manager:preset-state')
 interface PresetState {
   readonly trees: Set<WeakRef<RuntimeTree>>
   readonly observed: WeakSet<RuntimeTree>

@@ -9,7 +9,7 @@
  *
  * The empty value stands for the global plane: every preset id is non-empty,
  * which is the same sentinel convention the roster filter uses.
- * @module @guowenzhang/dsh-mcp-manager/client/McpTargetSelect
+ * @module @huangsir/dsh-mcp-manager/client/McpTargetSelect
  */
 
 import type { ReactNode } from 'react'

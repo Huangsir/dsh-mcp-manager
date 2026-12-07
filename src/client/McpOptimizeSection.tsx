@@ -14,7 +14,7 @@
  *
  * Policy rows use host-style preferences. Persisted discovery state and its
  * remote-refresh / clear actions live inside the tool catalogue cache group.
- * @module @guowenzhang/dsh-mcp-manager/client/McpOptimizeSection
+ * @module @huangsir/dsh-mcp-manager/client/McpOptimizeSection
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'

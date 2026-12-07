@@ -3,7 +3,7 @@ description: "Manage MCP servers in DeepSeek Harness: load on demand, filter too
 kind: "plugin-readme"
 ---
 
-# @guowenzhang/dsh-mcp-manager
+# @huangsir/dsh-mcp-manager
 
 [中文](<README.md>)
 
@@ -21,7 +21,7 @@ This plugin separates the two questions: **when a server starts** comes from the
 ## Install
 
 ```sh
-npx @deepseek-ai/dsh plugin --profile web add @guowenzhang/dsh-mcp-manager
+npx @deepseek-ai/dsh plugin --profile web add github:Huangsir/dsh-mcp-manager
 ```
 
 Restart the Host, then open **Settings → MCP management**. Requires DeepSeek Harness `>=0.1.7-alpha.1 <0.3.0`.

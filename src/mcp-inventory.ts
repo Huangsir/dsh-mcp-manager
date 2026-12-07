@@ -14,7 +14,7 @@
  * see is a server it cannot load, while a missing description only costs it a
  * guess.
  *
- * @module @guowenzhang/dsh-mcp-manager/mcp-inventory
+ * @module @huangsir/dsh-mcp-manager/mcp-inventory
  */
 
 /** One allowed MCP row as the inventory renders it. */

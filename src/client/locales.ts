@@ -1,6 +1,6 @@
 /**
  * MCP management settings section dictionaries.
- * @module @guowenzhang/dsh-mcp-manager/client/locales
+ * @module @huangsir/dsh-mcp-manager/client/locales
  */
 
 import type { McpRowReadOnly } from '../types.ts'

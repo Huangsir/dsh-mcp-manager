@@ -6,7 +6,7 @@
  * pure: the controller pulls in the harness client store, while this module
  * only needs the two fields of a roster row it reads, so the rules stay unit
  * testable without a browser or a mounted settings page.
- * @module @guowenzhang/dsh-mcp-manager/client/agent-filter
+ * @module @huangsir/dsh-mcp-manager/client/agent-filter
  */
 
 /**

@@ -22,7 +22,7 @@ paths:
 
 ## 目录
 
-仓库根**就是**包:`package.json` 即 `@guowenzhang/dsh-mcp-manager`。
+仓库根**就是**包:`package.json` 即 `@huangsir/dsh-mcp-manager`。
 这不是风格选择——`dsh plugin add <git-url>` 取的是仓库根,包放在 `packages/*` 下会被装成错误的东西。
 
 - `src/` —— host 入口 `index.ts`;浏览器半边在 `src/client/`。
@@ -93,7 +93,7 @@ host 侧:`class McpManager extends TypertRemoteService`,构造里 `super(ctx, 'm
 
 ```sh
 dsh plugin --profile web add C:/02-codespace/deepseek-harness/dsh-mcp-manager   # 本地开发
-dsh plugin --profile web add github:zhang-guo-wen/dsh-mcp-manager               # git 源
+dsh plugin --profile web add github:Huangsir/dsh-mcp-manager               # git 源
 ```
 
 本地目录安装时 pnpm 建的是 **symlink(记作 `link:`)** —— 所以重建 `lib/` 后**重启即生效,无需重装**。
@@ -112,7 +112,7 @@ client 产物变了由 Host 的内容 revision 切换 bundle;必要时刷新浏�
 
    ```sh
    git tag -a v<version> -m "dsh-mcp-manager <version>"
-   git push dsh-mcp-manager master --follow-tags
+   git push origin master --follow-tags
    ```
 
 ## 安装
@@ -120,23 +120,23 @@ client 产物变了由 Host 的内容 revision 切换 bundle;必要时刷新浏�
 [部署](#部署)一节给的是本地目录与 `github:` 两种源;其余安装变体:
 
 ```sh
-# npm 官方源
-npx @deepseek-ai/dsh plugin --profile web add @guowenzhang/dsh-mcp-manager
+# 本仓（GitHub 源；`#v1.9.0` 固定到某个 tag）
+npx @deepseek-ai/dsh plugin --profile web add github:Huangsir/dsh-mcp-manager
 
 # HTTPS
-npx @deepseek-ai/dsh plugin --profile web add git+https://github.com/zhang-guo-wen/dsh-mcp-manager.git
+npx @deepseek-ai/dsh plugin --profile web add git+https://github.com/Huangsir/dsh-mcp-manager.git
 
 # SSH
-npx @deepseek-ai/dsh plugin --profile web add git+ssh://git@github.com/zhang-guo-wen/dsh-mcp-manager.git
+npx @deepseek-ai/dsh plugin --profile web add git+ssh://git@github.com/Huangsir/dsh-mcp-manager.git
 
 # 固定发布 tag:默认分支上后续的临时提交不会被拿到
-npx @deepseek-ai/dsh plugin --profile web add "git+ssh://git@github.com/zhang-guo-wen/dsh-mcp-manager.git#v1.0.0"
+npx @deepseek-ai/dsh plugin --profile web add "git+ssh://git@github.com/Huangsir/dsh-mcp-manager.git#v1.0.0"
 ```
 
 卸载(命令转发给 profile 目录里的 pnpm `remove`,并从 profile 清单里摘掉该依赖):
 
 ```sh
-npx @deepseek-ai/dsh plugin --profile web remove @guowenzhang/dsh-mcp-manager
+npx @deepseek-ai/dsh plugin --profile web remove @huangsir/dsh-mcp-manager
 ```
 
 ## 组合接线
@@ -146,7 +146,7 @@ npx @deepseek-ai/dsh plugin --profile web remove @guowenzhang/dsh-mcp-manager
 ```yaml
 - insert:
     - id: mcp-manager-ui
-      name: '@guowenzhang/dsh-mcp-manager'
+      name: '@huangsir/dsh-mcp-manager'
 ```
 
 `package.json` 的 `dsh` 字段声明其余接线:`dsh.bundle.patch` 指向 `./cordis.patch.yml`;`dsh.client.inject` 列出

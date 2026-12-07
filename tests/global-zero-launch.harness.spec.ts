@@ -110,7 +110,7 @@ describe('global plane zero-launch with a real file-backed Include', () => {
     // The built artifact, mounted the way the host loads it.
     const entry = new Entry(ctx.get('loader'))
     entry.parent = ctx.get('loader').root
-    entry.options = { id: 'mcp-manager-ui', name: '@guowenzhang/dsh-mcp-manager' }
+    entry.options = { id: 'mcp-manager-ui', name: '@huangsir/dsh-mcp-manager' }
     await ctx.extend({ [Entry.key]: entry }).plugin(plugin, {})
     // The composition file mounts after the plugin is active, which is the
     // order a profile uses: the bundle layer declares the manager first.
@@ -180,7 +180,7 @@ describe('global plane zero-launch with a real file-backed Include', () => {
     // so the Loader builds and imports it before this plugin exists.
     const anchor = [
       '- id: mcp-manager',
-      "  name: '@guowenzhang/dsh-mcp-manager'",
+      "  name: '@huangsir/dsh-mcp-manager'",
       '',
     ].join('\n')
     await writeFile(file, anchor)
@@ -277,7 +277,7 @@ describe('global plane zero-launch with a real file-backed Include', () => {
 })
 
 /** The manager package name a profile row uses. */
-const MANAGER = '@guowenzhang/dsh-mcp-manager'
+const MANAGER = '@huangsir/dsh-mcp-manager'
 
 /** The one composed mcp-client entry, wherever the include holds it. */
 const globalRowEntry = (ctx: Context) => [...(ctx.loader.entries() as Iterable<{

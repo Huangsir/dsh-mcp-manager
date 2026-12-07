@@ -47,7 +47,7 @@ async function mountPreset(ctx: Context) {
 async function start(ctx: Context) {
   const entry = new Entry(ctx.get('loader'))
   entry.parent = ctx.get('loader').root
-  entry.options = { id: 'mcp-manager-ui', name: '@guowenzhang/dsh-mcp-manager' }
+  entry.options = { id: 'mcp-manager-ui', name: '@huangsir/dsh-mcp-manager' }
   return await ctx.extend({ [Entry.key]: entry }).plugin(plugin, {})
 }
 

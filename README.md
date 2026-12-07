@@ -3,7 +3,7 @@ description: "在 DeepSeek Harness 中管理 MCP：按需加载、筛选工具�
 kind: "plugin-readme"
 ---
 
-# @guowenzhang/dsh-mcp-manager
+# @huangsir/dsh-mcp-manager
 
 [English](<README.en.md>)
 
@@ -21,7 +21,7 @@ MCP 配置一多，两件事一起变糟：
 ## 安装
 
 ```sh
-npx @deepseek-ai/dsh plugin --profile web add @guowenzhang/dsh-mcp-manager
+npx @deepseek-ai/dsh plugin --profile web add github:Huangsir/dsh-mcp-manager
 ```
 
 装完重启宿主，打开 **设置 → MCP 管理**。需要 DeepSeek Harness `>=0.1.7-alpha.1 <0.3.0`。
