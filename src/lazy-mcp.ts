@@ -52,7 +52,8 @@
  *   session loads is every tool the server publishes.
  * - **A query narrows a load.** `mcp_load` with `query` (or `tool`) admits only
  *   the matching tools, which is the client-side half of the progressive
- *   discovery the MCP client best-practices guide prescribes.
+ *   discovery the MCP client best-practices guide prescribes. What matches a
+ *   query is `mcp-search.ts`, the one matcher `mcp_search` uses as well.
  * - **A listing is paged.** `cursor`/`limit` control what a result puts in the
  *   conversation without changing what the session may call.
  * - **A tool can be listed by name alone.** Under `namesOnly` a result carries
@@ -75,13 +76,12 @@ import { McpCatalog } from './mcp-catalog.ts'
 import {
   annotationSummary,
   applyAnnotationPolicy,
-  matchTools,
   MCP_OPTIMIZE_DEFAULTS,
   MCP_PAGE_SIZE_RANGE,
   paginateTools,
-  toolMatchesQuery,
   type McpOptimizeFlags,
 } from './mcp-optimize.ts'
+import { matchTools, toolMatchesQuery } from './mcp-search.ts'
 import {
   carrierFor,
   nativeDefinitions,

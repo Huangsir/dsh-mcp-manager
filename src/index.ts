@@ -63,14 +63,13 @@ export {
   applyAnnotationPolicy,
   decodeToolCursor,
   encodeToolCursor,
-  matchTools,
   mcpRegistrationKey,
   MCP_OPTIMIZE_DEFAULTS,
   MCP_PAGE_SIZE_RANGE,
   paginateTools,
   parseMcpOptimizeFlags,
-  toolMatchesQuery,
 } from './mcp-optimize.ts'
+export { matchTools, toolMatchesQuery } from './mcp-search.ts'
 export type {
   McpOptimizeFlags,
   McpPolicySelection,
