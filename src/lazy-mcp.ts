@@ -961,7 +961,8 @@ export function registerMcpTools(
       server: { type: 'string', required: true, description: 'The MCP server name to start, as listed in your system prompt.' },
       query: {
         type: 'string',
-        description: 'Only add tools whose name, title, or description contains every word of this text. '
+        description: 'Only add tools that match this text, by the same matching `mcp_search` uses: a tool is added '
+          + 'when a word of the text occurs in its name, title, or description. '
           + 'Leave it out to add every tool the server is allowed to expose.',
       },
       tool: {
@@ -1256,7 +1257,9 @@ export function registerMcpTools(
       query: {
         type: 'string',
         required: true,
-        description: 'What the tool does, or part of its name. Every word must occur in the name, title, or description.',
+        description: 'What the tool does, or part of its name. Tools matching more of these words rank first, '
+          + 'and a tool matching only some of them is listed too. English matches by word stem, Chinese by '
+          + 'consecutive characters.',
       },
       server: {
         type: 'string',
@@ -1408,7 +1411,10 @@ export function registerMcpTools(
         })
       }
 
-      const hits: SearchHit[] = []
+      // Every server's tools are ranked together, so the best match comes first
+      // whatever server holds it. Two equally relevant tools keep the order of
+      // the rows, and of the tools inside each row.
+      const admitted: (LazyTool & { readonly server: string })[] = []
       const pending: string[] = []
       let indexed = 0
       for (const row of rows) {
@@ -1419,17 +1425,17 @@ export function registerMcpTools(
         }
         indexed += 1
         const byRules = filterMcpTools(entry.tools, readers.filterFor(row.key)).visible
-        const admitted = applyAnnotationPolicy(byRules, policy).visible
-        for (const tool of matchTools(admitted, query)) {
-          hits.push({
-            server: row.serverName,
-            tool: tool.name,
-            ...tool.title === undefined ? {} : { title: tool.title },
-            description: tool.description ?? '',
-            ...annotationTokens(tool, policy),
-          })
+        for (const tool of applyAnnotationPolicy(byRules, policy).visible) {
+          admitted.push({ ...tool, server: row.serverName })
         }
       }
+      const hits: SearchHit[] = matchTools(admitted, query).map(tool => ({
+        server: tool.server,
+        tool: tool.name,
+        ...tool.title === undefined ? {} : { title: tool.title },
+        description: tool.description ?? '',
+        ...annotationTokens(tool, policy),
+      }))
       const paged = paginateTools(hits, request.cursor, limit)
       return {
         query,

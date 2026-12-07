@@ -10,8 +10,8 @@
  * - **A query narrows what a session admits.** `tools/list` has no query
  *   parameter in any spec revision, and the deferred-loading clients all add
  *   one of their own (Claude's `tool_search_tool_*`, the community MCP brokers'
- *   search tools). {@link matchTools} is that search: lexical, offline, no
- *   embedding.
+ *   search tools). {@link matchTools} is that search: lexical (BM25 over the
+ *   name, title, and description), offline, no embedding.
  * - **A listing is paginated.** `tools/list` is cursor-paginated
  *   (`cursor`/`nextCursor`), and every client that shows tools pages them.
  *   {@link paginateTools} pages what a result puts in the conversation.
@@ -189,73 +189,217 @@ export function mcpRegistrationKey(flags: McpOptimizeFlags): string {
 }
 
 /**
- * Collapse a query into the terms every match must contain.
- * @param query - the model's query text.
- * @returns normalized, non-empty terms with wildcard characters dropped, so
- *   `get_*` reads as the prefix `get_` instead of a literal asterisk.
+ * One word or one run of Chinese characters: a stretch of letters and digits
+ * with nothing else inside it, or a stretch of Chinese characters. Punctuation,
+ * symbols, and whitespace all separate them, and so does a change between the
+ * two scripts.
  */
-function queryTerms(query: string): readonly string[] {
-  return normalizeText(query)
-    .split(/\s+/)
-    .map(term => term.replace(/[*?]/g, ''))
-    .filter(term => term !== '')
-}
+const WORD: RegExp = /\p{Script=Han}+|[^\s\p{P}\p{S}\p{Script=Han}]+/gu
 
 /**
- * Normalize one text fragment for matching: compatibility-normalized, folded to
- * lower case. NFKC makes full-width and half-width spellings comparable, which
- * matters for the CJK descriptions deployments write by hand.
- * @param text - the raw text.
- * @returns the comparable form.
- */
-function normalizeText(text: string): string {
-  return text.normalize('NFKC').toLowerCase()
-}
-
-/**
- * Score one tool against the query terms.
- * @param tool - the candidate tool.
- * @param terms - the normalized query terms; every one must occur.
- * @returns a relevance score, or `-1` when a term is missing anywhere.
- */
-function scoreTool(tool: PolicyTool, terms: readonly string[]): number {
-  const name = normalizeText(tool.name)
-  const title = normalizeText(tool.title ?? '')
-  const description = normalizeText(tool.description ?? '')
-  let score = 0
-  for (const term of terms) {
-    const inName = name.includes(term)
-    const inTitle = title.includes(term)
-    const inDescription = description.includes(term)
-    if (!inName && !inTitle && !inDescription) return -1
-    if (inName) score += 4
-    if (inTitle) score += 2
-    if (inDescription) score += 1
-    // An exact name match outranks a containment match, and a name hit outranks
-    // a description hit of the same term, which is what makes the first page of
-    // a broad query useful without any index.
-    if (name === term) score += 8
-  }
-  return score
-}
-
-/**
- * Match one query against a server's tools.
+ * Cut one run of Chinese characters into its overlapping two- and
+ * three-character pieces.
  *
- * Every whitespace-separated term has to occur in the tool's name, title, or
- * description; the result is ordered by relevance with ties left in the
- * server's own order, so the same query always pages the same way.
- * @param tools - the tools the policy currently admits, in the server's order.
+ * Chinese writes no spaces, so the pieces stand in for its words: `搜索工具`
+ * becomes 搜索, 索工, 工具, 搜索工, 索工具, and a description carrying `搜索工具`
+ * or `工具` shares pieces with it while one carrying only `搜索` shares fewer.
+ * A run of a single character has no neighbour and stays itself.
+ * @param run - one run of Chinese characters.
+ * @returns every piece of two and of three consecutive characters, in order.
+ */
+function chinesePieces(run: string): string[] {
+  const chars = [...run]
+  if (chars.length < 2) return chars
+  const pieces: string[] = []
+  for (let size = 2; size <= 3; size++) {
+    for (let start = 0; start + size <= chars.length; start++) {
+      pieces.push(chars.slice(start, start + size).join(''))
+    }
+  }
+  return pieces
+}
+
+/**
+ * Split one text into the tokens a query and a tool are compared by.
+ *
+ * Identifier spellings read as their words, so `readMcpToolsCache` and
+ * `create_issue` are searchable as "mcp tools" and "issue": a lower-case
+ * letter or digit followed by a capital starts a new word, and so does a
+ * capital run followed by a capital-plus-lower-case word (`MCPTool`). A run
+ * of Chinese characters is cut into {@link chinesePieces}; English stop words
+ * ({@link STOP_WORDS}) are dropped.
+ * @param text - the raw text: a query, a tool name, a title, or a description.
+ * @returns the tokens in order, empty for text that has no word in it.
+ */
+function tokenize(text: string): string[] {
+  const spaced = text
+    .normalize('NFKC')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+  const tokens: string[] = []
+  for (const match of spaced.matchAll(WORD)) {
+    const word = match[0]
+    if (isHan(word)) tokens.push(...chinesePieces(word))
+    else if (!STOP_WORDS.has(word)) tokens.push(word)
+  }
+  return tokens
+}
+
+/**
+ * The tokens one query is made of.
+ * @param query - the model's query text.
+ * @returns each distinct token once, so a repeated word counts once.
+ */
+function queryTokens(query: string): readonly string[] {
+  return [...new Set(tokenize(query))]
+}
+
+/**
+ * The English stop words a query and a tool text are both read without: the
+ * NLTK English list, as `bm25s` ships it (`STOPWORDS_EN_PLUS`).
+ *
+ * They matter because a match needs only one word of the query: left in, the
+ * "for" of "search for issues" would list every tool whose text has a "for".
+ * @see https://github.com/xhluca/bm25s/blob/main/bm25s/stopwords.py
+ */
+const STOP_WORDS: ReadonlySet<string> = new Set(`
+  a about above after again against ain all am an and any
+  are aren aren't as at be because been before being below between
+  both but by can couldn couldn't d did didn didn't do does
+  doesn doesn't doing don don't down during each few for from further
+  had hadn hadn't has hasn hasn't have haven haven't having he her
+  here hers herself him himself his how i if in into is
+  isn isn't it it's its itself just ll m ma me mightn
+  mightn't more most mustn mustn't my myself needn needn't no nor not
+  now o of off on once only or other our ours ourselves
+  out over own re s same shan shan't she she's should should've
+  shouldn shouldn't so some such t than that that'll the their theirs
+  them themselves then there these they this those through to too under
+  until up ve very was wasn wasn't we were weren weren't what
+  when where which while who whom why will with won won't wouldn
+  wouldn't y you you'd you'll you're you've your yours yourself yourselves
+`.trim().split(/\s+/))
+
+/**
+ * Whether a token carries a Chinese character.
+ * @param token - one token.
+ * @returns true for a token cut out of a run of Chinese characters.
+ */
+function isHan(token: string): boolean {
+  return /\p{Script=Han}/u.test(token)
+}
+
+/**
+ * Whether one query token matches one tool token.
+ *
+ * Chinese tokens match only themselves. A word in Latin letters matches by
+ * stem as well: `search` and `searches` are the same word to a reader, and
+ * neither the query nor the tool text can be told in advance which spelling
+ * it uses.
+ * @param queryToken - one token of the query.
+ * @param toolToken - one token of a tool's text.
+ * @returns true when the two tokens count as the same word.
+ */
+function tokenMatches(queryToken: string, toolToken: string): boolean {
+  if (queryToken === toolToken) return true
+  if (isHan(queryToken) || isHan(toolToken)) return false
+  return toolToken.startsWith(queryToken) || queryToken.startsWith(toolToken)
+}
+
+/** BM25's term-frequency saturation and length normalisation, at their usual values. */
+const BM25_K1 = 1.5
+const BM25_B = 0.75
+
+/**
+ * How much one token counts for in each field of a tool.
+ *
+ * A tool is compared as one text, and these weights keep the order a reader
+ * expects: the same word is worth most in a tool's name, less in its title,
+ * and least in its description.
+ */
+const FIELD_WEIGHTS = { name: 4, title: 2, description: 1 } as const
+
+/** One tool, cut into the tokens BM25 scores it by. */
+interface ToolIndex {
+  /** Field-weighted occurrences of each distinct token. */
+  readonly counts: ReadonlyMap<string, number>
+  /** The tool's field-weighted token count, which BM25 normalises by. */
+  readonly length: number
+}
+
+/**
+ * Index one tool for scoring.
+ * @param tool - the candidate tool.
+ * @returns its weighted token occurrences and its weighted length.
+ */
+function indexTool(tool: PolicyTool): ToolIndex {
+  const counts = new Map<string, number>()
+  let length = 0
+  const fields: readonly [text: string, weight: number][] = [
+    [tool.name, FIELD_WEIGHTS.name],
+    [tool.title ?? '', FIELD_WEIGHTS.title],
+    [tool.description ?? '', FIELD_WEIGHTS.description],
+  ]
+  for (const [text, weight] of fields) {
+    for (const token of tokenize(text)) {
+      counts.set(token, (counts.get(token) ?? 0) + weight)
+      length += weight
+    }
+  }
+  return { counts, length }
+}
+
+/**
+ * How often one query token occurs in an indexed tool.
+ * @param index - the tool's index.
+ * @param token - one token of the query.
+ * @returns the field-weighted count over every tool token it matches, 0 when none does.
+ */
+function frequency(index: ToolIndex, token: string): number {
+  let total = 0
+  for (const [candidate, count] of index.counts) {
+    if (tokenMatches(token, candidate)) total += count
+  }
+  return total
+}
+
+/**
+ * Match one query against a list of tools, ranking them by BM25.
+ *
+ * A tool matches when at least one query token occurs in its name, title, or
+ * description. Its score is the BM25 sum over the query tokens it carries: a
+ * token few tools carry is worth more than one they all carry, a token in the
+ * name is worth more than one in the description, and a short text is worth
+ * more than a long one carrying the same token. Ties are left in the list's
+ * own order, so the same query always pages the same way.
+ * @param tools - the tools the policy currently admits, in their own order.
  * @param query - the model's query; blank keeps every tool.
  * @returns the matching tools, most relevant first.
  */
 export function matchTools<T extends PolicyTool>(tools: readonly T[], query: string): readonly T[] {
-  const terms = queryTerms(query)
-  if (terms.length === 0) return tools
+  const tokens = queryTokens(query)
+  if (tokens.length === 0) return tools
+  const indexed = tools.map(tool => ({ tool, entry: indexTool(tool) }))
+  const averageLength = indexed.reduce((sum, { entry }) => sum + entry.length, 0) / indexed.length
+  if (averageLength === 0) return []
+  // How rare each query token is: the fewer tools carry it, the more a match
+  // with it says. The `+ 1` keeps the weight positive for a token every tool
+  // carries, which then simply adds little to the order.
+  const weighed = tokens.map((token) => {
+    const carriers = indexed.filter(({ entry }) => frequency(entry, token) > 0).length
+    return { token, weight: Math.log(1 + (indexed.length - carriers + 0.5) / (carriers + 0.5)) }
+  })
   const scored: { readonly tool: T; readonly index: number; readonly score: number }[] = []
-  tools.forEach((tool, index) => {
-    const score = scoreTool(tool, terms)
-    if (score >= 0) scored.push({ tool, index, score })
+  indexed.forEach(({ tool, entry }, index) => {
+    let score = 0
+    for (const { token, weight } of weighed) {
+      const occurrences = frequency(entry, token)
+      if (occurrences === 0) continue
+      score += weight * occurrences * (BM25_K1 + 1)
+        / (occurrences + BM25_K1 * (1 - BM25_B + BM25_B * entry.length / averageLength))
+    }
+    if (score > 0) scored.push({ tool, index, score })
   })
   scored.sort((left, right) => right.score - left.score || left.index - right.index)
   return scored.map(entry => entry.tool)
@@ -265,11 +409,14 @@ export function matchTools<T extends PolicyTool>(tools: readonly T[], query: str
  * Whether one tool matches a query, for callers that only need the predicate.
  * @param tool - the candidate tool.
  * @param query - the model's query; blank matches everything.
- * @returns true when the query admits the tool.
+ * @returns true when at least one query token occurs in the tool's text —
+ *   exactly the tools {@link matchTools} lists.
  */
 export function toolMatchesQuery(tool: PolicyTool, query: string): boolean {
-  const terms = queryTerms(query)
-  return terms.length === 0 || scoreTool(tool, terms) >= 0
+  const tokens = queryTokens(query)
+  if (tokens.length === 0) return true
+  const indexed = indexTool(tool)
+  return tokens.some(token => frequency(indexed, token) > 0)
 }
 
 /**

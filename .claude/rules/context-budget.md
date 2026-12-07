@@ -52,7 +52,8 @@ what they do without loading a server, and call \`mcp_load\` …`。
 都只能做在宿主侧 —— 官方《Client Best Practices》正是这么要求的(`search_tools` → `get_tool_details` → 执行)。
 三条粒度互不替代,写在 `optimize` 字段里,由 `parseMcpOptimizeFlags` 收敛:
 
-1. **选择**:`mcp_load` 的 `query`(词法匹配,离线、无 embedding)与 `tool`(按名取一个)收窄**能调用**的集合;
+1. **选择**:`mcp_load` 的 `query`(BM25 词法匹配,离线、无 embedding:命中任一个词即算匹配、按相关度排序、中文按连续两字三字切,
+   与 `mcp_search` 共用同一份 `matchTools`/`toolMatchesQuery`,见 D56)与 `tool`(按名取一个)收窄**能调用**的集合;
    **载体不变**(`dynamic` 一律 `native`,收窄只决定注册哪些定义,见「载体选择」)。已经加载过的服务器再给新
    `query` 只会**加宽**(`widen`),永不收窄。
    **不带 `query`/`tool` 的调用 = 整台**:它会把已收窄的会话视图**加宽回当前可见全集**,并在结果里如实报

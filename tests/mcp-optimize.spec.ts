@@ -59,15 +59,80 @@ describe('matchTools', () => {
     expect(matchTools(tools, '   ')).toEqual(tools)
   })
 
-  it('requires every term, matching any of name, title, or description', () => {
+  it('lists a tool that matches only some of the words, tools matching more of them first', () => {
     const tools = [
       tool('create_issue', { description: 'Open a work item' }),
-      tool('delete_issue', { description: 'Remove a work item' }),
       tool('list_projects', { description: 'List projects' }),
+      tool('move_issue', { description: 'Move a work item between projects' }),
     ]
-    expect(matchTools(tools, 'issue').map(entry => entry.name)).toEqual(['create_issue', 'delete_issue'])
-    expect(matchTools(tools, 'work item').map(entry => entry.name)).toEqual(['create_issue', 'delete_issue'])
-    expect(matchTools(tools, 'issue project')).toEqual([])
+    const ranked = matchTools(tools, 'issue project').map(entry => entry.name)
+    expect(ranked).toHaveLength(3)
+    expect(ranked[0]).toBe('move_issue')
+  })
+
+  it('leaves out a tool that matches no word', () => {
+    const tools = [tool('create_issue', { description: 'Open a work item' }), tool('list_projects')]
+    expect(matchTools(tools, 'issue').map(entry => entry.name)).toEqual(['create_issue'])
+  })
+
+  it('matches an English word by its stem in either direction (search ↔ searches)', () => {
+    const tools = [
+      tool('web_search', { description: 'Look up a page' }),
+      tool('archive', { description: 'Searches old pages' }),
+      tool('unrelated', { description: 'Nothing to do with it' }),
+    ]
+    expect(matchTools(tools, 'searches').map(entry => entry.name)).toEqual(['web_search', 'archive'])
+    expect(matchTools(tools, 'search').map(entry => entry.name)).toEqual(['web_search', 'archive'])
+  })
+
+  it('finds a Chinese word inside a run of characters, and only where its characters are adjacent', () => {
+    const tools = [
+      tool('capture_page', { description: '抓取网页并截图' }),
+      tool('save_image', { description: '保存图片到相册' }),
+    ]
+    expect(matchTools(tools, '截图').map(entry => entry.name)).toEqual(['capture_page'])
+    expect(matchTools(tools, '网页').map(entry => entry.name)).toEqual(['capture_page'])
+    expect(matchTools(tools, '图片').map(entry => entry.name)).toEqual(['save_image'])
+  })
+
+  it('ranks Chinese descriptions carrying the whole query above one carrying part of it', () => {
+    // The first two carry every piece of the query in equally long text, so
+    // they tie and keep their list order; the third carries only 工具.
+    const tools = [
+      tool('lookup', { description: '搜索工具的用法' }),
+      tool('find', { description: '搜索工具在哪里' }),
+      tool('hammer', { description: '一个工具' }),
+    ]
+    expect(matchTools(tools, '搜索工具').map(entry => entry.name)).toEqual(['lookup', 'find', 'hammer'])
+  })
+
+  it('ranks a tool matching the rarer word above one matching the word every tool has', () => {
+    // "issue" occurs in every tool here and "deploy" in two, so a tool that
+    // matches "deploy" says more about "issue deploy" than one that does not.
+    const tools = [
+      tool('create_issue', { description: 'Open an issue' }),
+      tool('deploy_scripts', { description: 'Ship the fix to an environment' }),
+      tool('deploy_issue', { description: 'Ship the fix for an issue' }),
+      tool('edit_issue', { description: 'Change an issue' }),
+    ]
+    expect(matchTools(tools, 'issue deploy').map(entry => entry.name))
+      .toEqual(['deploy_issue', 'deploy_scripts', 'create_issue', 'edit_issue'])
+  })
+
+  it('ignores English stop words, so "search for issues" asks the same as "search issues"', () => {
+    const tools = [
+      tool('web_search', { description: 'Look up a page' }),
+      tool('create_issue', { description: 'Open a work item' }),
+      tool('unrelated', { description: 'Wait for the batch' }),
+    ]
+    expect(matchTools(tools, 'search for issues').map(entry => entry.name)).toEqual(['web_search', 'create_issue'])
+    expect(matchTools(tools, 'search issues').map(entry => entry.name)).toEqual(['web_search', 'create_issue'])
+  })
+
+  it('reads a query made of nothing but stop words as blank', () => {
+    const tools = [tool('a'), tool('b')]
+    expect(matchTools(tools, 'the')).toEqual(tools)
+    expect(toolMatchesQuery(tool('a'), 'the')).toBe(true)
   })
 
   it('ranks an exact name match first, then a name hit over a description hit', () => {
@@ -85,7 +150,13 @@ describe('matchTools', () => {
     expect(matchTools(tools, 'full width')).toHaveLength(1)
   })
 
-  it('reads a wildcard character as "nothing", so get_* finds the prefix', () => {
+  it('reads an identifier as its words, so a camel-case or snake-case name is searchable by them', () => {
+    const tools = [tool('readMcpToolsCache'), tool('create_issue', { description: 'Open a work item' })]
+    expect(matchTools(tools, 'mcp tools cache').map(entry => entry.name)).toEqual(['readMcpToolsCache'])
+    expect(matchTools(tools, 'mcp').map(entry => entry.name)).toEqual(['readMcpToolsCache'])
+  })
+
+  it('reads a wildcard character as "nothing", so get_* asks for the word get', () => {
     const tools = [tool('get_issue'), tool('put_issue')]
     expect(matchTools(tools, 'get_*').map(entry => entry.name)).toEqual(['get_issue'])
   })

@@ -419,6 +419,13 @@ describe('mcp_load narrowing', () => {
     expect(result.hidden).toBe(1)
   })
 
+  it('admits tools by the same matching a search uses: a plural query finds the singular name', async () => {
+    setToolPages([tools('create_issue', 'list_projects')])
+    const h = harness({})
+    const result = await h.run('mcp_load', { server: 'alpha', query: 'issues' })
+    expect(result.tools.map(tool => tool.name)).toEqual(['create_issue'])
+  })
+
   it('loads one named tool and reports its schema', async () => {
     setToolPages([[{ name: 'a', inputSchema: { type: 'object' } }, { name: 'b' }]])
     const h = harness({})
@@ -553,11 +560,11 @@ describe('mcp_call under the proxy carrier', () => {
   })
 
   it('refuses a tool the load did not admit', async () => {
-    setToolPages([tools('a', 'b')])
+    setToolPages([tools('kept', 'dropped')])
     const h = harness({ mode: 'lazy' })
-    await h.run('mcp_load', { server: 'alpha', query: 'a' })
-    await expect(h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} }))
-      .rejects.toThrow(/exposes no tool "b"/)
+    await h.run('mcp_load', { server: 'alpha', query: 'kept' })
+    await expect(h.run('mcp_call', { server: 'alpha', tool: 'dropped', arguments: {} }))
+      .rejects.toThrow(/exposes no tool "dropped"/)
   })
 })
 
@@ -611,6 +618,18 @@ describe('mcp_search', () => {
     const result = await h.run('mcp_search', { query: 'issue', server: 'beta' })
     expect(result.hits).toEqual([])
     expect(result.pending).toEqual(['beta'])
+  })
+
+  it('ranks the tools of every server together, so the best match comes first whatever server holds it', async () => {
+    // Each load reads the pages scripted at that moment, so the two servers
+    // end up catalogued with different tools.
+    setToolPages([[{ name: 'list_issue_comments', description: 'List the comments of an issue' }]])
+    const h = harness({ rows: [{ serverName: 'alpha' }, { serverName: 'beta' }] })
+    await h.run('mcp_load', { server: 'alpha' })
+    setToolPages([[{ name: 'issue', description: 'One work item' }]])
+    await h.run('mcp_load', { server: 'beta' })
+    const result = await h.run('mcp_search', { query: 'issue' })
+    expect(result.hits.map(hit => [hit.server, hit.tool])).toEqual([['beta', 'issue'], ['alpha', 'list_issue_comments']])
   })
 
   it('indexes an uncached server only when the policy allows connecting', async () => {
