@@ -23,7 +23,9 @@
   `@deepseek-ai/dsh-client-store` 拉进 `zustand`，在 Node 里加载即报 `Cannot find package 'zustand'`）。
 - 纯逻辑模块（只 import `node:crypto` 与同仓纯模块，不碰 harness 运行时，vitest 直接跑）：`mcp-carrier.ts`、
   `mcp-pool.ts`、`mcp-inventory.ts`、`mcp-tool-filter.ts`、`mcp-optimize.ts`、`mcp-spec.ts`、
-  `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`、`mcp-lifecycle.ts`（stdio 自动关闭的策略与设置收敛）。
+  `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`、`mcp-lifecycle.ts`（stdio 自动关闭的策略与设置收敛）、
+  `mcp-search.ts`（`mcp_search` 与 `mcp_load(query)` 共用的匹配与排序；**只跑在宿主**，另带一个纯函数依赖
+  `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）。
 - 宿主侧其余：`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
   `mcp-global-include.ts`（缺可写 Include 时创建 profile 自己的 `mcp.cordis.yml` 并往 patch 层追加
   `cordis:include` 行，再触发热重载）、`preset-mounts.ts` / `preset-source.ts`、`external-mcp.ts`、`mcp-tokens.ts`（工具定义 token 估算）、
@@ -77,8 +79,8 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
    **形参必须叫 `request`**，strict codec 两种 schema 座位都要带。
 6. **不依赖已移除的契约**：`livePresetMounts` 已删；不要再写 `agent.cordis.yml`，不要再调
    `tree.refresh()`/`standingKeyFor`；preset 行只能经 `configEditor.edit` 写。
-7. **规则只实现一份**：`mcp-spec.ts`（JSON 推断）、`mcp-optimize.ts`（策略默认值与收敛）、`mcp-tool-name.ts`
-   （工具名契约）、`mcp-lifecycle.ts`（自动关闭策略与收敛）、`createMcpToolDefinition`（工具定义）、`rowAllowed`（客户端开关判据）都不许有第二份实现。
+7. **规则只实现一份**：`mcp-spec.ts`（JSON 推断）、`mcp-optimize.ts`（策略默认值与收敛）、`mcp-search.ts`（搜索的匹配与排序）、
+   `mcp-tool-name.ts`（工具名契约）、`mcp-lifecycle.ts`（自动关闭策略与收敛）、`createMcpToolDefinition`（工具定义）、`rowAllowed`（客户端开关判据）都不许有第二份实现。
 8. **凭据纪律**：不要把 spec / `env` / `headers` 的值打进日志、错误消息或诊断。
 9. **活设置不要靠重建注册**：除加载模式与 `search` 开关外，策略字段一律在调用点读活值。
 10. **没跑过的项不要写成已通过**；改加载、池或闸门行为后按 `docs/testing.md` 复跑并把新结果写回去。
@@ -97,4 +99,4 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 - [settings-ui-and-spec.md](.claude/rules/settings-ui-and-spec.md)：设置页分区与行级只读、加载方式选了即后台保存、新增默认落在全局、行上描述只读、自动关闭的两个入口、行内布局与工具列表 token 估算、MCP JSON 推断；改设置页交互、工具列表或 spec 解析时读。
 - [build-and-contract.md](.claude/rules/build-and-contract.md)：目录与文档分工、构建细节、Cordis 契约、Typert Remote、部署/安装/接线、发版；动构建或通信契约时读。
 - [testing-and-measurements.md](.claude/rules/testing-and-measurements.md)：测试命令与覆盖矩阵、隔离实例测量数据与未覆盖项；跑测试或更新验证记录时读。
-- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D56 决策表；动相关代码前扫一遍或查决策理由时读。
+- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D57 决策表；动相关代码前扫一遍或查决策理由时读。

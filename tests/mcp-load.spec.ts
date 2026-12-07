@@ -426,6 +426,13 @@ describe('mcp_load narrowing', () => {
     expect(loaded.tools.map(tool => tool.name)).toEqual(['create_issue', 'list_issues'])
   })
 
+  it('admits a tool whose word is another form of a query word, so issues loads create_issue', async () => {
+    setToolPages([tools('create_issue', 'list_projects')])
+    const h = harness({})
+    const loaded = await h.run('mcp_load', { server: 'alpha', query: 'issues' })
+    expect(loaded.tools.map(tool => tool.name)).toEqual(['create_issue'])
+  })
+
   it('loads nothing for a query made of nothing but stop words, and leaves no mount behind', async () => {
     setToolPages([tools('kept', 'other')])
     const h = harness({})

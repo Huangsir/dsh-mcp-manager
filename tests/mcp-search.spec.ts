@@ -32,9 +32,45 @@ describe('matchTools', () => {
       tool('archive', { description: 'Searches old pages' }),
     ]
     expect(matchTools(tools, 'search').map(entry => entry.name)).toEqual(['web_search', 'archive'])
-    // The other way round is not a match: a tool's word is never read as the
-    // beginning of a query word, which is what would list `git_add` for "address".
-    expect(matchTools(tools, 'searches').map(entry => entry.name)).toEqual(['archive'])
+    // The other way round the stem does it: `searches` in a query finds
+    // `search` in a name, which still ranks above the description hit.
+    expect(matchTools(tools, 'searches').map(entry => entry.name)).toEqual(['web_search', 'archive'])
+  })
+
+  it('matches an English word by its stem, so issues finds issue and searching finds search', () => {
+    // None of these query words is the beginning of the tool's word: the tool
+    // carries another form of the same word.
+    const tools = [
+      tool('create_issue', { description: 'Open a work item' }),
+      tool('run_query', { description: 'Run a saved query' }),
+      tool('search', { description: 'Look up a page' }),
+      tool('deploy', { description: 'Ship a build' }),
+      tool('copy_file', { description: 'Copy one file' }),
+    ]
+    expect(matchTools(tools, 'issues').map(entry => entry.name)).toEqual(['create_issue'])
+    expect(matchTools(tools, 'queries').map(entry => entry.name)).toEqual(['run_query'])
+    expect(matchTools(tools, 'searching').map(entry => entry.name)).toEqual(['search'])
+    expect(matchTools(tools, 'deployment').map(entry => entry.name)).toEqual(['deploy'])
+    expect(matchTools(tools, 'copied').map(entry => entry.name)).toEqual(['copy_file'])
+    expect(toolMatchesQuery(tool('create_issue'), 'issues')).toBe(true)
+  })
+
+  it('keeps apart words that share nothing but their beginning', () => {
+    // The stemmer leaves each pair distinct, and a tool's word is never read
+    // as the beginning of a query word.
+    const tools = [tool('git_add'), tool('go_build'), tool('format_c'), tool('git_status')]
+    expect(matchTools(tools, 'address')).toEqual([])
+    expect(matchTools(tools, 'google')).toEqual([])
+    expect(matchTools(tools, 'catalog')).toEqual([])
+    expect(matchTools(tools, 'github')).toEqual([])
+  })
+
+  it('counts a word once, however many forms of it the query spells it in', () => {
+    // "deploy" is the rarer word here, so its tool leads — but only while
+    // "issues issue" reads as one word and does not count twice.
+    const tools = [tool('deploy'), tool('issues'), tool('edit_issue'), tool('unrelated_x')]
+    expect(matchTools(tools, 'issues issue deploy').map(entry => entry.name))
+      .toEqual(['deploy', 'issues', 'edit_issue'])
   })
 
   it('lets a fragment shorter than three letters match only itself', () => {

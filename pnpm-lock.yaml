@@ -17,6 +17,9 @@ importers:
       js-yaml:
         specifier: ^4.1.0
         version: 4.3.2
+      wink-porter2-stemmer:
+        specifier: ^2.0.1
+        version: 2.0.1
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: ^4.0.3
@@ -2093,6 +2096,9 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
+  wink-porter2-stemmer@2.0.1:
+    resolution: {integrity: sha512-0g+RkkqhRXFmSpJQStVXW5N/WsshWpJXsoDRW7DwVkGI2uDT6IBCoq3xdH5p6IHLaC6ygk7RWUsUx4alKxoagQ==}
+
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
@@ -3858,6 +3864,8 @@ snapshots:
     dependencies:
       siginfo: 2.0.0
       stackback: 0.0.2
+
+  wink-porter2-stemmer@2.0.1: {}
 
   wrappy@1.0.2: {}
 

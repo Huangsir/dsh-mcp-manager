@@ -962,7 +962,9 @@ export function registerMcpTools(
       query: {
         type: 'string',
         description: 'Only add tools that match this text, by the same matching `mcp_search` uses: a tool is added '
-          + 'when a word of the text occurs in its name, title, or description. '
+          + 'when a word of the text occurs in its name, title, or description. An English word matches by its '
+          + 'stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
+          + 'consecutive characters. '
           + 'Leave it out to add every tool the server is allowed to expose.',
       },
       tool: {
@@ -1259,7 +1261,8 @@ export function registerMcpTools(
         required: true,
         description: 'What the tool does, or part of its name. Tools matching more of these words rank first, '
           + 'and a tool matching only some of them is listed too. An English word matches a tool word by its '
-          + 'beginning; Chinese matches by consecutive characters.',
+          + 'stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
+          + 'consecutive characters.',
       },
       server: {
         type: 'string',

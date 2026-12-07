@@ -10,6 +10,13 @@
  *   is compared with; nothing else about a tool is searchable.
  * - **A query is its words.** A tool matches when at least one word of the
  *   query occurs in it, so a query need not name a tool exactly.
+ * - **An English word is its stem.** `issues` finds `issue` and `searching`
+ *   finds `search`, because both sides are reduced to the stem their forms
+ *   share (Porter2). A word still matches by its beginning: `git` finds
+ *   `github`.
+ * - **Chinese matches by consecutive characters.** A run of characters is cut
+ *   into its overlapping two- and three-character pieces, which stand in for
+ *   words where there are no spaces to split on.
  * - **Order is BM25.** A word few tools carry is worth more than one they all
  *   carry, a word in the name is worth more than one in the description, and
  *   a short text is worth more than a long one carrying the same word. The
@@ -17,14 +24,28 @@
  *
  * This module is host-only. `mcp-optimize.ts` also feeds the browser bundle
  * (`MCP_OPTIMIZE_DEFAULTS`), so the search lives apart to keep its word lists
- * out of `lib/client.js`.
+ * and the stemmer out of `lib/client.js`.
  *
  * Everything here is pure.
  *
  * @module @huangsir/dsh-mcp-manager/mcp-search
  */
 
+import stemmer from 'wink-porter2-stemmer'
 import type { PolicyTool } from './mcp-optimize.ts'
+
+/**
+ * One token as the matcher compares it.
+ */
+interface Token {
+  /** The token as the tokenizer cut it. */
+  readonly text: string
+  /**
+   * What the token shares with its other forms. A run of Chinese characters
+   * is its own stem; a word in Latin letters is reduced to its Porter2 stem.
+   */
+  readonly stem: string
+}
 
 /**
  * One word or one run of Chinese characters: a stretch of letters and digits
@@ -65,21 +86,22 @@ function chinesePieces(run: string): string[] {
  * letter or digit followed by a capital starts a new word, and so does a
  * capital run followed by a capital-plus-lower-case word (`MCPTool`). A run
  * of Chinese characters is cut into {@link chinesePieces}; English stop words
- * ({@link STOP_WORDS}) are dropped.
+ * ({@link STOP_WORDS}) are dropped, and every word that remains carries its
+ * {@link Token.stem}.
  * @param text - the raw text: a query, a tool name, a title, or a description.
  * @returns the tokens in order, empty for text that has no word in it.
  */
-function tokenize(text: string): string[] {
+function tokenize(text: string): Token[] {
   const spaced = text
     .normalize('NFKC')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .toLowerCase()
-  const tokens: string[] = []
+  const tokens: Token[] = []
   for (const match of spaced.matchAll(WORD)) {
     const word = match[0]
-    if (isHan(word)) tokens.push(...chinesePieces(word))
-    else if (!STOP_WORDS.has(word)) tokens.push(word)
+    if (isHan(word)) tokens.push(...chinesePieces(word).map(piece => ({ text: piece, stem: piece })))
+    else if (!STOP_WORDS.has(word)) tokens.push({ text: word, stem: stemmer(word) })
   }
   return tokens
 }
@@ -87,10 +109,13 @@ function tokenize(text: string): string[] {
 /**
  * The tokens one query is made of.
  * @param query - the model's query text.
- * @returns each distinct token once, so a repeated word counts once.
+ * @returns each distinct stem once, so a repeated word counts once whichever
+ *   of its forms the query spells it in.
  */
-function queryTokens(query: string): readonly string[] {
-  return [...new Set(tokenize(query))]
+function queryTokens(query: string): readonly Token[] {
+  const distinct = new Map<string, Token>()
+  for (const token of tokenize(query)) distinct.set(token.stem, token)
+  return [...distinct.values()]
 }
 
 /**
@@ -132,20 +157,20 @@ function isHan(token: string): boolean {
  * Whether one query token matches one tool token.
  *
  * Chinese tokens match only themselves. A query word in Latin letters matches
- * a tool word of which it is the beginning: `search` finds `searching`, and
- * `issue` finds `list_issues`. The reverse is deliberately not a match — a
- * tool's `add` must not turn up for "address" — and a query word shorter than
- * {@link MIN_PREFIX_LENGTH} matches only itself, because a fragment such as
- * the `e` and `g` of "e.g." is the beginning of far too many words to stand
- * for any of them.
+ * a tool word with the same stem — `issues` finds `issue` — or one of which
+ * it is the beginning: `search` finds `searching`, and `git` finds `github`.
+ * The beginning rule is one way only — a tool's `add` must not turn up for
+ * "address" — and a query word shorter than {@link MIN_PREFIX_LENGTH} matches
+ * only by its stem, because a fragment such as the `e` and `g` of "e.g." is
+ * the beginning of far too many words to stand for any of them.
  * @param queryToken - one token of the query.
  * @param toolToken - one token of a tool's text.
  * @returns true when the two tokens count as the same word.
  */
-function tokenMatches(queryToken: string, toolToken: string): boolean {
-  if (queryToken === toolToken) return true
-  if (queryToken.length < MIN_PREFIX_LENGTH || isHan(queryToken) || isHan(toolToken)) return false
-  return toolToken.startsWith(queryToken)
+function tokenMatches(queryToken: Token, toolToken: Token): boolean {
+  if (queryToken.stem === toolToken.stem) return true
+  if (queryToken.text.length < MIN_PREFIX_LENGTH || isHan(queryToken.text) || isHan(toolToken.text)) return false
+  return toolToken.text.startsWith(queryToken.text)
 }
 
 /** How many letters a query word needs before it may stand for a longer tool word. */
@@ -166,8 +191,8 @@ const FIELD_WEIGHTS = { name: 4, title: 2, description: 1 } as const
 
 /** One tool, cut into the tokens BM25 scores it by. */
 interface ToolIndex {
-  /** Field-weighted occurrences of each distinct token. */
-  readonly counts: ReadonlyMap<string, number>
+  /** Each distinct token, with how many times, field-weighted, the tool carries it. */
+  readonly tokens: readonly (readonly [token: Token, count: number])[]
   /** The tool's field-weighted token count, which BM25 normalises by. */
   readonly length: number
 }
@@ -178,7 +203,7 @@ interface ToolIndex {
  * @returns its weighted token occurrences and its weighted length.
  */
 function indexTool(tool: PolicyTool): ToolIndex {
-  const counts = new Map<string, number>()
+  const counted = new Map<string, { readonly token: Token; count: number }>()
   let length = 0
   const fields: readonly [text: string, weight: number][] = [
     [tool.name, FIELD_WEIGHTS.name],
@@ -187,11 +212,14 @@ function indexTool(tool: PolicyTool): ToolIndex {
   ]
   for (const [text, weight] of fields) {
     for (const token of tokenize(text)) {
-      counts.set(token, (counts.get(token) ?? 0) + weight)
+      const seen = counted.get(token.text)
+      if (seen === undefined) counted.set(token.text, { token, count: weight })
+      else seen.count += weight
       length += weight
     }
   }
-  return { counts, length }
+  const tokens = [...counted.values()].map(({ token, count }) => [token, count] as const)
+  return { tokens, length }
 }
 
 /**
@@ -200,9 +228,9 @@ function indexTool(tool: PolicyTool): ToolIndex {
  * @param token - one token of the query.
  * @returns the field-weighted count over every tool token it matches, 0 when none does.
  */
-function frequency(index: ToolIndex, token: string): number {
+function frequency(index: ToolIndex, token: Token): number {
   let total = 0
-  for (const [candidate, count] of index.counts) {
+  for (const [candidate, count] of index.tokens) {
     if (tokenMatches(token, candidate)) total += count
   }
   return total

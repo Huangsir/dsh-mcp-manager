@@ -152,7 +152,7 @@ lilyblessing 记录过一次事故：**运行期写 preset 文件会触发 stand
 
 ### P1 —— 核心赛道（1–2 周）
 
-4. ~~检索式 `mcp_load`~~ —— **已完成（2026-10-15）**：注册 `mcp_search`（Layer 1 目录：关键词匹配名称/标题/描述，离网、无 embedding，命中按相关性排序），`mcp_load` 加 `query`（只加载命中）与 `tool`（按名取一个工具及其 schema），`cursor` / `limit` 分页，`namesOnly` 默认只带名称与描述。落点：[`src/mcp-optimize.ts`](../src/mcp-optimize.ts)、[`src/lazy-mcp.ts`](../src/lazy-mcp.ts)、设置页 [`src/client/McpOptimizeSection.tsx`](../src/client/McpOptimizeSection.tsx)，决策见 [design-decisions.md](design-decisions.md) D16。
+4. ~~检索式 `mcp_load`~~ —— **已完成（2026-10-15）**：注册 `mcp_search`（Layer 1 目录：关键词匹配名称/标题/描述，离网、无 embedding，命中按相关性排序），`mcp_load` 加 `query`（只加载命中）与 `tool`（按名取一个工具及其 schema），`cursor` / `limit` 分页，`namesOnly` 默认只带名称与描述。落点：[`src/mcp-search.ts`](../src/mcp-search.ts)（匹配与排序）、[`src/mcp-optimize.ts`](../src/mcp-optimize.ts)（设置与分页）、[`src/lazy-mcp.ts`](../src/lazy-mcp.ts)、设置页 [`src/client/McpOptimizeSection.tsx`](../src/client/McpOptimizeSection.tsx)，决策见 [design-decisions.md](design-decisions.md) D16。
    仍需做：检索默认只看已缓存服务器（`searchIndex` 才连接），未做 10,000 工具规模的上限调优。
 5. **回合末 schema 回收 + 连接闲置回收。**
    证据：leaforbook `releaseOnTurnEnd` + `warmIdleMs`（默认 5 分钟）是当前最完整的形态；

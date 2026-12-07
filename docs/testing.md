@@ -2016,3 +2016,14 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 随行为改写的旧夹具：`mcp_call` 的「没被加载的工具会被拒绝」原本拿单字母 `a` 当查询词，而 `a` 现在是停用词、匹配不到任何工具，改成 `kept` / `dropped` 两个有意义的词；夹具锁的是「查询只放行一部分工具」，不是「`a` 这个词」。
 - 实测过的取舍（没有写成测试）：`Intl.Segmenter` 在 DSH 桌面版运行时（Electron 44 / ICU 78.2）里可用，但 截图、上传、服务器、浏览器、数据库、文档 都被切成单字，所以按用户选择改用连续两字三字。
 - 没有跑的：真实 Harness 实例里的端到端搜索（要重启日常实例才能加载新的宿主半边，本轮未做）；桌面端 profile 尚未换装这一版。
+
+## 2026-12-07 英文词形归并与搜索模块拆分（D57）
+
+- 起因：D56 留下两个问题——英文词形不同就互相找不到（`issues` 找不到 `issue`），以及停用词表被打进浏览器包 `lib/client.js`。用户选定 `wink-porter2-stemmer`、「词干相等 + 保留开头匹配」、「拆成独立文件」、「先改代码，不发版」。
+- `pnpm run typecheck` 退出码 0；`pnpm test` **40 文件 / 483 项通过**（连跑三轮相同）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 通过。
+- 产物：`lib/index.mjs` SHA-256 `fc3cb0b183dd519557d1c7eb5aabc554c63583304a1048ccbd64d327efe09a6c`（259777 字节；第 12 行 `import stemmer from "wink-porter2-stemmer"`，库本身不内联，运行时从插件的依赖加载）；`lib/client.js` SHA-256 `3d329fb75a3955cb5c85e5d3d859ff24cc9e48257a3eeeb86059fcee8117a6b7`（236215 字节，与加入搜索之前的 1.10.0 相同：停用词表与词形库都不在里面）。
+- 分两步做，各一次提交：先把搜索原样搬到 `src/mcp-search.ts`（`35a6c16`，行为不变，当时 `lib/client.js` 少 15 行、40 文件 / 479 项照旧通过），再加词形归并。
+- 红在绿前：先写的 5 条里，4 条在当时的实现上是红的再改——「按词干匹配」（`issues`、`queries`、`searching`、`deployment`、`copied` 各找到自己的工具）、「`searches` 也找到 `search`」、「同一个词只算一次」、「`issues` 加载 `create_issue`」；另 1 条「只共享开头的词仍然分开」（`address`、`google`、`catalog`、`github`）直接通过，作为防回归保留。「同一个词只算一次」另做了一次反向验证：把去重临时改成按原拼写，这条立刻失败，改回后恢复通过。
+- 对构建产物做的检查（没有写成仓库里的测试）：直接加载 `lib/index.mjs`，用 14 个工具跑查询——`issues` → `create_issue`，`queries` → `run_query`，`searching` → `search`、`search_tools`，`deployment` → `deploy`，`copied` → `copy_file`。D56 评审的例子没有退化：`git` → `github_pr`、`git_add`；`address`、`google`、`catalog`、`identity`、`the`、`do`、`all` 什么都匹配不到。带数字的 `v2`、`base64` 照常命中；`截图`、`图片`、`搜索工具` 的结果与 D56 相同；`toolMatchesQuery` 与 `matchTools` 逐个一致（84/84）；560 个工具搜一次 `issues` 最快 4.8 毫秒（7 次取最小）。
+- 词形库选型与边角实测（仓库外 `/tmp/stem-test`，不入库）：`stemmer`（Porter 原版）把 `news` 与 `new` 并成一个词、把 `deploy` 与 `deployment` 分开、`status` → `statu`；`wink-porter2-stemmer` 这几组都对。它对空串、单个字母、`v2`、`base64`、`oauth2`、带变音符号的词都不报错；用工具名和描述里的 229 个常见英文词扫一遍，只有单复数被并到一起（`table`/`tables`、`key`/`keys`、`address`/`addresses` 等），没有不相干的词被并起来。
+- 本轮没有做的：没有在真实 Harness 实例里做端到端搜索；没有发版——用户选择「先改代码，不发版」，版本号仍是 1.10.0，没有打标签，也没有推送。
