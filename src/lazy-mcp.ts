@@ -1258,8 +1258,8 @@ export function registerMcpTools(
         type: 'string',
         required: true,
         description: 'What the tool does, or part of its name. Tools matching more of these words rank first, '
-          + 'and a tool matching only some of them is listed too. English matches by word stem, Chinese by '
-          + 'consecutive characters.',
+          + 'and a tool matching only some of them is listed too. An English word matches a tool word by its '
+          + 'beginning; Chinese matches by consecutive characters.',
       },
       server: {
         type: 'string',

@@ -75,14 +75,28 @@ describe('matchTools', () => {
     expect(matchTools(tools, 'issue').map(entry => entry.name)).toEqual(['create_issue'])
   })
 
-  it('matches an English word by its stem in either direction (search ↔ searches)', () => {
+  it('matches an English word by its beginning, so search finds searching', () => {
     const tools = [
       tool('web_search', { description: 'Look up a page' }),
       tool('archive', { description: 'Searches old pages' }),
-      tool('unrelated', { description: 'Nothing to do with it' }),
     ]
-    expect(matchTools(tools, 'searches').map(entry => entry.name)).toEqual(['web_search', 'archive'])
     expect(matchTools(tools, 'search').map(entry => entry.name)).toEqual(['web_search', 'archive'])
+    // The other way round is not a match: a tool's word is never read as the
+    // beginning of a query word, which is what would list `git_add` for "address".
+    expect(matchTools(tools, 'searches').map(entry => entry.name)).toEqual(['archive'])
+  })
+
+  it('lets a fragment shorter than three letters match only itself', () => {
+    const tools = [
+      tool('send_mail', { description: 'Send (e.g. HTML)' }),
+      tool('lookup', { description: 'Enter the id of an item' }),
+      tool('git_status', { description: 'Status of a repository' }),
+      tool('json_query', { description: 'Run a query' }),
+    ]
+    expect(matchTools(tools, 'git').map(entry => entry.name)).toEqual(['git_status'])
+    expect(matchTools(tools, 'e-mail').map(entry => entry.name)).toEqual(['send_mail'])
+    expect(matchTools(tools, 'identity')).toEqual([])
+    expect(matchTools(tools, 'js')).toEqual([])
   })
 
   it('finds a Chinese word inside a run of characters, and only where its characters are adjacent', () => {
@@ -119,20 +133,20 @@ describe('matchTools', () => {
       .toEqual(['deploy_issue', 'deploy_scripts', 'create_issue', 'edit_issue'])
   })
 
-  it('ignores English stop words, so "search for issues" asks the same as "search issues"', () => {
+  it('ignores English stop words, so "search for issue" asks the same as "search issue"', () => {
     const tools = [
       tool('web_search', { description: 'Look up a page' }),
       tool('create_issue', { description: 'Open a work item' }),
       tool('unrelated', { description: 'Wait for the batch' }),
     ]
-    expect(matchTools(tools, 'search for issues').map(entry => entry.name)).toEqual(['web_search', 'create_issue'])
-    expect(matchTools(tools, 'search issues').map(entry => entry.name)).toEqual(['web_search', 'create_issue'])
+    expect(matchTools(tools, 'search for issue').map(entry => entry.name)).toEqual(['web_search', 'create_issue'])
+    expect(matchTools(tools, 'search issue').map(entry => entry.name)).toEqual(['web_search', 'create_issue'])
   })
 
-  it('reads a query made of nothing but stop words as blank', () => {
+  it('matches nothing for a query made of nothing but stop words, instead of widening to every tool', () => {
     const tools = [tool('a'), tool('b')]
-    expect(matchTools(tools, 'the')).toEqual(tools)
-    expect(toolMatchesQuery(tool('a'), 'the')).toBe(true)
+    expect(matchTools(tools, 'the')).toEqual([])
+    expect(toolMatchesQuery(tool('a'), 'the')).toBe(false)
   })
 
   it('ranks an exact name match first, then a name hit over a description hit', () => {

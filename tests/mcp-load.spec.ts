@@ -419,11 +419,21 @@ describe('mcp_load narrowing', () => {
     expect(result.hidden).toBe(1)
   })
 
-  it('admits tools by the same matching a search uses: a plural query finds the singular name', async () => {
-    setToolPages([tools('create_issue', 'list_projects')])
+  it('admits tools by the same matching a search uses: a word matches a tool word by its beginning', async () => {
+    setToolPages([tools('create_issue', 'list_issues', 'list_projects')])
     const h = harness({})
-    const result = await h.run('mcp_load', { server: 'alpha', query: 'issues' })
-    expect(result.tools.map(tool => tool.name)).toEqual(['create_issue'])
+    const loaded = await h.run('mcp_load', { server: 'alpha', query: 'issue' })
+    expect(loaded.tools.map(tool => tool.name)).toEqual(['create_issue', 'list_issues'])
+  })
+
+  it('loads nothing for a query made of nothing but stop words, and leaves no mount behind', async () => {
+    setToolPages([tools('kept', 'other')])
+    const h = harness({})
+    const nothing = await h.run('mcp_load', { server: 'alpha', query: 'the' })
+    expect(nothing.total).toBe(0)
+    expect(nothing.loaded).toBe(0)
+    const full = await h.run('mcp_load', { server: 'alpha' })
+    expect(full.tools.map(tool => tool.name)).toEqual(['kept', 'other'])
   })
 
   it('loads one named tool and reports its schema', async () => {

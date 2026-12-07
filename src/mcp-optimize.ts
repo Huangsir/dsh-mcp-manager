@@ -257,7 +257,9 @@ function queryTokens(query: string): readonly string[] {
 
 /**
  * The English stop words a query and a tool text are both read without: the
- * NLTK English list, as `bm25s` ships it (`STOPWORDS_EN_PLUS`).
+ * NLTK English list, as `bm25s` ships it (`STOPWORDS_EN_PLUS`), minus its 26
+ * forms with an apostrophe (`don't`, `you've`, …), which the tokenizer above
+ * can never produce because an apostrophe separates words.
  *
  * They matter because a match needs only one word of the query: left in, the
  * "for" of "search for issues" would list every tool whose text has a "for".
@@ -265,20 +267,18 @@ function queryTokens(query: string): readonly string[] {
  */
 const STOP_WORDS: ReadonlySet<string> = new Set(`
   a about above after again against ain all am an and any
-  are aren aren't as at be because been before being below between
-  both but by can couldn couldn't d did didn didn't do does
-  doesn doesn't doing don don't down during each few for from further
-  had hadn hadn't has hasn hasn't have haven haven't having he her
-  here hers herself him himself his how i if in into is
-  isn isn't it it's its itself just ll m ma me mightn
-  mightn't more most mustn mustn't my myself needn needn't no nor not
-  now o of off on once only or other our ours ourselves
-  out over own re s same shan shan't she she's should should've
-  shouldn shouldn't so some such t than that that'll the their theirs
-  them themselves then there these they this those through to too under
-  until up ve very was wasn wasn't we were weren weren't what
-  when where which while who whom why will with won won't wouldn
-  wouldn't y you you'd you'll you're you've your yours yourself yourselves
+  are aren as at be because been before being below between both
+  but by can couldn d did didn do does doesn doing don
+  down during each few for from further had hadn has hasn have
+  haven having he her here hers herself him himself his how i
+  if in into is isn it its itself just ll m ma
+  me mightn more most mustn my myself needn no nor not now
+  o of off on once only or other our ours ourselves out
+  over own re s same shan she should shouldn so some such
+  t than that the their theirs them themselves then there these they
+  this those through to too under until up ve very was wasn
+  we were weren what when where which while who whom why will
+  with won wouldn y you your yours yourself yourselves
 `.trim().split(/\s+/))
 
 /**
@@ -293,19 +293,25 @@ function isHan(token: string): boolean {
 /**
  * Whether one query token matches one tool token.
  *
- * Chinese tokens match only themselves. A word in Latin letters matches by
- * stem as well: `search` and `searches` are the same word to a reader, and
- * neither the query nor the tool text can be told in advance which spelling
- * it uses.
+ * Chinese tokens match only themselves. A query word in Latin letters matches
+ * a tool word of which it is the beginning: `search` finds `searching`, and
+ * `issue` finds `list_issues`. The reverse is deliberately not a match — a
+ * tool's `add` must not turn up for "address" — and a query word shorter than
+ * {@link MIN_PREFIX_LENGTH} matches only itself, because a fragment such as
+ * the `e` and `g` of "e.g." is the beginning of far too many words to stand
+ * for any of them.
  * @param queryToken - one token of the query.
  * @param toolToken - one token of a tool's text.
  * @returns true when the two tokens count as the same word.
  */
 function tokenMatches(queryToken: string, toolToken: string): boolean {
   if (queryToken === toolToken) return true
-  if (isHan(queryToken) || isHan(toolToken)) return false
-  return toolToken.startsWith(queryToken) || queryToken.startsWith(toolToken)
+  if (queryToken.length < MIN_PREFIX_LENGTH || isHan(queryToken) || isHan(toolToken)) return false
+  return toolToken.startsWith(queryToken)
 }
+
+/** How many letters a query word needs before it may stand for a longer tool word. */
+const MIN_PREFIX_LENGTH = 3
 
 /** BM25's term-frequency saturation and length normalisation, at their usual values. */
 const BM25_K1 = 1.5
@@ -365,6 +371,15 @@ function frequency(index: ToolIndex, token: string): number {
 }
 
 /**
+ * Whether one text is a blank query: nothing in it but whitespace.
+ * @param query - the model's query text.
+ * @returns true when the query asks for no narrowing at all.
+ */
+function isBlank(query: string): boolean {
+  return query.trim() === ''
+}
+
+/**
  * Match one query against a list of tools, ranking them by BM25.
  *
  * A tool matches when at least one query token occurs in its name, title, or
@@ -373,13 +388,18 @@ function frequency(index: ToolIndex, token: string): number {
  * name is worth more than one in the description, and a short text is worth
  * more than a long one carrying the same token. Ties are left in the list's
  * own order, so the same query always pages the same way.
+ *
+ * A blank query keeps every tool. A query that has words but none that count
+ * (only English stop words, or only punctuation) keeps none: it was an attempt
+ * to narrow, so widening it to everything would be the opposite of the ask.
  * @param tools - the tools the policy currently admits, in their own order.
  * @param query - the model's query; blank keeps every tool.
  * @returns the matching tools, most relevant first.
  */
 export function matchTools<T extends PolicyTool>(tools: readonly T[], query: string): readonly T[] {
+  if (isBlank(query)) return tools
   const tokens = queryTokens(query)
-  if (tokens.length === 0) return tools
+  if (tokens.length === 0) return []
   const indexed = tools.map(tool => ({ tool, entry: indexTool(tool) }))
   const averageLength = indexed.reduce((sum, { entry }) => sum + entry.length, 0) / indexed.length
   if (averageLength === 0) return []
@@ -408,13 +428,15 @@ export function matchTools<T extends PolicyTool>(tools: readonly T[], query: str
 /**
  * Whether one tool matches a query, for callers that only need the predicate.
  * @param tool - the candidate tool.
- * @param query - the model's query; blank matches everything.
+ * @param query - the model's query; blank matches everything, and a query with
+ *   no word that counts matches nothing.
  * @returns true when at least one query token occurs in the tool's text —
  *   exactly the tools {@link matchTools} lists.
  */
 export function toolMatchesQuery(tool: PolicyTool, query: string): boolean {
+  if (isBlank(query)) return true
   const tokens = queryTokens(query)
-  if (tokens.length === 0) return true
+  if (tokens.length === 0) return false
   const indexed = indexTool(tool)
   return tokens.some(token => frequency(indexed, token) > 0)
 }
