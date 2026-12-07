@@ -109,12 +109,13 @@ function tokenize(text: string): Token[] {
 /**
  * The tokens one query is made of.
  * @param query - the model's query text.
- * @returns each distinct stem once, so a repeated word counts once whichever
- *   of its forms the query spells it in.
+ * @returns each distinct spelling once, so a repeated word counts once. Two
+ *   spellings of one word (`log`, `logs`) stay two tokens on purpose: each
+ *   keeps its own beginning, so `log logs` finds `login` either way round.
  */
 function queryTokens(query: string): readonly Token[] {
   const distinct = new Map<string, Token>()
-  for (const token of tokenize(query)) distinct.set(token.stem, token)
+  for (const token of tokenize(query)) distinct.set(token.text, token)
   return [...distinct.values()]
 }
 

@@ -65,12 +65,16 @@ describe('matchTools', () => {
     expect(matchTools(tools, 'github')).toEqual([])
   })
 
-  it('counts a word once, however many forms of it the query spells it in', () => {
-    // "deploy" is the rarer word here, so its tool leads — but only while
-    // "issues issue" reads as one word and does not count twice.
-    const tools = [tool('deploy'), tool('issues'), tool('edit_issue'), tool('unrelated_x')]
-    expect(matchTools(tools, 'issues issue deploy').map(entry => entry.name))
-      .toEqual(['deploy', 'issues', 'edit_issue'])
+  it('keeps the beginning rule for every spelling of a word, whichever order the query spells them in', () => {
+    // `log` and `logs` share a stem, but only `log` is the beginning of
+    // `login`: each spelling must keep its own beginning.
+    const tools = [tool('login'), tool('filename'), tool('docker_run'), tool('copyright')]
+    for (const query of ['logs log', 'log logs']) {
+      expect(matchTools(tools, query).map(entry => entry.name)).toEqual(['login'])
+    }
+    expect(matchTools(tools, 'file files').map(entry => entry.name)).toEqual(['filename'])
+    expect(matchTools(tools, 'doc docs').map(entry => entry.name)).toEqual(['docker_run'])
+    expect(matchTools(tools, 'copy copied').map(entry => entry.name)).toEqual(['copyright'])
   })
 
   it('lets a fragment shorter than three letters match only itself', () => {
