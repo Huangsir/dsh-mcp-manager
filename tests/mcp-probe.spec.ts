@@ -101,20 +101,37 @@ describe('connection probe database persistence', () => {
 })
 
 describe('explicit server catalogue refresh', () => {
-  it('refreshes only current HTTP declarations and leaves local database records untouched', async () => {
-    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh.sqlite')))
+  it('refreshes a local declaration too, replacing the recording it had', async () => {
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh-local.sqlite')))
     const local = mcpEntryConfig({ type: 'stdio', command: 'do-not-run' }, 'local')
-    const cloud = mcpEntryConfig({ type: 'http', url: 'https://example.test' }, 'cloud')
     catalog.remember(local, { tools: [{ name: 'local_saved' }], truncated: false })
     await catalog.flush()
     const ctx = new Context(); contexts.push(ctx)
     ctx.provide('loader', { entries: () => [], } as never)
-    const external = { rows: () => [{ owner: 'fixture', serverName: 'local', config: local }, { owner: 'fixture', serverName: 'cloud', config: cloud }] }
+    const external = { rows: () => [{ owner: 'fixture', serverName: 'local', config: local }] }
     const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', catalog as never)
-    const result = await service.refreshCatalog({})
-    expect(result).toEqual({ refreshed: 1, failed: [] })
+    // Refreshing a local server starts its process and asks it again; that is
+    // the price of the row showing what the server publishes now.
+    expect(await service.refreshCatalog({})).toEqual({ refreshed: 1, failed: [] })
     expect(sdk.clients).toHaveLength(1)
-    expect(catalog.getFor('local', local)?.tools[0]?.name).toBe('local_saved')
+    expect(catalog.getFor('local', local)?.tools.map(tool => tool.name)).toEqual(['probe_tool'])
+    sdk.fail = true
+    expect(await service.refreshCatalog({})).toEqual({
+      refreshed: 0,
+      failed: [{ serverName: 'local', reason: 'The server did not refresh its tool catalogue or the database write failed' }],
+    })
+    // A server that could not be reached keeps the recording it already had.
+    expect(catalog.getFor('local', local)?.tools.map(tool => tool.name)).toEqual(['probe_tool'])
+  })
+
+  it('keeps a remote recording when the server cannot be reached', async () => {
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh.sqlite')))
+    const cloud = mcpEntryConfig({ type: 'http', url: 'https://example.test' }, 'cloud')
+    const ctx = new Context(); contexts.push(ctx)
+    ctx.provide('loader', { entries: () => [], } as never)
+    const external = { rows: () => [{ owner: 'fixture', serverName: 'cloud', config: cloud }] }
+    const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', catalog as never)
+    expect(await service.refreshCatalog({})).toEqual({ refreshed: 1, failed: [] })
     expect(catalog.getFor('remote', cloud)?.tools[0]?.name).toBe('probe_tool')
     sdk.fail = true
     const failed = await service.refreshCatalog({})
@@ -161,9 +178,8 @@ describe('tool counts on the roster', () => {
     expect(catalog.stats()[0]?.key).toBe('local:local')
   })
 
-  it('answers from the live pooled connection first, and from the catalogue once that is gone', async () => {
+  it('answers from the newest recording, and from the live connection only when nothing is recorded', async () => {
     const catalog = new McpCatalog<LazyTool>()
-    catalog.remember(config, { tools: [{ name: 'saved' }], truncated: false })
     const pool = createMcpConnectionPool({
       open: async () => ({
         client: { listTools: async () => ({ tools: [] }), callTool: async () => ({}), close: async () => {} },
@@ -177,7 +193,12 @@ describe('tool counts on the roster', () => {
     const identity = { rowKey: 'global:local', serverName: 'local', fingerprint: connectionFingerprint(config) }
     const connection = await pool.acquire(identity, config)
     pool.claim(identity, connection, 'session-a')
+    // Nothing recorded: the connection a session opened is the answer.
     expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 3, truncated: false })
+    // A later discovery outranks it: the row shows what the server publishes
+    // now, not what the session read when it loaded.
+    catalog.remember(config, { tools: [{ name: 'saved' }], truncated: false })
+    expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 1, truncated: false })
     await pool.release(connection, 'session-a')
     expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 1, truncated: false })
     expect(sdk.clients).toHaveLength(0)
@@ -189,5 +210,35 @@ describe('tool counts on the roster', () => {
     catalog.remember(mcpEntryConfig({ type: 'stdio', command: 'other' }, 'local'), { tools: [{ name: 'other' }], truncated: false })
     // A count recorded for a different command is not this row's.
     expect((await host(catalog).listMcps({})).entries[0]).not.toHaveProperty('toolCount')
+  })
+})
+
+describe('the editor read of a recorded listing', () => {
+  const config = mcpEntryConfig({ type: 'stdio', command: 'do-not-run' }, 'local')
+
+  it('reports the recorded tools without connecting', async () => {
+    const catalog = new McpCatalog<LazyTool>()
+    catalog.remember(
+      config,
+      { tools: [{ name: 'saved', description: 'A tool', inputSchema: { type: 'object' } }], truncated: true },
+      'global:local',
+    )
+    const cache = await manager(catalog).readMcpToolsCache({ spec: { type: 'stdio', command: 'do-not-run' }, serverName: 'local' })
+    expect(cache.cached).toBe(true)
+    expect(cache.truncated).toBe(true)
+    expect(cache.fetchedAt).toBeGreaterThan(0)
+    expect(cache.tools.map(tool => [tool.name, tool.description])).toEqual([['saved', 'A tool']])
+    expect(cache.tools[0]?.tokens).toBeGreaterThan(0)
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('reports nothing for a spec whose configuration changed', async () => {
+    const catalog = new McpCatalog<LazyTool>()
+    catalog.remember(config, { tools: [{ name: 'saved' }], truncated: false })
+    const cache = await manager(catalog).readMcpToolsCache({ spec: { type: 'stdio', command: 'other' }, serverName: 'local' })
+    expect(cache).toEqual({ cached: false, tools: [] })
+    // The lookup binds no row key: the catalogue still reports its fallback label.
+    expect(catalog.stats()[0]?.key).toBe('local:local')
+    expect(sdk.clients).toHaveLength(0)
   })
 })

@@ -67,12 +67,13 @@ kind: "package-reference"
 | D51 | 工具目录缓存只报两个总数:已缓存几台服务器、几个工具(2026-12-07) | 用户原话「就不需要列出工具列表了,列两个总数即可」 |
 | D52 | 编辑窗口选「跟随默认」时,空闲秒数只读:显示设置页的数字并跟着变,不能改(2026-12-07) | 用户要求「如果选了默认跟随,空闲多久关闭也跟随」;此前跟着显示却可以改,一改就变成这台自己选了「空闲超时」 |
 | D53 | 代码验收结论落地：重复工具名只收一次、描述能清空、连点不被旧写入带回、失败的重启用不丢 claim（2026-12-07） | Neon 验收提出 6 条 P0/P1，逐条复现后修复；都是「平常用得上、到边角就出错」的那类 |
+| D55 | 「刷新」覆盖所有服务器，本地也刷；设置页列表跟着重读；工具页签先读缓存，刷新按钮才真连（2026-12-07） | 用户点完刷新回到列表发现数字没变——刷新只连 HTTP/SSE，也没告诉列表重读 |
 | D54 | fork 用自己的包名 `@huangsir/dsh-mcp-manager`，安装改为从 Git 仓取（2026-12-07） | 沿用原名时装的还是「同名的包换了个来源」，DSH 与插件市场会把它当成 npm 上那个包，更新时可能被顶回 1.7.4 |
 
 ### D35 统一工具目录数据库
 
 - **结论**：stdio 与 HTTP/SSE 全部写入 `profileContext.home/cache/dsh-mcp-manager/<sha256(profile.dir)>/catalog.sqlite`。不读旧JSON、不迁移/双写、不保留云端memory-only分支。探测成功须在RPC返回前写完，不保存声明；失败不影响用户直接保存。
-- **新鲜度**：删除手动catalogTtlMs。stdio长期保存；HTTP仅按服务器ttlMs过期，下一次检索可限并发重新发现；没有ttlMs则由refreshCatalog按钮显式刷新当前启用HTTP/SSE，绝不启动本地进程。tools/list_changed仍使目录失效，重启不重置fetchedAt。0 TTL本次发现可回答当前请求，但不复用下一请求。
+- **新鲜度**：删除手动catalogTtlMs。stdio长期保存；HTTP仅按服务器ttlMs过期，下一次检索可限并发重新发现；没有ttlMs则由refreshCatalog按钮显式刷新（2026-12-07 修正：**不再限定 HTTP/SSE**，本地行也刷，进程只为这一次列举而起，见 D55）。tools/list_changed仍使目录失效，重启不重置fetchedAt。0 TTL本次发现可回答当前请求，但不复用下一请求。
 - **身份与安全**：SHA-256覆盖传输、namespace及连接配置——stdio 取 command/args/声明的 `cwd`/**行内** `env`，HTTP 取 URL/排序 headers；数据库只存摘要和公开工具定义，不存原始凭据。目录只供检索，实际调用仍开真实连接、仍先校验允许行与过滤规则。
 - **身份稳定性（2026-11-05 修正上一条）**：原实现把 `{...process.env, ...config.env}` 与 `resolve(cwd || process.cwd())` 折进摘要，于是宿主**换一次进程环境或工作目录**，同一行配置就算出一个新身份；`remember` 按身份插入，而全仓没有任何地方删除"同一行的旧身份"，设置页 `stats()` 一条记录一行、绑定缺失时回退成 `local:<label>`，于是同一台服务器显示成两行、总数虚高（实测 `profiles/desktop` 的 7 条记录里有 3 对 stdio 记录工具负载逐字节相同，仅身份不同；697 个工具 = 200+24+59 ×2 + 131）。现改为**纯配置摘要**：一行配置在任何一次启动里恒得同一身份，重新发现即原地更新。代价：宿主 PATH 之类变化不再自动失效目录（下次发现本来就会覆盖）。改行内 args/env/cwd 仍会留下一条旧记录（跨重启无法按行回收），靠「清空缓存」或后续按名清理收掉；旧记录永远命中不了 `getFor`，只是占 500 条 / 32 MiB 配额。
 - **写入**：Node内置SQLite，schema/user_version校验、短BEGIN IMMEDIATE事务与busy timeout，previous snapshot差异合并、共享clear generation拒绝旧writer复活；clear不删除数据库文件。500目录/32MiB逻辑payload上限，不承诺物理数据库页大小上限。坏库/未知schema拒绝覆盖、失败不假报成功，POSIX权限不等于Windows ACL。
@@ -871,3 +872,14 @@ tool search 默认开启：会话启动时进上下文的只有**工具名 + 服
 - 已在用这个插件的 profile 要一起改：profile 的 `dsh.profile.bundles` 里那条名字、`cordis.patch.yml` 里那一行的 `name`，否则重启后这一行找不到模块。桌面端 profile 已按此换装（`remove` 旧名 → `add github:Huangsir/dsh-mcp-manager#v1.9.0`）。
 - 版本与标签：改名是一次新发布，`1.8.0` → `1.9.0`，tag `v1.9.0`（`v1.8.0` 仍指旧名的最后一次提交）。
 - 测试：`pnpm run typecheck` 退出码 0；`pnpm test` 39 文件 / 461 项通过；`pnpm run test:metadata` 2 项通过（这两项正是「locale 标题等于包名去掉 scope」与「bundle 补丁按包名守卫」）；`pnpm run build` 通过。
+
+### D55 「刷新」覆盖所有服务器，列表跟着重读，工具页签先读缓存（2026-12-07）
+
+- 起因：用户点完「刷新」（反馈「已刷新 8 台 HTTP/SSE 服务器目录」）回到服务器列表，发现数字没变，问「为什么」。查到三处缺口：刷新只连 HTTP/SSE；刷完没有通知列表重读；列表的工具数优先取会话里那条活连接，会盖住刚刷新的目录。用户据此提了三条要求——列表要能看到新的；刷新不能只管 HTTP/SSE，本地也要刷；单台服务器的工具列表第一次自动读，有缓存时给按钮手动刷。
+- **规则 1：刷新覆盖每一行。** `refreshCatalog` 不再按 transport 过滤，roster 行与 external 行一视同仁。代价说清楚：刷新是唯一一处「替用户连接」，本地 stdio 行会被临时启动一次，读完即关，不注册、不写行；所以「刷新不会启动本地进程」的旧承诺（D35）取消。并发仍是 3，失败逐台记在 `failed` 里，失败的服务器保留上一次目录。
+- **规则 2：目录一变，列表就重读。** `McpOptimizeSection` 的刷新与清空成功后调用 `onCatalogChanged`，设置页据此重跑 `refreshMcps`；「清空缓存」同样改变那些数字，所以它也通知。名册那一行的工具数改成**目录优先**：最新一次发现比会话里那条活连接更可信（活连接记的是加载当时读到的东西），只有目录里没有这条配置时才回落到活连接。
+- **规则 3：单台工具列表先读缓存，刷新按钮才真连。** 新 Remote `readMcpToolsCache`（三处齐：`@Remote` 方法 + `src/remote.ts` descriptor + `src/client/index.ts` 接口，另加 controller 的 authoring/face 两处与 `McpEditor` 的 prop）按「服务器名 + 连接配置摘要」查目录，命中就直接渲染并在计数行下标注「来自缓存，没有连接这台服务器」；没命中才连一次（沿用旧行为，即「第一次自动读」）。页签里新增「刷新」按钮，随时可以真连一次并重写目录。配置改过就查不到（身份不同），编辑中的表单照旧连一次。
+- 改写的文案：`opt.catalog.refreshed` 改为「已刷新 {n} 台服务器目录」，`opt.catalog.refreshing` 与 `opt.group.catalog.hint` 不再声称只刷远程、并说明本地会临时启动一次；新增 `mcp.form.toolsRefresh`、`mcp.form.toolsCached`。README 中英两份的「刷新不会启动本地进程」删去。
+- **规则 4：失败要说清原因。** 宿主本来就把原因放在 `RemoteError` 的 details 里（`{ reason }`），客户端拆包时只取 `message` 丢掉了。现在 `unwrapRemote` 把 `reason` 挂到抛出的错误上，工具页签与「探测连接」都用「本地化句子 + 原样原因」呈现（`mcp.form.toolsFailed` / `mcp.form.probeFailed`），不再只显示一句「did not answer a tool listing」。起因：用户截图报工具页签报错，查下来真实原因是桌面端从图标启动时 `PATH=/usr/bin:/bin:/usr/sbin:/sbin`，`uvx` 在 `/opt/homebrew/bin` 里找不到（宿主环境里 `spawn uvx ENOENT`；补上该目录后同一台服务器 1.7 秒列出 61 个工具）。**PATH 本身没有改**——按用户选择，先只把原因显示出来。
+- 测试：宿主 `tests/mcp-probe.spec.ts` 把原来那条「只刷 HTTP、本地记录不动」拆成「本地声明也会刷新并替换旧记录」「远程拿不到时保留旧记录」两条，新增「编辑器读到的缓存」两条（命中给工具与 token，改过配置就不命中且不绑行键）；浏览器 `tests/mcp-connection-probe.spec.tsx` 新增「打开页签只读缓存、点刷新才连」与「失败时显示真实原因」（29 项）、`tests/mcp-catalog-controls.spec.tsx` 新增「目录变了通知设置页重读，清空也算」（15 项）。三处旧断言是随行为改的：它们原本锁的正是「只刷远程」「活连接优先」「页签没有加载按钮」，不是回归。
+- 边角（如实记）：一次刷新两张不同的 transport 同时首连时，测试里对 SDK 动态 `import` 的 mock 会有一路拿到真实模块（`this._transport.start is not a function`），这是测试环境的竞态而非产品行为，所以那两条宿主用例按 transport 各自连接一次，不测「一次刷新里两种 transport 并存」。

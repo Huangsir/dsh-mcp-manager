@@ -1985,3 +1985,18 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 顺带删掉的死代码与过期注释：`McpManager` 的 `optimize` 构造参数（`src/index.ts` 与 `tests/mcp-probe.spec.ts` 的调用点一并去掉）、`McpSection.module.css` 里重复的 `.formJson:focus-visible`、`McpLifecycleControl` 反着写的注释、`src/types.ts` 与 `McpEditor.tsx` 里「页面有自己的上限」的旧说法；`.numberInput input:disabled` 加 `pointer-events: none`，禁用秒数框的外层提示因此能被悬停到。
 - `lib/index.mjs`：SHA-256 `1535c26cab0e7db966ffce9294346321c055aaf09496a65655ed203cec373064`，247941 字节。
 - `lib/client.js`：SHA-256 `97ebdfc5418f2d60b9c5a58e7d05137ad0b8424ed94907c091a0e61e243f96a9`，231066 字节。
+
+## 2026-12-07 刷新覆盖所有服务器、列表跟随、工具页签先读缓存（D55）
+
+- 起因：用户点完设置页的「刷新」（反馈「已刷新 8 台 HTTP/SSE 服务器目录」）回到服务器列表，发现数字没变。查因：刷新只连 HTTP/SSE；刷完没通知列表重读；列表的工具数优先取会话里那条活连接，会盖住刚刷新的目录。
+- `pnpm run typecheck` 退出码 0；`pnpm test` **39 文件 / 466 项通过**（连续跑三轮相同）；`node --test tests/plugin-metadata.test.mjs` 2 项通过；`pnpm run build` 通过。
+- 产物：`lib/index.mjs` SHA-256 `15ee43ce79dce537846b8aa534c391ca63b2d35ea34d9b460b87d3d3a38611be`（250495 字节）；`lib/client.js` SHA-256 `3d329fb75a3955cb5c85e5d3d859ff24cc9e48257a3eeeb86059fcee8117a6b7`（236215 字节）。
+- 本轮新增或改写的测试：
+  - `tests/mcp-probe.spec.ts`（13 → 15 项）：原来那条「只刷 HTTP、本地记录不动」拆成「本地声明也会刷新并替换旧记录」（含失败时保留旧记录）与「远程拿不到时保留旧记录」；新增「编辑器读到的缓存」两项——命中时给工具名、描述与 token 且不连接，配置改过就不命中且不绑行键（`stats()[0].key` 仍是回落标签）。
+  - `tests/mcp-connection-probe.spec.tsx`（27 → 28 项）：打开工具页签只读缓存、`listMcpTools` 不被调用、页签标注「来自缓存」；点「刷新」才连一次，标注消失。
+  - `tests/mcp-catalog-controls.spec.tsx`（14 → 15 项）：刷新失败不通知；刷新成功通知一次；「清空缓存」也通知（它同样改变列表上的数字）。
+  - `tests/mcp-connection-probe.spec.tsx` 再加一项「失败时显示真实原因」：拒绝原因带 `reason: 'spawn uvx ENOENT'` 时，探测与工具页签都显示「…：spawn uvx ENOENT」，不再显示那句笼统英文。
+- 一处测试环境的事实（不是产品行为）：一次刷新里两张不同 transport 同时首连时，测试对 SDK 动态 `import` 的 mock 会有一路拿到真实模块（`this._transport.start is not a function`），只在整仓并行跑时出现、单跑不复现。因此宿主那两条刷新用例按 transport 各自连接一次；产品侧并发的动态 import 由 Node 自己去重，不受影响。
+- 关于旧断言：`tests/mcp-probe.spec.ts` 的「只刷 HTTP」「活连接优先」与 `tests/mcp-connection-probe.spec.tsx` 里依赖「进页签就连接」的用例都是**随行为改写**的，它们锁的正是这次被推翻的旧规则，不算回归。
+- 顺带定位到的真实故障（未改代码）：桌面端从图标启动时宿主 `PATH=/usr/bin:/bin:/usr/sbin:/sbin`，`uvx`/`npx` 在 `/opt/homebrew/bin` 下，于是 stdio 行起不来。同一份配置与宿主环境、只把该目录加进 PATH 后，`uvx mcp-atlassian` 1.7 秒列出 61 个工具；按现在的 PATH 直接 `spawn uvx ENOENT`。用户选择先只显示原因，PATH 处理待定。
+- 本轮没有在真实浏览器里复跑：改动集中在两个 Remote、列表的取数与通知、以及工具页签的三个状态，jsdom 已覆盖；页面外观与文案顺序未变，只多了一个按钮与一行提示。

@@ -203,18 +203,44 @@ export interface McpCatalogEntryView {
   readonly expired: boolean
 }
 
-/** Request to reconnect remote HTTP/SSE servers and refresh their catalogues. */
+/** Request to reconnect every declared server and refresh its catalogue. */
 export interface RefreshMcpCatalogRequest {
   /** Placeholder field: the catalogue is host-wide, so the request carries none. */
   readonly unused?: boolean
 }
 
-/** Remote catalogue refresh outcomes; failed servers retain their previous records. */
+/** Catalogue refresh outcomes; failed servers retain their previous records. */
 export interface RefreshMcpCatalogResult {
-  /** How many remote server catalogues were refreshed. */
+  /** How many server catalogues were refreshed. */
   readonly refreshed: number
   /** One redacted failure per server that could not be refreshed. */
   readonly failed: readonly { readonly serverName: string; readonly reason: string }[]
+}
+
+/** Request for the tools a previous discovery already recorded for one spec. */
+export interface ReadMcpToolsCacheRequest {
+  /** The connection spec to look up, as the editor's form describes it. */
+  readonly spec: McpSpec
+  /** Namespace the connection uses; part of the catalogue identity. */
+  readonly serverName: string
+}
+
+/**
+ * A recorded listing, or the absence of one, answered without connecting.
+ *
+ * The editor opens its tools pane on what the Host already knows so that
+ * re-opening a row costs no child process; the pane's own refresh is what
+ * connects.
+ */
+export interface ReadMcpToolsCacheResult {
+  /** Whether the catalogue holds a recording for this exact spec and config. */
+  readonly cached: boolean
+  /** Published tools, in the server's own order; empty when nothing was recorded. */
+  readonly tools: readonly McpToolRow[]
+  /** When the recording was taken, in epoch milliseconds; absent when not cached. */
+  readonly fetchedAt?: number
+  /** Whether the recording stopped before end-of-list; absent when not cached. */
+  readonly truncated?: boolean
 }
 
 /** What the discovery catalogue currently remembers. */

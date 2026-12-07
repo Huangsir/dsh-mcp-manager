@@ -42,6 +42,13 @@ export type McpOptimizeSectionProps =
      * those rows are not shown. Absent, the mode in effect is read.
      */
     readonly loading?: McpLoadingOption
+    /**
+     * Called once an action has replaced the recorded catalogues, so the server
+     * list re-reads the counts it shows. The catalogue is where those counts
+     * come from, so a list left alone would keep showing the numbers the action
+     * just replaced.
+     */
+    readonly onCatalogChanged?: () => void
   }
 
 /** Localized `t` bound to this section's dictionary namespace. */
@@ -204,7 +211,7 @@ function NumberRow({ field, label, desc, value, min, max, disabled, state, onWri
 
 /** The MCP context-budget panel body. */
 export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
-  const { useMcpSettings, setOptimize, catalogState, refreshCatalog, clearCatalog, t } = props
+  const { useMcpSettings, setOptimize, catalogState, refreshCatalog, clearCatalog, onCatalogChanged, t } = props
   const state = useMcpSettings(snapshot => snapshot)
   // Under 全部加载 the Host mounts every server itself and none of the
   // on-demand tools exist, so no policy row here reaches a request. Such rows
@@ -292,6 +299,7 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
       const result = await catalogState()
       if (!mounted.current || generation !== catalogGeneration.current) return
       setCatalog({ status: 'ready', entries: result.entries, total: result.total })
+      onCatalogChanged?.()
       setCatalogFeedback(outcome.failed.length === 0
         ? { tone: 'success', text: t('opt.catalog.refreshed').replace('{n}', String(outcome.refreshed)) }
         : {
@@ -320,6 +328,7 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
       const result = await catalogState()
       if (!mounted.current || generation !== catalogGeneration.current) return
       setCatalog({ status: 'ready', entries: result.entries, total: result.total })
+      onCatalogChanged?.()
       const text = t('opt.catalog.cleared').replace('{n}', String(outcome.cleared))
       setCatalogFeedback({ tone: 'success', text })
       noticeSeq.current += 1

@@ -51,6 +51,8 @@ import type {
   ListMcpToolsResult,
   ListMcpsRequest,
   ListMcpsResult,
+  ReadMcpToolsCacheRequest,
+  ReadMcpToolsCacheResult,
   McpCatalogStateRequest,
   McpCatalogStateResult,
   McpGateStateRequest,
@@ -84,17 +86,28 @@ interface McpManagerNamespace {
   listMcps(request: ListMcpsRequest): Promise<RemoteResult<ListMcpsResult>>
   enableGlobalPlane(request: EnableGlobalPlaneRequest): Promise<RemoteResult<EnableGlobalPlaneResult>>
   listMcpTools(request: ListMcpToolsRequest): Promise<RemoteResult<ListMcpToolsResult>>
+  readMcpToolsCache(request: ReadMcpToolsCacheRequest): Promise<RemoteResult<ReadMcpToolsCacheResult>>
   gateState(request: McpGateStateRequest): Promise<RemoteResult<McpGateStateResult>>
   catalogState(request: McpCatalogStateRequest): Promise<RemoteResult<McpCatalogStateResult>>
   refreshCatalog(request: RefreshMcpCatalogRequest): Promise<RemoteResult<RefreshMcpCatalogResult>>
   clearCatalog(request: ClearMcpCatalogRequest): Promise<RemoteResult<ClearMcpCatalogResult>>
 }
 
-/** Unwrap a Typert `RemoteResult` or surface the Host failure. */
+/**
+ * Unwrap a Typert `RemoteResult` or surface the Host failure.
+ *
+ * The Host's typed details often carry the one thing that says what actually
+ * went wrong — `spawn uvx ENOENT`, a refused connection, a database that would
+ * not open — while its message stays a generic sentence. They survive the wire,
+ * so the thrown error carries the reason along and the page shows it beside its
+ * own localized line instead of a sentence with no cause in it.
+ */
 async function unwrapRemote<T>(call: () => Promise<RemoteResult<T>>): Promise<T> {
   const result = await call()
-  if (!result.ok) throw new Error(result.error.message)
-  return result.value
+  if (result.ok) return result.value
+  const reason = (result.error.details as { reason?: unknown } | undefined)?.reason
+  const failure = new Error(result.error.message)
+  throw typeof reason === 'string' && reason !== '' ? Object.assign(failure, { reason }) : failure
 }
 
 /**
@@ -138,6 +151,7 @@ export async function apply(ctx: Context): Promise<void> {
     enableGlobalPlane: () => unwrapRemote(() => mcpMgr().enableGlobalPlane({})),
     describeMcp: request => unwrapRemote(() => mcpMgr().describeMcp(request)),
     listMcpTools: request => unwrapRemote(() => mcpMgr().listMcpTools(request)),
+    readMcpToolsCache: request => unwrapRemote(() => mcpMgr().readMcpToolsCache(request)),
     catalogState: request => unwrapRemote(() => mcpMgr().catalogState(request)),
     refreshCatalog: request => unwrapRemote(() => mcpMgr().refreshCatalog(request)),
     clearCatalog: request => unwrapRemote(() => mcpMgr().clearCatalog(request)),

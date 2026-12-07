@@ -107,8 +107,9 @@ npx @deepseek-ai/dsh plugin --profile web add github:Huangsir/dsh-mcp-manager
 
 工具目录（工具名、描述、参数格式）保存在本地 SQLite：`<profile 主目录>/cache/dsh-mcp-manager/<命名空间>/catalog.sqlite`，重启后可复用。
 
-- 本地 stdio 的目录永久保存，「刷新」不会启动本地进程；
-- HTTP / SSE 的目录按服务器声明的 `ttlMs` 过期，没声明就手动刷新；
+- 「刷新」会把**每台**服务器重新连一遍并重写它的目录，本地 stdio 也包括在内——本地进程只为这一次列举临时启动，读完就关；
+- 设置页的服务器列表跟着重读，所以行上的工具数是刷新后的数字；
+- HTTP / SSE 的目录还会按服务器声明的 `ttlMs` 自己过期，没声明就靠手动刷新；
 - 设置页只报两个总数（「已缓存 N 台服务器 / M 个工具」），「清空缓存」把全部记录删掉。
 
 ## 兼容与边界

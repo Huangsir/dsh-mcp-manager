@@ -25,6 +25,8 @@ import type {
   ListMcpToolsRequest,
   ListMcpToolsResult,
   ListMcpsResult,
+  ReadMcpToolsCacheRequest,
+  ReadMcpToolsCacheResult,
   McpCatalogStateRequest,
   McpCatalogStateResult,
   McpConfigIssue,
@@ -179,9 +181,11 @@ export interface McpAuthoringActions {
   describeMcp: (request: DescribeMcpRequest) => Promise<DescribeMcpResult>
   /** Connect once with a spec and report the tools it publishes. */
   listMcpTools: (request: ListMcpToolsRequest) => Promise<ListMcpToolsResult>
+  /** Report the tools a previous discovery recorded for a spec, without connecting. */
+  readMcpToolsCache: (request: ReadMcpToolsCacheRequest) => Promise<ReadMcpToolsCacheResult>
   /** Read the persisted discovery state without connecting to any server. */
   catalogState: (request: McpCatalogStateRequest) => Promise<McpCatalogStateResult>
-  /** Reconnect remote HTTP/SSE servers and persist their refreshed catalogues. */
+  /** Reconnect every declared server, local too, and persist refreshed catalogues. */
   refreshCatalog: (request: RefreshMcpCatalogRequest) => Promise<RefreshMcpCatalogResult>
   /** Forget every recorded discovery result. */
   clearCatalog: (request: ClearMcpCatalogRequest) => Promise<ClearMcpCatalogResult>
@@ -277,9 +281,11 @@ export interface McpSectionFace {
   describeMcp: (request: DescribeMcpRequest) => Promise<DescribeMcpResult>
   /** List the tools a connection spec publishes through the Host Remote. */
   listMcpTools: (request: ListMcpToolsRequest) => Promise<ListMcpToolsResult>
+  /** Report the tools a previous discovery recorded for a spec, without connecting. */
+  readMcpToolsCache: (request: ReadMcpToolsCacheRequest) => Promise<ReadMcpToolsCacheResult>
   /** Read persisted discovery state without making remote connections. */
   catalogState: () => Promise<McpCatalogStateResult>
-  /** Reconnect remote HTTP/SSE servers and persist their refreshed catalogues. */
+  /** Reconnect every declared server, local too, and persist refreshed catalogues. */
   refreshCatalog: () => Promise<RefreshMcpCatalogResult>
   /** Forget every recorded discovery result. */
   clearCatalog: () => Promise<ClearMcpCatalogResult>
@@ -417,6 +423,7 @@ export class McpSettingsController {
       disableMcp: this.authoring.disableMcp,
       describeMcp: this.authoring.describeMcp,
       listMcpTools: this.authoring.listMcpTools,
+      readMcpToolsCache: this.authoring.readMcpToolsCache,
       catalogState: () => this.authoring.catalogState({}),
       refreshCatalog: () => this.authoring.refreshCatalog({}),
       clearCatalog: () => this.authoring.clearCatalog({}),

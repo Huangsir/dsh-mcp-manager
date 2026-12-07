@@ -500,7 +500,7 @@ function McpRosterSkeleton({ label }: { readonly label: string }): ReactNode {
 /** MCP management with fixed page chrome and an independently scrolling roster. */
 export function McpSection(props: McpSectionProps): ReactNode {
   const {
-    useMcpSettings, t, setMcpLoading, addMcp, editMcp, disableMcp, describeMcp, listMcpTools,
+    useMcpSettings, t, setMcpLoading, addMcp, editMcp, disableMcp, describeMcp, listMcpTools, readMcpToolsCache,
     suppressedMcps, mcps, presets, presetName, updateMcpDescription, updateMcpTools, enableGlobalPlane,
     setMcpLifecycle,
   } = props
@@ -1070,7 +1070,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
             once the page as that mode leaves it (a setting that cannot be used
             there is not shown). */}
         <McpLifecycleSection {...props} loading={shownMode} />
-        <McpOptimizeSection {...props} loading={shownMode} />
+        <McpOptimizeSection {...props} loading={shownMode} onCatalogChanged={refreshMcps} />
       </div>
       <McpEditor
         open={editor.open}
@@ -1081,6 +1081,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
         error={editorError}
         describeMcp={describeMcp}
         listMcpTools={listMcpTools}
+        readMcpToolsCache={readMcpToolsCache}
         presets={presets}
         presetName={presetName}
         plane={openedPlane}

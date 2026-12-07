@@ -75,7 +75,7 @@ what they do without loading a server, and call \`mcp_load\` …`。
   拖死;空页后面还有游标的照常继续跟)。同名的工具只收一次(D53):重名会让动态插入的注册直接抛错,编辑器的工具页签
   也会冒出两个同名勾选框。目录记录不再按 2000 个工具校验(存储的 32 MiB 字节上限保留)。
 - **全部工具目录进 SQLite**：stdio 与 HTTP/SSE 统一以工具公开定义 + SHA-256配置摘要存入宿主 home/cache 下 profile 隔离的 catalog.sqlite（摘要只含该行声明的配置，**不含宿主 `process.env` / `process.cwd()`**，否则重启换环境就会长出同名重复记录）。不读旧JSON、不双写、不保留云端memory-only流程。探测成功须 await flush；配置声明单独保存，失败探测不挡保存。
-- **新鲜度只有服务器声明**：删除catalogTtlMs设置、默认值、范围、控件和文案。本地stdio不按时间过期；HTTP有ttlMs时按该值过期、下一次检索限并发重新发现（即使searchIndex关闭）；HTTP无TTL长期保留，显式refreshCatalog只刷新当前启用HTTP/SSE、不spawn本地。通知list_changed依旧invalidate对应数据库记录；clear全部目录并await flush，epoch+DB generation防旧发现回写。
+- **新鲜度只有服务器声明**：删除catalogTtlMs设置、默认值、范围、控件和文案。本地stdio不按时间过期；HTTP有ttlMs时按该值过期、下一次检索限并发重新发现（即使searchIndex关闭）；HTTP无TTL长期保留。显式refreshCatalog 对**每一行**重新发现：本地 stdio 也刷，进程只为这一次列举而起、读完即关（D55；此前「刷新不启动本地进程」的承诺已取消）。通知list_changed依旧invalidate对应数据库记录；clear全部目录并await flush，epoch+DB generation防旧发现回写。
 - **`searchIndex` 只控制尚无目录的冷发现**（3并发、8秒预算）；关闭时仍允许刷新已知过期HTTP，未知服务器以pending返回。缓存必须先按当前允许行与连接摘要检索，不能从数据库恢复凭据或调用授权。
 - **收窄到空的加载不建立 mount。** `query` 没命中时返回空结果并关掉连接;`tool` 给的名字不存在时直接报错。
   否则会话会挂着一个空 mount,之后连"加载整台"都只能看到空列表(要 `mcp_unload` 才能恢复)。
@@ -84,5 +84,5 @@ what they do without loading a server, and call \`mcp_load\` …`。
 - **策略是同一个设置页的「上下文」页签**(2026-10-16 起,不再是独立的 `settings.section`),复用同一个 controller
   与 inject face。它按字段 merge 写 `optimize` 开映射,每个字段有自己的保存状态(按字段存,不用单个
   `savingField`,否则两个字段同时写会互相清掉状态;只有「保存中」与「保存失败」,写成功后归于空白、不显示「已保存」—— 2026-12-07 用户要求,见 D45)。目录状态位于**工具目录缓存标题下同组**,只报两个总数(「已缓存 N 台服务器 / M 个工具」),**不逐台列出**
-   (2026-12-07 用户要求,见 D51;逐台的 key、工具数、时间、缓存方式、「已过期」「目录不完整」标记随之删去),没有TTL偏好行；纯状态读取 `catalogState`、显式服务器刷新 `refreshCatalog`、全量清空 `clearCatalog` 三个 Remote(注意:新增 Remote 要三处齐,
+   (2026-12-07 用户要求,见 D51;逐台的 key、工具数、时间、缓存方式、「已过期」「目录不完整」标记随之删去),没有TTL偏好行；纯状态读取 `catalogState`、显式服务器刷新 `refreshCatalog`、全量清空 `clearCatalog` 三个 Remote（刷新与清空成功后经 `onCatalogChanged` 让设置页重读名册，名册那一行的工具数取目录里最新一次发现）(注意:新增 Remote 要三处齐,
   见「Typert Remote」)。策略解析复用 `src/mcp-optimize.ts`,**不要在浏览器侧再写一份默认值**,否则两侧会漂移。

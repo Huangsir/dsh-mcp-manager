@@ -121,9 +121,10 @@ paths:
    **勾选与未勾选定义之和**,与新值同一份估算。**估算规则只有一份**:host 侧 `src/mcp-tokens.ts` 的
    `estimateToolTokens` 在**列出的那一次**算好、随 `McpToolRow.tokens` 下发(浏览器拿不到 schema,也不许重算);
    口径是"定义序列化后的文本,约 4 字符/token,CJK 约 2 字符/token",界面上一律带 `≈`,**不要**写成精确值或字节数。
-   **工具页签没有"加载"按钮**:进页签(`pickTab('tools')`)就是列举的触发点,新增与编辑两种模式都列举;表单
-   (JSON 或服务器名)自上次列举以来变过才重列(`listedFor` 记的是"命名空间 + spec"),没变就保留现有列表 ——
-   列举会真连一次(stdio 会起子进程),**不要**每次进页签都连。`.toolsHead` **始终渲染且带 `min-height: 28px`**,
+   **工具页签只有一个「刷新」按钮,进页签先读缓存**(D55):`pickTab('tools')` 先调 `readMcpToolsCache`,命中目录就
+   直接渲染并在计数行下标注「来自缓存、没有连接」(`toolsSource === 'cache'`);没命中才连一次(stdio 会起子进程)。
+   表单(JSON 或服务器名)自上次列举以来变过才重新走一次(`listedFor` 记的是"命名空间 + spec"),没变就保留现有列表;
+   想强制重读就点「刷新」(`loadToolsFromForm(false)`),它总会真连。**不要**把「刷新」做成进入页签的默认行为。`.toolsHead` **始终渲染且带 `min-height: 28px`**,
    计数与「全选/全不选」只在有列表时出现,所以下面那行说明不会因为按钮出现/消失而上下跳。
    加载态是**面板中间**的 `.toolsLoading`(转圈 + `mcp.form.toolsLoading`,`role="status"`),**不要把等待塞回
    按钮文字里**(按钮已经没有了):换字会把上方那行提示挤动,而它在等待期间必须原地不动;转圈动画在

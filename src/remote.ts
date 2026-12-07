@@ -80,6 +80,7 @@ export const TYPERT_REMOTE: TypertRemoteContribution = {
     descriptor('listMcps'),
     descriptor('enableGlobalPlane'),
     descriptor('listMcpTools'),
+    descriptor('readMcpToolsCache'),
     descriptor('gateState'),
     descriptor('catalogState'),
     descriptor('refreshCatalog'),

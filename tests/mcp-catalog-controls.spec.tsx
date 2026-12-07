@@ -98,6 +98,20 @@ describe('MCP database catalogue controls', () => {
     expect(face.setOptimize).not.toHaveBeenCalled()
   })
 
+  it('tells the page the catalogue changed, so the server list re-reads its counts', async () => {
+    const onCatalogChanged = vi.fn()
+    const refreshCatalog = vi.fn().mockRejectedValueOnce(new Error('Database unavailable')).mockResolvedValueOnce({ refreshed: 1, failed: [] })
+    await mount(props({ refreshCatalog, onCatalogChanged }))
+    // A refresh that failed replaced nothing, so the list has nothing to re-read.
+    await click(refreshLabel())
+    expect(onCatalogChanged).not.toHaveBeenCalled()
+    await click(refreshLabel())
+    expect(onCatalogChanged).toHaveBeenCalledTimes(1)
+    // Clearing changes the same counts: the catalogue is where they come from.
+    await click(clearLabel())
+    expect(onCatalogChanged).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the cached totals and names partial refresh failures without reporting full success', async () => {
     const face = await mount(props({ refreshCatalog: vi.fn(async () => ({ refreshed: 1, failed: [{ serverName: 'unreachable', reason: 'Connection refused' }] })) }))
     await click(refreshLabel())

@@ -107,8 +107,9 @@ One row can override it in its editor: with “Use the default” the seconds fi
 
 Tool catalogues (names, descriptions, argument schemas) live in a local SQLite database at `<profile home>/cache/dsh-mcp-manager/<namespace>/catalog.sqlite` and survive a restart.
 
-- Local stdio catalogues are kept permanently, and Refresh starts no local process;
-- HTTP / SSE catalogues expire by the server-declared `ttlMs`; without one, refresh them by hand;
+- Refresh reconnects **every** server and rewrites its catalogue, local stdio included; a local process runs only for that one listing and closes right after;
+- The settings tab's server list re-reads its counts, so each row shows the number the refresh just read;
+- HTTP / SSE catalogues also expire by the server-declared `ttlMs`; without one, refresh them by hand;
 - The settings tab reports two totals only (“N server(s) cached / M tool(s)”), and Clear cache removes every record.
 
 ## Compatibility and limits

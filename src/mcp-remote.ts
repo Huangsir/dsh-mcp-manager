@@ -49,6 +49,9 @@ import type {
   McpRosterToolCount,
   McpSpec,
   McpTarget,
+  McpToolRow,
+  ReadMcpToolsCacheRequest,
+  ReadMcpToolsCacheResult,
 } from './types.ts'
 import { McpCatalog, catalogIdentity } from './mcp-catalog.ts'
 import type { LazyTool } from './mcp-carrier.ts'
@@ -179,9 +182,13 @@ export class McpManager extends TypertRemoteService {
   }
 
   /**
-   * How many tools one roster row's server published, as the Host already
-   * holds it: from the connection a session opened for that exact row and
-   * config, else from the discovery catalogue.
+   * How many tools one roster row's server published, as the Host already holds
+   * it: the latest discovery recording for that exact row and config, else the
+   * listing a session's live connection carries.
+   *
+   * The recording wins because it is the newer of the two after a refresh: a
+   * live connection still reports what it read when the session loaded it, and
+   * the row must show what the server publishes now.
    *
    * Nothing here connects. A row neither source has recorded answers
    * undefined, and the page says it has not read the count rather than
@@ -192,10 +199,9 @@ export class McpManager extends TypertRemoteService {
   private recordedListing(row: RosterRowAddress): McpRosterToolCount | undefined {
     const config = rowEntryConfig(row.config, row.serverName)
     if (config === undefined) return undefined
-    const live = this.pool?.listingOf({ rowKey: row.key, serverName: row.serverName, fingerprint: connectionFingerprint(config) })
-    if (live !== undefined) return live
     const remembered = this.catalog.peek(config)
-    return remembered === undefined ? undefined : { count: remembered.tools.length, truncated: remembered.truncated }
+    if (remembered !== undefined) return { count: remembered.tools.length, truncated: remembered.truncated }
+    return this.pool?.listingOf({ rowKey: row.key, serverName: row.serverName, fingerprint: connectionFingerprint(config) })
   }
 
   /**
@@ -320,7 +326,18 @@ export class McpManager extends TypertRemoteService {
     return { entries: this.catalog.stats(), total: this.catalog.size }
   }
 
-  /** Explicitly re-discover current HTTP rows; local stdio catalogues are untouched. */
+  /**
+   * Re-discover every declared server, local and remote alike, and record what
+   * each one publishes now.
+   *
+   * A refresh is the one place that connects on the user's behalf, so it starts
+   * a local server's process for the length of its listing and closes it again;
+   * nothing is registered and no row is written. Connections are bounded, and a
+   * server that cannot be reached keeps the recording it already had.
+   * @param request - empty placeholder; the roster decides which rows are declared.
+   * @returns how many catalogues were refreshed, and one redacted failure each
+   *   for the servers that could not be.
+   */
   @Remote('refreshCatalog')
   async refreshCatalog(request: RefreshMcpCatalogRequest): Promise<RefreshMcpCatalogResult> {
     void request
@@ -340,18 +357,17 @@ export class McpManager extends TypertRemoteService {
         try {
           const described = await this.describeMcp({ target, entryId: row.entryId })
           const config = mcpEntryConfig(described.spec, described.serverName)
-          if (config.transport !== 'streamable-http') continue
           configs.set(catalogIdentity(config), {
             key: target.scope === 'global' ? `global:${described.serverName}` : `preset:${target.agentPreset}:${described.serverName}`, config,
           })
         } catch { failed.push({ serverName: row.entryId, reason: 'The current connection configuration is unavailable' }) }
       }
       for (const row of this.external.rows()) {
-        if (row.config.transport !== 'streamable-http') continue
         configs.set(catalogIdentity(row.config), { key: `external:${row.owner}:${row.serverName}`, config: row.config })
       }
       let refreshed = 0
-      // Bound network concurrency; no local child process is ever spawned here.
+      // Bound the connections; a local server's process lives only as long as
+      // its own listing, which is what makes refreshing every row affordable.
       const pending = [...configs.values()]
       await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () => {
         for (;;) {
@@ -492,18 +508,43 @@ export class McpManager extends TypertRemoteService {
         // A listing whose pages never ended says so instead of passing for
         // the whole server.
         truncated: connection.truncated,
-        tools: connection.tools.map(tool => ({
-          name: tool.name,
-          description: tool.description ?? '',
-          // Measured here, where the definition is whole: the schema is what a
-          // listing mostly costs and the browser never receives it.
-          tokens: estimateToolTokens(tool),
-        })),
+        tools: toolRows(connection.tools),
       }
     } finally {
       // The listing owns this connection for its whole lifetime; a close
       // failure must not replace the tools it already read.
       await connection.client.close().catch(() => {})
+    }
+  }
+
+  /**
+   * Report what a previous discovery already recorded for the spec the editor
+   * describes, so opening the pane again costs no child process.
+   *
+   * The lookup is config-aware: a changed command, url or credential is a
+   * different identity, so an edited form finds nothing and falls back to
+   * connecting once. Reading binds no row key, so the catalogue answers exactly
+   * as it would without this call.
+   * @param request - the connection spec and the namespace it uses.
+   * @returns the recorded tools and when they were read, or `cached: false`.
+   * @throws a typed MCP error when the spec is malformed.
+   */
+  @Remote('readMcpToolsCache')
+  async readMcpToolsCache(request: ReadMcpToolsCacheRequest): Promise<ReadMcpToolsCacheResult> {
+    let config: McpEntryConfig
+    try {
+      config = mcpEntryConfig(request.spec, assertServerName(request.serverName))
+    } catch (cause) {
+      const reason = String(cause)
+      throw new RemoteError('mcp/invalid', reason, { reason }, { cause })
+    }
+    const entry = this.catalog.peek(config)
+    if (entry === undefined) return { cached: false, tools: [] }
+    return {
+      cached: true,
+      fetchedAt: entry.fetchedAt,
+      truncated: entry.truncated,
+      tools: toolRows(entry.tools),
     }
   }
 
@@ -980,6 +1021,23 @@ export class McpManager extends TypertRemoteService {
     const logger = this.ctx.get('logger') as { warn(message: string, ...args: unknown[]): void } | undefined
     logger?.warn(message, ...args)
   }
+}
+
+/**
+ * One listing as the page renders it: the name, the description, and the
+ * tokens the definition costs.
+ *
+ * Tokens are measured here, where the definition is whole: the schema is what a
+ * listing mostly costs and the browser never receives it.
+ * @param tools - the tools a discovery collected.
+ * @returns one row per tool, in the same order.
+ */
+function toolRows(tools: readonly LazyTool[]): readonly McpToolRow[] {
+  return tools.map(tool => ({
+    name: tool.name,
+    description: tool.description ?? '',
+    tokens: estimateToolTokens(tool),
+  }))
 }
 
 function validateTarget(value: McpTarget): McpTarget {

@@ -10,6 +10,8 @@ import type {
   McpSpec,
   McpTarget,
   McpToolRow,
+  ReadMcpToolsCacheRequest,
+  ReadMcpToolsCacheResult,
 } from '../types.ts'
 import { admits, parseMcpToolFilter } from '../mcp-tool-filter.ts'
 import { mcpEntryConfig } from '../mcp-config.ts'
@@ -57,6 +59,8 @@ interface McpEditorProps {
   readonly describeMcp: (request: DescribeMcpRequest) => Promise<DescribeMcpResult>
   /** Connect once with a spec and report the tools it publishes. */
   readonly listMcpTools: (request: ListMcpToolsRequest) => Promise<ListMcpToolsResult>
+  /** Report the tools a previous discovery recorded for a spec, without connecting. */
+  readonly readMcpToolsCache: (request: ReadMcpToolsCacheRequest) => Promise<ReadMcpToolsCacheResult>
   readonly presets: () => Promise<readonly McpPresetOption[]>
   readonly presetName: (preset: McpPresetOption) => string
   /**
@@ -154,6 +158,21 @@ function specJson(describe: DescribeMcpResult | undefined): string {
  * @param b - the other policy, or undefined for "follow the default".
  * @returns whether a save would store nothing new.
  */
+/**
+ * The most specific thing a failed Remote call knows.
+ *
+ * A Host failure carries a generic message plus, when it has one, the reason
+ * that actually says what happened (`spawn uvx ENOENT`, a refused connection).
+ * The page's own sentence frames it; this picks the reason over the message.
+ * @param cause - whatever the call rejected with.
+ * @returns the reason when the Host sent one, else the message.
+ */
+function failureReason(cause: unknown): string {
+  const reason = (cause as { reason?: unknown } | null | undefined)?.reason
+  if (typeof reason === 'string' && reason !== '') return reason
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
 function sameLifecycle(a: McpLifecyclePolicy | undefined, b: McpLifecyclePolicy | undefined): boolean {
   return a === b || (a !== undefined && b !== undefined && a.mode === b.mode && a.idleTimeoutSec === b.idleTimeoutSec)
 }
@@ -211,7 +230,7 @@ function McpCredentialsPane({ json, kind, baseline, disabled, onPush, t }: {
 }
 
 /** Modal editor split into a pane for the row's fields and a pane for its tools. */
-export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit }: McpEditorProps): ReactNode {
+export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit }: McpEditorProps): ReactNode {
   const [tab, setTab] = useState<McpEditorTab>(openTab)
   const tabId = useId()
   /**
@@ -319,6 +338,12 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   const listedFor = useRef<string | null>(null)
   const [tools, setTools] = useState<readonly McpToolRow[] | null>(null)
   /**
+   * Where the rendered listing came from: a recording this pane did not connect
+   * for, or the connection the pane's refresh opened. The pane says which,
+   * because a recorded list is not evidence the server answers right now.
+   */
+  const [toolsSource, setToolsSource] = useState<'cache' | 'live' | null>(null)
+  /**
    * Whether the rendered listing may be only the start of the server's list:
    * the walk could not reach its end, so the count on screen is a floor.
    */
@@ -392,6 +417,20 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
    *   dialog's first listing); a later listing of the same row keeps the user's
    *   own choices and treats tools it has not seen before as enabled.
    */
+  /**
+   * Which of a listing's tools start out hidden.
+   * @param previous - the set on screen now, which a later listing keeps.
+   * @param rows - the listing just read.
+   * @param fromRules - seed from the row's stored rules (the pane's first listing).
+   * @returns the set to render.
+   */
+  const hiddenAfter = (previous: ReadonlySet<string>, rows: readonly McpToolRow[], fromRules: boolean): ReadonlySet<string> => {
+    const filter = parseMcpToolFilter(toolRulesInitial)
+    const next = new Set<string>()
+    for (const row of rows) if (fromRules ? !admits(filter, row.name) : previous.has(row.name)) next.add(row.name)
+    return next
+  }
+
   const loadTools = (spec: McpSpec, serverName: string, fromRules: boolean): void => {
     if (serverName.trim() === '') {
       setToolsError(t('mcp.form.toolsNeedsName'))
@@ -408,18 +447,12 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
         // What this listing describes, so returning to the pane can tell whether
         // the form has moved on since.
         listedFor.current = listingKey(serverName, spec)
-        setHiddenTools((previous) => {
-          const filter = parseMcpToolFilter(toolRulesInitial)
-          const next = new Set<string>()
-          for (const tool of result.tools) {
-            if (fromRules ? !admits(filter, tool.name) : previous.has(tool.name)) next.add(tool.name)
-          }
-          return next
-        })
+        setToolsSource('live')
+        setHiddenTools(previous => hiddenAfter(previous, result.tools, fromRules))
         setToolsBusy(false)
       },
       (cause: unknown) => {
-        setToolsError(cause instanceof Error ? cause.message : String(cause))
+        setToolsError(t('mcp.form.toolsFailed').replace('{reason}', failureReason(cause)))
         setToolsBusy(false)
       },
     )
@@ -477,7 +510,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
       setProbe({ status: 'success', count: result.tools.length, local: parsed.spec.type === 'stdio', truncated: result.truncated === true })
     } catch (cause) {
       if (probeRun.current !== run) return
-      setProbe({ status: 'failed', reason: cause instanceof Error ? cause.message : String(cause) })
+      setProbe({ status: 'failed', reason: failureReason(cause) })
     } finally {
       if (probeRun.current === run) probeRun.current = null
     }
@@ -521,10 +554,59 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   }
 
   /**
-   * Opening the tools pane triggers its own listing: connecting spawns a child
-   * process for stdio rows, and a row the user only renames never needs one.
-   * There is no load button in this pane, so it opens on what the form describes —
-   * and lists again when the form changed since the listing it already has.
+   * Show what a previous discovery recorded, when it recorded this exact spec.
+   *
+   * Re-opening a row's pane is the common case, and its recording is the whole
+   * answer for it: the pane's own refresh is what connects. An edited form has a
+   * different identity, so it finds nothing and lists once, as it always did.
+   * @param spec - transport the form describes.
+   * @param serverName - namespace the connection uses.
+   * @param fromRules - seed the checkboxes from the row's stored rules.
+   */
+  const loadCachedTools = (spec: McpSpec, serverName: string, fromRules: boolean): void => {
+    if (serverName.trim() === '') {
+      setToolsError(t('mcp.form.toolsNeedsName'))
+      return
+    }
+    void readMcpToolsCache({ spec, serverName }).then(
+      (result) => {
+        if (!result.cached) {
+          loadTools(spec, serverName, fromRules)
+          return
+        }
+        setTools(result.tools)
+        // Only an explicit `true` counts here too: silence is not a verdict.
+        setToolsTruncated(result.truncated === true)
+        setToolsSource('cache')
+        // What this listing describes, so returning to the pane can tell whether
+        // the form has moved on since.
+        listedFor.current = listingKey(serverName, spec)
+        setHiddenTools(previous => hiddenAfter(previous, result.tools, fromRules))
+        setToolsError(null)
+      },
+      () => {
+        // A recording that cannot be read is not a listing that failed: the
+        // connection is what this pane is for, so it falls back to one.
+        loadTools(spec, serverName, fromRules)
+      },
+    )
+  }
+
+  /** Read the recording for the spec the form currently shows. */
+  const loadCachedToolsFromForm = (fromRules: boolean): void => {
+    const target = listingTarget()
+    if (target === null) return
+    loadCachedTools(target.spec, target.serverName, fromRules)
+  }
+
+  /**
+   * Opening the tools pane fills it from what the Host already recorded, and
+   * connects only when nothing is recorded for the spec on screen.
+   *
+   * Connecting spawns a child process for stdio rows, so the pane does it for a
+   * row that has no recording yet, and the pane's refresh button is what
+   * connects after that. A listing of the same spec stays as it is: the pane
+   * opens on the answer it already has instead of asking for it again.
    * `tools` stays null until a listing was actually shown, which is what keeps
    * the save from rewriting the stored rules with an empty set.
    *
@@ -536,17 +618,15 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     setTab(next)
     if (next !== 'tools' || probing || toolsBusy) return
     if (tools === null) {
-      loadToolsFromForm(true)
+      loadCachedToolsFromForm(true)
       return
     }
-    // A listing of the same spec stays as it is: re-listing on every visit would
-    // connect for a pane whose answer cannot have changed.
     const problem = jsonProblem(json)
     if (problem !== null) return
     const parsed = parseSpecText(json, t('mcp.form.jsonInvalid'))
     const serverName = (title.trim() !== '' ? title.trim() : parsed.serverName ?? '').trim()
     if (listedFor.current === listingKey(serverName, parsed.spec)) return
-    loadTools(parsed.spec, serverName, false)
+    loadCachedTools(parsed.spec, serverName, false)
   }
 
   useEffect(() => {
@@ -576,6 +656,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     // Like `preset`, the override is read only when the form opens.
     setLifecycleChoice(lifecycleOverride)
     setTools(null)
+    setToolsSource(null)
     setToolsTruncated(false)
     listedFor.current = null
     setHiddenTools(new Set<string>())
@@ -990,16 +1071,23 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
               a listing, and the line under it must not move when they do. */}
           <div className={css.toolsHead}>
             {tools !== null && !toolsReadOnly ? <span className={css.toolsCount}>{`${enabledCount}/${tools.length}`}</span> : null}
-            {tools !== null && tools.length > 0 && !toolsReadOnly ? (
-              <span className={css.toolsActions}>
-                <Button variant="ghost" size="sm" disabled={formDisabled} onClick={() => { setHiddenTools(new Set<string>()) }}>
-                  {t('mcp.form.toolsAll')}
-                </Button>
-                <Button variant="ghost" size="sm" disabled={formDisabled} onClick={() => { setHiddenTools(new Set(tools.map(tool => tool.name))) }}>
-                  {t('mcp.form.toolsNone')}
-                </Button>
-              </span>
-            ) : null}
+            <span className={css.toolsActions}>
+              {/* The pane's one way to connect: it opens on the recording, and
+                  this reads the server again when the user wants that. */}
+              <Button variant="outline" size="sm" disabled={formDisabled || toolsBusy} onClick={() => { loadToolsFromForm(false) }}>
+                {t('mcp.form.toolsRefresh')}
+              </Button>
+              {tools !== null && tools.length > 0 && !toolsReadOnly ? (
+                <>
+                  <Button variant="ghost" size="sm" disabled={formDisabled} onClick={() => { setHiddenTools(new Set<string>()) }}>
+                    {t('mcp.form.toolsAll')}
+                  </Button>
+                  <Button variant="ghost" size="sm" disabled={formDisabled} onClick={() => { setHiddenTools(new Set(tools.map(tool => tool.name))) }}>
+                    {t('mcp.form.toolsNone')}
+                  </Button>
+                </>
+              ) : null}
+            </span>
           </div>
           {/* What the checkboxes mean, in the currency the setting is about: the
               definitions a request carries and the ones a rule keeps out of it. */}
@@ -1013,6 +1101,11 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
           {/* A listing on screen is not always the whole answer: the server's
               pages never reached an end, so the page stopped following them and
               the count is a floor. Said where the checkboxes are. */}
+          {/* Where the listing came from: a recording is not a connection, and
+              the refresh button above is what turns it into one. */}
+          {toolsSource === 'cache' ? (
+            <p className={css.mcpStatus} role="status">{t('mcp.form.toolsCached')}</p>
+          ) : null}
           {tools !== null && toolsTruncated ? (
             <p className={css.toolsNotice} role="status">
               {t('mcp.form.toolsTruncated').replace('{n}', tools.length.toLocaleString())}

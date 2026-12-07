@@ -53,6 +53,9 @@ function props(): EditorProps {
     open: true, mode: 'add', server: undefined, disabled: false, busy: false, error: null,
     describeMcp: vi.fn(async () => ({ target: { scope: 'global' as const }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
     listMcpTools: vi.fn(async () => result(2)),
+    // Nothing recorded unless a test says so: the pane then lists once, which is
+    // what the connecting tests below are about.
+    readMcpToolsCache: vi.fn(async () => ({ cached: false, tools: [] })),
     presetName: preset => preset.name ?? preset.id,
     presets: vi.fn(async () => []), plane: 'global', tab: 'config',
     globalWritable: true, globalCreatable: false, onEnableGlobal: vi.fn(async () => 'ready' as const),
@@ -366,6 +369,43 @@ describe('tool listing', () => {
     await click(t('mcp.form.toolsNone'))
     await click(t('mcp.form.save'))
     expect(current.onUpdateTools).toHaveBeenCalledWith('preset:assistant:fixture', ['!tool_0', '!tool_1'])
+  })
+
+  it('shows the Host\'s own reason when a listing fails, not only its generic sentence', async () => {
+    // What a command the Host cannot find actually rejects with: a generic
+    // message, and the reason that names the cause.
+    const failure = Object.assign(new Error('MCP server "fixture" did not answer a tool listing'), { reason: 'spawn uvx ENOENT' })
+    await mount({ listMcpTools: vi.fn(async (): Promise<ListMcpToolsResult> => { throw failure }) })
+    await configure()
+    await click(t('mcp.form.probe'))
+    expect(container.textContent).toContain(t('mcp.form.probeFailed').replace('{reason}', 'spawn uvx ENOENT'))
+    await click(t('mcp.form.tabTools'))
+    expect(container.textContent).toContain(t('mcp.form.toolsFailed').replace('{reason}', 'spawn uvx ENOENT'))
+    // The generic sentence is what the reason replaces, not something to keep.
+    expect(container.textContent).not.toContain('did not answer a tool listing')
+  })
+
+  it('opens the pane on the recording, and connects only when the pane is refreshed', async () => {
+    const listMcpTools = vi.fn(async () => result(2))
+    const readMcpToolsCache = vi.fn(async () => ({
+      cached: true, fetchedAt: Date.now(), truncated: false,
+      tools: [{ name: 'recorded', description: 'From the database', tokens: 7 }],
+    }))
+    await mount({
+      mode: 'edit', server: storedRow('preset'), listMcpTools, readMcpToolsCache,
+      describeMcp: vi.fn(async () => ({ target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
+    })
+    await click(t('mcp.form.tabTools'))
+    expect(readMcpToolsCache).toHaveBeenCalledTimes(1)
+    // A recording is the whole answer, so opening the pane starts no process.
+    expect(listMcpTools).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('recorded')
+    expect(container.textContent).toContain(t('mcp.form.toolsCached'))
+    await click(t('mcp.form.toolsRefresh'))
+    expect(listMcpTools).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('tool_0')
+    // The list is the server's answer now, and the pane stops calling it a recording.
+    expect(container.textContent).not.toContain(t('mcp.form.toolsCached'))
   })
 
   it('says when the server\'s pages did not end, beside the probe and the tool list', async () => {
