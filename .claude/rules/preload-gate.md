@@ -43,12 +43,12 @@ paths:
 
 **归属判据分两种树:**
 
-- **preset tree**:三层判定(`presetOwnedTree`,[`src/preset-mounts.ts`](../src/preset-mounts.ts)):① reader 已捕获的树按身份;
+- **preset tree**:三层判定(`presetOwnedTree`,[`src/preset-mounts.ts`](../../src/preset-mounts.ts)):① reader 已捕获的树按身份;
   ② entry 祖先链里有 preset 声明(`tree.ctx.fiber.entry` 向上找 `AGENT_PRESET_MODULE`);③ 该 tree 的 `ctx` 属于
   standing preset scope(`scopes.scopeOf(tree.ctx) !== undefined`,与 `observe()` 捕获判据同源)。
   **第 ③ 层是必需的**:preset tree 的 `ctx` 不是由 Loader entry 建成的(它的 fiber 没有 `entry`),只靠 ② 走不到 ——
-  这正是第一次隔离实例实测失败的真因(见 [docs/testing.md](../docs/testing.md))。
-- **全局 tree**:`isGlobalPlaneTree(tree)` = 有**字符串 `filename`** 且 **`write` 是函数**(file-backed `Include` 的特征);
+  这正是第一次隔离实例实测失败的真因(见 [docs/testing.md](../../docs/testing.md))。
+- **全局 tree**:`isGlobalPlaneTree(tree)` = 有**字符串 `filename`** 且 **`write`、`commit`、`flush` 任一个是函数**(file-backed `Include` 的特征;新版 Loader 用 `commit` + `flush` 取代了 `write`);
   `ownsGlobalTree(tree)` 额外接受 owner entry 名为 `cordis:include` / `@deepseek-ai/cordis-plugin-include` 的树
   (全局行自己的 entry 在 Include 建完之前就被观察到,那时只能靠 owner 名认)。
   **不能用 `ctx === undefined` 判定** —— `EntryTree` 基类给每棵树都设了 `ctx`(这是第一版的真缺陷);preset 树没有

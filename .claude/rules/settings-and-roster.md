@@ -48,7 +48,7 @@ MCP 行有两种来源,更新路径不同:
   的契约在 0.1.7 已随 "declare Agent compositions in profile YAML" 一起移除。
 
 **一次写入 = 一次 preset 重挂。** 写 preset 会让整条声明行重建,该 preset 里**每个** MCP 行都会重新挂载并重启
-子进程(`npx -y` 那种 7.5–23 秒,实测)。所以批量场景走 `addMcps`(一次 patch 提交多行,逐行校验、逐行报结果),
+子进程(`npx -y` 那种 7.5–23 秒,实测)。所以批量场景一次提交写入多行(单次 patch、逐行校验、逐行报结果),
 不要循环调 `addMcp` —— 导入 4 台就是 4 次全量重启。
 
 开关 MCP 时 UI 用**行级乐观状态**(`启动中`/`停止中`)+ 后台异步,不要锁整列表。
@@ -96,7 +96,7 @@ HMR/关闭再启用把旧 suppression 当成用户禁用；树销毁后不强持
 
 ## 名册读取(src/mcp-roster.ts)
 
-设置页的名册走**插件自己的** `mcpManager.listMcps`,**不要**改回 `remote.pluginInventory.list`。
+设置页的名册走**插件自己的** `mcpUiManager.listMcps`,**不要**改回 `remote.pluginInventory.list`。
 后者走 agent-preset registry 的 `compositionInventory()` → `diagnostic()` → `auditRows()`,而 `auditRows`
 会 `tree.await()` + 逐行 `fiber.await()`;MCP 行的 `apply` 要等子进程握手,`npx -y` / `uvx` 启动在本机实测
 7.5–23 秒,所以那次读取会让整个设置页(以及每次新增/开关/导入后的刷新)卡住那么久。

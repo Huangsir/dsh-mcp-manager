@@ -791,6 +791,11 @@ export function McpSection(props: McpSectionProps): ReactNode {
    * description and tool rules after this call, and those belong under a row
    * that exists. Swallowing the failure here let it write them for a row the
    * Host never created.
+   *
+   * The dialog stays open here on purpose: the editor still owes the row its
+   * description, its tool rules, and its auto-close policy, and closing now
+   * would turn a failure in any of them into a save the user never saw
+   * misreport. {@link finishEditor} runs once the editor's own writes resolved.
    */
   const submitEditor = async (request: McpEditorRequest): Promise<void> => {
     setEditorBusy(true)
@@ -798,15 +803,20 @@ export function McpSection(props: McpSectionProps): ReactNode {
     try {
       if (editor.mode === 'add') await addMcp(request as AddMcpRequest)
       else await editMcp(request as EditMcpRequest)
-      setEditor({ mode: editor.mode, server: undefined, open: false })
-      reportNotice(editor.mode === 'add' ? t('mcp.notice.added') : t('mcp.notice.saved'))
-      refreshMcps()
     } catch (cause) {
       setEditorError(failureText(cause))
       throw cause
     } finally {
       setEditorBusy(false)
     }
+  }
+
+  /** Close the editor out after the save's every write resolved. */
+  const finishEditor = (): void => {
+    const mode = editor.mode
+    setEditor({ mode, server: undefined, open: false })
+    reportNotice(mode === 'add' ? t('mcp.notice.added') : t('mcp.notice.saved'))
+    refreshMcps()
   }
 
   /**
@@ -1105,6 +1115,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
         t={t}
         onClose={closeEditor}
         onSubmit={submitEditor}
+        onSaved={finishEditor}
       />
     </div>
   )

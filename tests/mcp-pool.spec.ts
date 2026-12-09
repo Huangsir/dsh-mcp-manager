@@ -3,7 +3,6 @@ import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.
 import type { ConnectionOpener, PoolKey } from '../src/mcp-pool.ts'
 import type { LazyClient } from '../src/mcp-carrier.ts'
 import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
-import { NO_TOOL_FILTER } from '../src/mcp-tool-filter.ts'
 
 const stdio = (extra: Record<string, unknown> = {}) => ({
   transport: 'stdio' as const,
@@ -83,6 +82,27 @@ describe('host-level connection pool', () => {
     const [first, second] = await Promise.all([pool.acquire(identity, stdio()), pool.acquire(identity, stdio())])
     expect(io.opened).toBe(1)
     expect(second).toBe(first)
+  })
+
+  it('opens a slow server without making every other row wait behind it', async () => {
+    const io = opener()
+    let releaseSlow!: () => void
+    const slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
+    const originalOpen = io.open.bind(io)
+    io.open = async config => {
+      if (config.command === 'slow') await slowGate
+      return originalOpen(config)
+    }
+    const pool = createMcpConnectionPool(io)
+    const slowIdentity = { rowKey: 'preset:standard:slow', serverName: 'slow', fingerprint: 'slow' }
+    const slowLoading = pool.acquire(slowIdentity, stdio({ serverName: 'slow', command: 'slow' }))
+    // The fast row loads while the slow open is still stuck in its own start.
+    const fast = await pool.acquire(key(connectionFingerprint(stdio())), stdio())
+    expect(fast.tools.map(tool => tool.name)).toEqual(['tool-1'])
+    releaseSlow()
+    const slow = await slowLoading
+    expect(slow.serverName).toBe('slow')
+    await pool.dispose()
   })
 
   it('keeps the process alive for the other sessions when one releases its claim', async () => {
@@ -588,6 +608,27 @@ describe('stdio auto-close', () => {
     expect(pool.listingOf(identity)).toBeUndefined()
   })
 
+  it('keeps the connection when another session claims it while the first one is still finishing a call', async () => {
+    const io = reclaimable({ mode: 'keep-alive', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const connection = await pool.acquire(identity, stdio())
+    pool.claim(identity, connection, 'session-a')
+    const release = gate(io)
+    const call = pool.callTool(connection, { name: 'a', arguments: {} })
+    // Session A ends mid-call, so the connection is marked to close once that
+    // call returns. Session B picks the same connection up before it does.
+    await pool.release(connection, 'session-a')
+    pool.claim(identity, connection, 'session-b')
+    release()
+    await call
+    await vi.advanceTimersByTimeAsync(1)
+    // B holds a claim, so the call A left behind must not stop the connection.
+    expect(io.closes).toBe(0)
+    await pool.release(connection, 'session-b')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(io.closes).toBe(1)
+  })
+
   it('closes the replacement when a claim is released against the connection it replaced', async () => {
     const io = reclaimable({ mode: 'per-call', idleTimeoutSec: 60 })
     const pool = createMcpConnectionPool(io)
@@ -641,9 +682,20 @@ describe('stdio auto-close', () => {
 })
 
 describe('view filters', () => {
-  it('leaves filtering to each session, so the pool stores the server list', () => {
-    // The pool hands over the unfiltered list on purpose: two sessions may load
-    // the same server under different rules.
-    expect(NO_TOOL_FILTER).toBeDefined()
+  it('hands every session the server\u2019s own list and never trims it', async () => {
+    const io = opener()
+    const pool = createMcpConnectionPool(io)
+    const identity = key(connectionFingerprint(stdio()))
+    // Two sessions load the same server: per-session rules are applied by the
+    // caller, so what the pool hands over is the unfiltered list, however many
+    // sessions share the connection.
+    const first = await pool.acquire(identity, stdio())
+    const second = await pool.acquire(identity, stdio())
+    expect(second).toBe(first)
+    expect(first.tools.map(tool => tool.name)).toEqual(['tool-1'])
+    pool.claim(identity, first, 'session-a')
+    pool.claim(identity, second, 'session-b')
+    expect(second.tools.map(tool => tool.name)).toEqual(['tool-1'])
+    await pool.dispose()
   })
 })

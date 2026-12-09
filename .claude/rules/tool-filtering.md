@@ -45,7 +45,7 @@ paths:
 弹窗保存的就是这份 deny 列表 —— 取消勾选 `delete_workitem` 会写成:
 
 ```yaml
-mcp-manager:
+mcp-manager-ui:
   tools:
     "preset:standard-yunxiao:alibaba-devops-mcp":
       - "!delete_workitem"

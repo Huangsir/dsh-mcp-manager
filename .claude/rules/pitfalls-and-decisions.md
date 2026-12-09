@@ -1,10 +1,9 @@
 ---
 paths:
   - "docs/design-decisions.md"
-  - "docs/competitive-landscape.md"
 ---
 
-> 覆盖：45 条易崩清单（每条都是踩过的真实故障）与 D1–D57 技术决策表(选录,自原「工程契约与历史台账」拆出）。何时读：改加载/闸门/池/过滤相关代码前扫一遍踩坑清单，或需要查某条决策的理由与被否决方案时。
+> 覆盖：45 条易崩清单（每条都是踩过的真实故障）与 D1–D58 技术决策表(选录,自原「工程契约与历史台账」拆出）。何时读：改加载/闸门/池/过滤相关代码前扫一遍踩坑清单，或需要查某条决策的理由与被否决方案时。
 
 # 易崩清单与技术决策
 
@@ -35,7 +34,7 @@ paths:
 20. **用 `loader.create`/`loader.update` 写全局行** → 触发 `Include.write()`,把带补丁的整棵树写回用户的
     `cordis.yml`,bundle 层与用户补丁层就被拍平了。全局行只能"改文件 + `Include.refresh()`"(见「MCP 行编写」)。
 21. **刷新时把名册清成 `loading`** → 每次新增/开关后页面闪一下;保留上一版名册,只标记 `refreshing`。
-22. **批量导入循环调 `addMcp`** → 每行一次写入 = 该 preset 重挂一次 = 里面每台 MCP 重启一轮;用 `addMcps` 一次提交。
+22. **批量导入循环调 `addMcp`** → 每行一次写入 = 该 preset 重挂一次 = 里面每台 MCP 重启一轮;批量新增应当一次提交写入多行,不要逐行调用 `addMcp`。
 23. **顶层静态 import 的宿主包没写进 manifest** → profile 只装插件的 `dependencies`,其余裸模块名靠宿主安装闭包供给;
     闭包里没有它(或版本线不同)就是导入失败,而**终端只显示 `failed to import`**、根因在 `$DSH_HOME/logs/startup-*.log`。
     本地 `link:` 安装会照跑(源码目录自己的 `node_modules` 恰好有),所以本地能跑不代表声明齐了(见「插件契约(Cordis)」)。
@@ -102,7 +101,7 @@ paths:
 ## 技术决策
 
 加载相关的每条决策(结论、理由、被否决的替代方案、已知代价)归
-[docs/design-decisions.md](../docs/design-decisions.md),本仓不维护第二份:
+[docs/design-decisions.md](../../docs/design-decisions.md),本仓不维护第二份:
 
 | 编号 | 决策 | 一句话理由 |
 |---|---|---|
@@ -147,5 +146,4 @@ paths:
 | D56 | 工具搜索改用 BM25:命中任一个词即算匹配并按相关度排序,`mcp_search` 把所有服务的工具放在一起排,中文按连续两字三字切、英文查询词按开头匹配工具里的词(三个字母以下只匹配自身,反向不算)、去掉英文停用词,全是虚词的查询什么都匹配不到;`mcp_search` 与 `mcp_load(query)` 共用同一份匹配(2026-12-07) | 用户要求「改成用 BM25」并参考 mcpproxy;旧规则要求每个词原样出现,驼峰工具名与中文几乎搜不到。不切中文、`Intl.Segmenter`(内置词典偏旧,截图/上传/服务器都被切成单字)、分词库(要加依赖)都被否决;评审实测出「英文双向按开头匹配」会误命中(`address` 带出 `git_add`)、「全是虚词等同于空查询」会加载整台,均已改掉;详见 `docs/design-decisions.md` 的 D56 |
 | D57 | 搜索的英文词按词干算同一个词(`wink-porter2-stemmer`,Porter2:`issues` 与 `issue` 互相找得到),D56 的开头匹配原样保留,中文不做词干;匹配与排序只跑在宿主的 `src/mcp-search.ts`,`mcp-optimize.ts` 只留设置与分页(2026-12-07) | D56 留下两个问题:词形不同就互相找不到;`mcp-optimize.ts` 被设置页共用,停用词表被打进了 `lib/client.js`。用户选定「由专门的库处理」「词干相等 + 保留开头匹配」「拆成独立文件」「先改代码,不发版」;手工列词尾规则、`stemmer`(Porter 原版:把 `deploy` 与 `deployment` 分开)被否决;详见 `docs/design-decisions.md` 的 D57 |
 
-实现侧的理由与踩坑在 `.claude/rules/` 各文件(「延迟加载」「载体选择」「按需清单」「预加载闸门」「工具过滤」「优化策略」);同类插件对比与
-功能路线图归 [docs/competitive-landscape.md](../docs/competitive-landscape.md)。
+实现侧的理由与踩坑在 `.claude/rules/` 各文件(「延迟加载」「载体选择」「按需清单」「预加载闸门」「工具过滤」「优化策略」)。

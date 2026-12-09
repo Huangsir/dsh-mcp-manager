@@ -26,11 +26,6 @@ test('display metadata exports both languages with an unscoped English fallback'
   }
   assert.doesNotMatch(en.description, /\p{Script=Han}/u)
   assert.match(zh.description, /\p{Script=Han}/u)
-  // Harness resolves locale maps using English when the selected language has no translation.
-  const titles = { en: en.title, zh: zh.title }
-  assert.equal(titles.en, en.title)
-  assert.equal(titles.zh, zh.title)
-  assert.equal(titles.fr ?? titles.en, en.title)
 })
 
 test('bundle patch defers to an earlier row that already mounts this plugin', () => {

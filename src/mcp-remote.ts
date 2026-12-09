@@ -20,6 +20,7 @@ import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { findPresetDeclaration, writePresetRows, type PresetDeclaration } from './preset-source.ts'
 import { assertServerName, declaredServerName, mcpEntryConfig, rowEntryConfig, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
 import { describeMcpConfigIssues, diagnoseRowConfig } from './mcp-diagnostics.ts'
+import { mcpRowKey } from './mcp-gate.ts'
 import { connectLazyWithin } from './lazy-mcp.ts'
 import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
 import { readMcpRoster, type RosterRowAddress } from './mcp-roster.ts'
@@ -357,9 +358,7 @@ export class McpManager extends TypertRemoteService {
         try {
           const described = await this.describeMcp({ target, entryId: row.entryId })
           const config = mcpEntryConfig(described.spec, described.serverName)
-          configs.set(catalogIdentity(config), {
-            key: target.scope === 'global' ? `global:${described.serverName}` : `preset:${target.agentPreset}:${described.serverName}`, config,
-          })
+          configs.set(catalogIdentity(config), { key: mcpRowKey(target, row.entryId), config })
         } catch { failed.push({ serverName: row.entryId, reason: 'The current connection configuration is unavailable' }) }
       }
       for (const row of this.external.rows()) {

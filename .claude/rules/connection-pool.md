@@ -43,7 +43,7 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
   2. **不要复用 `closed` 代替 `disposed` 做幂等判据**,否则第二次 `release` 或丢失后的 `release` 行为会漂。
   3. **`claim` 拒绝丢失的连接**(它 `closed`),死连接不得登记回池。
   4. **不要给池加自动重连监督器**:池是按需语义,没有"保持在线"的义务;崩溃后最便宜的恢复是下次调用或
-     `mcp_load` 重开。理由与否决方案见 [docs/design-decisions.md](../docs/design-decisions.md) D23。
+     `mcp_load` 重开。理由与否决方案见 [docs/design-decisions.md](../../docs/design-decisions.md) D23。
      (**空闲回收不再是禁区**:2026-12-06 起按下面的「自动关闭」执行,它是用户可选的策略,不是监督器。)
   **未覆盖**:stdio 子进程被强杀后传输层是否**必然**回调,本轮没有实测;**挂死**(进程还在、既不结束也不响应)
   既没有 `onclose` 也没有超时,池不会做任何事。

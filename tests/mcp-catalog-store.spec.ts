@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { catalogDatabasePath, databaseCatalogStorage } from '../src/mcp-catalog-store.ts'
 
 // All test files are unique workspace artifacts; no daily DSH_HOME or OS temp is used.
@@ -229,3 +229,6 @@ describe('SQLite MCP catalogue storage', () => {
     expect(first.endsWith('catalog.sqlite')).toBe(true)
   })
 })
+
+// One run, one directory: whatever this file created, this file removes.
+afterAll(async () => { await rm(root, { recursive: true, force: true }) })

@@ -26,16 +26,17 @@
   `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`、`mcp-lifecycle.ts`（stdio 自动关闭的策略与设置收敛）、
   `mcp-search.ts`（`mcp_search` 与 `mcp_load(query)` 共用的匹配与排序；**只跑在宿主**，另带一个纯函数依赖
   `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）。
-- 宿主侧其余：`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
+- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search` 与工具注册）、
+  `mcp-remote.ts`（Remote 服务本体）、`mcp-catalog.ts` / `mcp-catalog-store.ts`（工具目录与其 SQLite 存储）、
+  `mcp-config.ts`（行配置与 spec 归一）、`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
   `mcp-global-include.ts`（缺可写 Include 时创建 profile 自己的 `mcp.cordis.yml` 并往 patch 层追加
   `cordis:include` 行，再触发热重载）、`preset-mounts.ts` / `preset-source.ts`、`external-mcp.ts`、`mcp-tokens.ts`（工具定义 token 估算）、
   `settings.ts`、
   `remote.ts`（手写的客户端 `TYPERT_REMOTE` 贡献对象）、`mcp-modules.ts`（宿主包名常量，gate 与组合读取共用一份拼写）。
 - `lib/` —— 构建产物**已提交进仓库**（`index.mjs` host + `client.js` 浏览器 handoff），别人可直接从 git 安装。
 - `cordis.patch.yml` —— 把插件行插入组合的 bundle 层。
-- `docs/design-decisions.md`（加载决策 D1 起）、`docs/competitive-landscape.md`（同类对比与路线图）、
-  `docs/testing.md`（行为验证记录）是参考页：改加载模式、闸门、工具过滤的语义前先读第一份并把新决策补进去；
-  决定"下一步做什么"前读第二份，做完一条就地更新；改加载行为后按第三份复跑并把新结果写回去。
+- `docs/design-decisions.md`（加载决策 D1 起）、`docs/testing.md`（行为验证记录）是参考页：改加载模式、闸门、
+  工具过滤的语义前先读第一份并把新决策补进去；改加载行为后按第二份复跑并把新结果写回去。
 
 ## 构建与测试
 
@@ -99,4 +100,4 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 - [settings-ui-and-spec.md](.claude/rules/settings-ui-and-spec.md)：设置页分区与行级只读、加载方式选了即后台保存、新增默认落在全局、行上描述只读、自动关闭的两个入口、行内布局与工具列表 token 估算、MCP JSON 推断；改设置页交互、工具列表或 spec 解析时读。
 - [build-and-contract.md](.claude/rules/build-and-contract.md)：目录与文档分工、构建细节、Cordis 契约、Typert Remote、部署/安装/接线、发版；动构建或通信契约时读。
 - [testing-and-measurements.md](.claude/rules/testing-and-measurements.md)：测试命令与覆盖矩阵、隔离实例测量数据与未覆盖项；跑测试或更新验证记录时读。
-- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D57 决策表；动相关代码前扫一遍或查决策理由时读。
+- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D58 决策表；动相关代码前扫一遍或查决策理由时读。

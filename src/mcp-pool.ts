@@ -331,6 +331,12 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
     clearTimeout(state.idleTimer)
     state.idleTimer = undefined
     if (state.unclaimed) {
+      // The mark outlived the claim it was made for: somebody holds the
+      // connection again, so it is not the last release after all.
+      if (connection.claims.size > 0) {
+        state.unclaimed = false
+        return
+      }
       void close(connection)
       return
     }
@@ -358,91 +364,113 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
   }
 
   return {
-    acquire: (key, config) => enqueue(async () => {
+    acquire: async (key, config) => {
       const id = keyOf(key)
-      const existing = entries.get(id)?.connection
-      // The claims of a connection this pool stopped on purpose belong to the
-      // row's sessions, not to that one transport: the connection that
-      // replaces it takes them over, so a later release still stops the server.
-      const carried = existing !== undefined && existing.closed && !existing.lost
-        ? existing.claims
-        : undefined
-      if (existing !== undefined) {
-        // A connection that ended on its own is never handed out again: the
-        // load that finds it opens a fresh process rather than failing every
-        // call on a transport that is already gone.
-        if (!existing.closed) return existing
-        entries.delete(id)
-      }
-      const pending = entries.get(id)?.opening
-      if (pending !== undefined) return await pending
-      const opening = (async (): Promise<PooledConnection> => {
-        const { client, tools, truncated, ttlMs } = await opener.open(config)
-        let closed = false
-        let lost = false
-        let disposed = false
-        /**
-         * The one place a connection stops being usable. `dispose` runs it for
-         * our own teardown; the transport callback runs it when the server died.
-         * A lost connection leaves the pool at once, so the load that follows
-         * opens a fresh process instead of being handed a transport that is
-         * already gone, and its holders hear about it through the opener.
-         */
-        const end = (byLoss: boolean): void => {
-          if (closed) return
-          closed = true
-          lost = byLoss
-          if (!byLoss) return
-          for (const [entryId, entry] of entries) {
-            if (entry.connection === connection) entries.delete(entryId)
+      // Only the bookkeeping is serialized. A server that is slow to start must
+      // not hold every other row's load behind it, so the open itself is
+      // awaited outside the queue: callers that arrive while one is in flight
+      // share that same promise instead of starting a second process.
+      const decided = await enqueue(async (): Promise<
+        | { readonly kind: 'ready'; readonly connection: PooledConnection }
+        | {
+          readonly kind: 'opening'
+          readonly opening: Promise<PooledConnection>
+          readonly carried: ReadonlySet<string> | undefined
+          readonly previous: PooledConnection | undefined
+        }
+      > => {
+        const existing = entries.get(id)?.connection
+        // The claims of a connection this pool stopped on purpose belong to the
+        // row's sessions, not to that one transport: the connection that
+        // replaces it takes them over, so a later release still stops the server.
+        const carried = existing !== undefined && existing.closed && !existing.lost
+          ? existing.claims
+          : undefined
+        if (existing !== undefined) {
+          // A connection that ended on its own is never handed out again: the
+          // load that finds it opens a fresh process rather than failing every
+          // call on a transport that is already gone.
+          if (!existing.closed) return { kind: 'ready', connection: existing }
+          entries.delete(id)
+        }
+        const pending = entries.get(id)?.opening
+        if (pending !== undefined) return { kind: 'opening', opening: pending, carried, previous: existing }
+        const opening = (async (): Promise<PooledConnection> => {
+          const { client, tools, truncated, ttlMs } = await opener.open(config)
+          let closed = false
+          let lost = false
+          let disposed = false
+          /**
+           * The one place a connection stops being usable. `dispose` runs it for
+           * our own teardown; the transport callback runs it when the server died.
+           * A lost connection leaves the pool at once, so the load that follows
+           * opens a fresh process instead of being handed a transport that is
+           * already gone, and its holders hear about it through the opener.
+           */
+          const end = (byLoss: boolean): void => {
+            if (closed) return
+            closed = true
+            lost = byLoss
+            if (!byLoss) return
+            for (const [entryId, entry] of entries) {
+              if (entry.connection === connection) entries.delete(entryId)
+            }
+            opener.warn(`mcp-manager: the connection to "${connection.serverName}" ended; the next load starts it again`)
+            opener.onConnectionLost(connection)
           }
-          opener.warn(`mcp-manager: the connection to "${connection.serverName}" ended; the next load starts it again`)
-          opener.onConnectionLost(connection)
-        }
-        const connection: PooledConnection = {
-          serverName: key.serverName,
-          fingerprint: key.fingerprint,
-          client,
-          tools,
-          truncated,
-          ...ttlMs === undefined ? {} : { ttlMs },
-          claims: carried ?? new Set<string>(),
-          get closed() { return closed },
-          get lost() { return lost },
-          dispose: async () => {
-            // A lost connection still closes its transport: the protocol is
-            // already down, but the SDK transport may hold the process handle or
-            // a stream. Closing once is what keeps that release from repeating.
-            if (disposed) return
-            disposed = true
-            end(false)
-            await client.close()
-          },
-        }
-        watch(connection, end)
-        activity.set(connection, {
-          slot: id, key, config, inFlight: 0, lastActiveAt: Date.now(), idleTimer: undefined, unclaimed: false,
-        })
-        entries.set(id, { connection })
-        settle(connection)
-        return connection
-      })()
-      entries.set(id, { opening })
+          const connection: PooledConnection = {
+            serverName: key.serverName,
+            fingerprint: key.fingerprint,
+            client,
+            tools,
+            truncated,
+            ...ttlMs === undefined ? {} : { ttlMs },
+            claims: carried ?? new Set<string>(),
+            get closed() { return closed },
+            get lost() { return lost },
+            dispose: async () => {
+              // A lost connection still closes its transport: the protocol is
+              // already down, but the SDK transport may hold the process handle or
+              // a stream. Closing once is what keeps that release from repeating.
+              if (disposed) return
+              disposed = true
+              end(false)
+              await client.close()
+            },
+          }
+          watch(connection, end)
+          activity.set(connection, {
+            slot: id, key, config, inFlight: 0, lastActiveAt: Date.now(), idleTimer: undefined, unclaimed: false,
+          })
+          entries.set(id, { connection })
+          settle(connection)
+          return connection
+        })()
+        entries.set(id, { opening })
+        return { kind: 'opening', opening, carried, previous: existing }
+      })
+      if (decided.kind === 'ready') return decided.connection
+      const { opening, carried, previous } = decided
       try {
         return await opening
       } catch (error) {
-        // The claims of a connection this pool stopped on purpose belong to the
-        // row's sessions. A restart that fails must not lose them, or the
-        // connection a later restart opens could never be closed by the
-        // releases those sessions still owe.
-        if (carried !== undefined && carried.size > 0 && existing !== undefined) {
-          entries.set(id, { connection: existing })
-        } else {
-          entries.delete(id)
-        }
+        await enqueue(async () => {
+          // Whoever started this open is the one that registered it; a later
+          // attempt has already replaced the entry and is left alone.
+          if (entries.get(id)?.opening !== opening) return
+          // The claims of a connection this pool stopped on purpose belong to the
+          // row's sessions. A restart that fails must not lose them, or the
+          // connection a later restart opens could never be closed by the
+          // releases those sessions still owe.
+          if (carried !== undefined && carried.size > 0 && previous !== undefined) {
+            entries.set(id, { connection: previous })
+          } else {
+            entries.delete(id)
+          }
+        })
         throw error
       }
-    }),
+    },
 
     claim: (key, connection, claimId) => {
       if (connection.closed) {
@@ -453,6 +481,11 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
       const id = keyOf({ ...key, fingerprint: connection.fingerprint })
       if (entries.get(id)?.connection === undefined) entries.set(id, { connection })
       connection.claims.add(claimId)
+      // A release that landed mid-call asked for the connection to stop once
+      // that call returns. A session picking the connection up again cancels
+      // that intent: it is held now, so the call ending must not stop it.
+      const state = activity.get(connection)
+      if (state !== undefined) state.unclaimed = false
     },
 
     release: (connection, claimId) => enqueue(async () => {

@@ -121,6 +121,13 @@ interface McpEditorProps {
    * description and tool rules after a resolved call.
    */
   readonly onSubmit: (request: McpEditorRequest) => Promise<void>
+  /**
+   * Close the save out once every write has gone through. The dialog calls it
+   * only after the row, its description, its tool rules, and its auto-close
+   * policy all resolved, so a later write that fails keeps the dialog open with
+   * its error instead of reporting a save that hid it.
+   */
+  readonly onSaved: () => void
 }
 
 /**
@@ -230,7 +237,7 @@ function McpCredentialsPane({ json, kind, baseline, disabled, onPush, t }: {
 }
 
 /** Modal editor split into a pane for the row's fields and a pane for its tools. */
-export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit }: McpEditorProps): ReactNode {
+export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit, onSaved }: McpEditorProps): ReactNode {
   const [tab, setTab] = useState<McpEditorTab>(openTab)
   const tabId = useId()
   /**
@@ -336,6 +343,12 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
    * describes the row.
    */
   const listedFor = useRef<string | null>(null)
+  /**
+   * Which tool listing is the one on screen. A response that answers an older
+   * request — the user moved to another row while one was in flight — must not
+   * write that row's tools here, so every writer checks its run against this.
+   */
+  const toolsRun = useRef(0)
   const [tools, setTools] = useState<readonly McpToolRow[] | null>(null)
   /**
    * Where the rendered listing came from: a recording this pane did not connect
@@ -436,10 +449,13 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
       setToolsError(t('mcp.form.toolsNeedsName'))
       return
     }
+    const run = ++toolsRun.current
     setToolsBusy(true)
     setToolsError(null)
     void listMcpTools({ spec, serverName }).then(
       (result) => {
+        // Another row took the pane over while this listing was in flight.
+        if (toolsRun.current !== run) return
         setTools(result.tools)
         // Only an explicit `true` counts: an older Host reports nothing here,
         // and silence is not a verdict.
@@ -452,6 +468,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
         setToolsBusy(false)
       },
       (cause: unknown) => {
+        if (toolsRun.current !== run) return
         setToolsError(t('mcp.form.toolsFailed').replace('{reason}', failureReason(cause)))
         setToolsBusy(false)
       },
@@ -568,8 +585,11 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
       setToolsError(t('mcp.form.toolsNeedsName'))
       return
     }
+    const run = ++toolsRun.current
     void readMcpToolsCache({ spec, serverName }).then(
       (result) => {
+        // Another row took the pane over while this recording was being read.
+        if (toolsRun.current !== run) return
         if (!result.cached) {
           loadTools(spec, serverName, fromRules)
           return
@@ -659,6 +679,9 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     setToolsSource(null)
     setToolsTruncated(false)
     listedFor.current = null
+    // A listing still in flight belongs to whatever the dialog showed before
+    // this open; retiring the run keeps its answer from landing here.
+    toolsRun.current += 1
     setHiddenTools(new Set<string>())
     setToolsError(null)
     setToolsBusy(false)
@@ -789,6 +812,8 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
       if (spec.type === 'stdio' && !sameLifecycle(lifecycleChoice, lifecycleOverride)) {
         await onUpdateLifecycle(key, lifecycleChoice)
       }
+      // Everything the save wrote went through; only now does the dialog close.
+      onSaved()
     } catch (cause) {
       // Everything this catch reports is about the connection spec, so the pane
       // that holds the JSON box comes back into view: the message sits next to
@@ -1073,8 +1098,11 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
             {tools !== null && !toolsReadOnly ? <span className={css.toolsCount}>{`${enabledCount}/${tools.length}`}</span> : null}
             <span className={css.toolsActions}>
               {/* The pane's one way to connect: it opens on the recording, and
-                  this reads the server again when the user wants that. */}
-              <Button variant="outline" size="sm" disabled={formDisabled || toolsBusy} onClick={() => { loadToolsFromForm(false) }}>
+                  this reads the server again when the user wants that. A pane
+                  that has never shown a listing seeds from the stored rules,
+                  exactly as opening it would have; a failed first listing must
+                  not turn the next refresh into "hide everything". */}
+              <Button variant="outline" size="sm" disabled={formDisabled || toolsBusy} onClick={() => { loadToolsFromForm(tools === null) }}>
                 {t('mcp.form.toolsRefresh')}
               </Button>
               {tools !== null && tools.length > 0 && !toolsReadOnly ? (

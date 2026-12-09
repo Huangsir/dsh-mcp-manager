@@ -145,6 +145,16 @@ export interface GateEntry {
   update(options: Partial<EntryOptions>, create?: boolean, force?: boolean): Promise<void>
 }
 
+/** One entry this gate holds out of the runtime, and how to hand it back. */
+interface PreHeld {
+  /** The entry the hold belongs to; two holds may share one row id. */
+  readonly entry: GateEntry
+  /** Restore whatever the hold overrode on that entry. */
+  undo(): void
+  /** Whether the hold keeps a global row from mounting, not just a preset row. */
+  readonly global: boolean
+}
+
 /**
  * One published fiber, reduced to the facts the publication observer needs: the
  * Loader entry that owns it and the tree that entry belongs to. Resolving the
@@ -391,6 +401,7 @@ export function createMcpPreloadGate(
     const entryId = presetLeafId(entry.options.id)
     held.add(entryId)
     heldRowIds.add(entryId)
+    let shadowed = false
     if (persistsToFile(tree)) {
       // The row's tree persists to a file — a nested Include under a preset is
       // still a preset tree to the ownership test — so the fiber must not
@@ -401,7 +412,8 @@ export function createMcpPreloadGate(
       const row = entry as unknown as { disabled?: boolean | undefined }
       const previousDisabled = Object.getOwnPropertyDescriptor(row, 'disabled')
       Object.defineProperty(row, 'disabled', { configurable: true, enumerable: false, value: true })
-      preHeld.set(entryId, {
+      shadowed = true
+      addPreHeld(entryId, {
         entry,
         global: true,
         undo: () => {
@@ -418,7 +430,7 @@ export function createMcpPreloadGate(
     // Keep the declaration in step with the runtime hold, so a later update of
     // this entry returns before importing the plugin again. A shadowed row is
     // exempt: its options must stay exactly as the user wrote them.
-    if (preHeld.has(entryId)) return
+    if (shadowed) return
     if (entry.options.disabled !== true) {
       void Promise.resolve(entry.update({ disabled: true })).catch(error => {
         warn(`mcp-manager: cannot mark MCP row "${entryId}" as held: ${String(error)}`)
@@ -430,8 +442,31 @@ export function createMcpPreloadGate(
   /**
    * Entries held before they could mount, keyed by the row id their options
    * turned out to name, with the override this gate installed on each.
+   *
+   * A row id is not unique across planes: two agent presets can each declare a
+   * row named `github`. The holds are therefore kept per entry in a list, so
+   * releasing one never drops another entry's `undo` and leaves its `disabled`
+   * shadow installed for good.
    */
-  const preHeld = new Map<string, { entry: GateEntry; undo(): void; global: boolean }>()
+  const preHeld = new Map<string, PreHeld[]>()
+
+  /** Record one hold on a row id. */
+  const addPreHeld = (entryId: string, hold: PreHeld): void => {
+    const holds = preHeld.get(entryId)
+    if (holds === undefined) preHeld.set(entryId, [hold])
+    else holds.push(hold)
+  }
+
+  /** Forget one hold, and the row id once nothing holds it any more. */
+  const dropPreHeld = (entryId: string, hold: PreHeld): void => {
+    const holds = preHeld.get(entryId)
+    if (holds === undefined) return
+    const index = holds.indexOf(hold)
+    if (index >= 0) holds.splice(index, 1)
+    if (holds.length > 0) return
+    preHeld.delete(entryId)
+    heldRowIds.delete(entryId)
+  }
   /** Row ids the pre-mount hook holds back right now. */
   const heldRowIds = new Set<string>()
 
@@ -493,10 +528,10 @@ export function createMcpPreloadGate(
    */
   const releasePreHeldRow = (entryId: string): boolean => {
     heldRowIds.delete(entryId)
-    const held = preHeld.get(entryId)
-    if (held === undefined) return false
+    const holds = preHeld.get(entryId)
+    if (holds === undefined) return false
     preHeld.delete(entryId)
-    held.undo()
+    for (const held of holds) held.undo()
     return true
   }
 
@@ -512,10 +547,11 @@ export function createMcpPreloadGate(
    * @returns whether a global hold was released.
    */
   const releaseGlobalHold = (entryId: string): boolean => {
-    const held = preHeld.get(entryId)
-    if (held?.global !== true) return false
+    const held = preHeld.get(entryId)?.find(candidate => candidate.global)
+    if (held === undefined) return false
+    dropPreHeld(entryId, held)
+    held.undo()
     const { entry } = held
-    releasePreHeldRow(entryId)
     void entry.update({ disabled: false }, false, true).catch((error: unknown) => {
       warn(`mcp-manager: cannot mount the global MCP row "${entryId}": ${String(error)}`)
     })
@@ -567,7 +603,7 @@ export function createMcpPreloadGate(
     }
     pendingPreHeld.delete(entry)
     const entryId = presetLeafId(options.id)
-    preHeld.set(entryId, { entry, undo, global })
+    addPreHeld(entryId, { entry, undo, global })
     heldRowIds.add(entryId)
     onRowTaken?.()
   }
@@ -610,7 +646,7 @@ export function createMcpPreloadGate(
           // shadows `disabled` on the rows it holds, so reading it back would
           // report its own hold as a user disabling the row.
           enabled: entry.options.disabled !== true,
-          held: preHeld.get(entryId)?.global === true,
+          held: preHeld.get(entryId)?.some(hold => hold.global) === true,
           mounted: (entry.fiber?.uid ?? null) !== null && entry.fiber?.state !== 4,
           // Carried so the roster can report this row's configuration issues and
           // credential field names (the settings page opens its credential
@@ -637,13 +673,13 @@ export function createMcpPreloadGate(
    */
   const holdMountedGlobal = (entry: GateEntry): boolean => {
     const entryId = presetLeafId(String(entry.options.id))
-    if (preHeld.has(entryId)) return false
+    if (preHeld.get(entryId)?.some(hold => hold.global) === true) return false
     const fiber = entry.fiber
     if (fiber === undefined || fiber.uid === null || fiber.dispose === undefined) return false
     const row = entry as unknown as { disabled?: boolean | undefined }
     const previousDisabled = Object.getOwnPropertyDescriptor(row, 'disabled')
     Object.defineProperty(row, 'disabled', { configurable: true, enumerable: false, value: true })
-    preHeld.set(entryId, {
+    addPreHeld(entryId, {
       entry,
       global: true,
       undo: () => {

@@ -1,14 +1,14 @@
 import { resolve, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { McpCatalog } from '../src/mcp-catalog.ts'
 import { databaseCatalogStorage } from '../src/mcp-catalog-store.ts'
 import { mcpEntryConfig } from '../src/mcp-config.ts'
 import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.ts'
 import type { LazyTool } from '../src/mcp-carrier.ts'
-import { McpManager } from '../lib/index.mjs'
+import { McpManager } from '../src/index.ts'
 
 const sdk = vi.hoisted(() => ({
   clients: [] as { closed: number }[],
@@ -242,3 +242,6 @@ describe('the editor read of a recorded listing', () => {
     expect(sdk.clients).toHaveLength(0)
   })
 })
+
+// The database this run wrote is the run's own scratch; it does not outlive it.
+afterAll(async () => { await rm(root, { recursive: true, force: true }) })

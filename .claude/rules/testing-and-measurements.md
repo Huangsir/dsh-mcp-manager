@@ -20,15 +20,16 @@ paths:
 默认宿主位置为 `../../deepseek-harness`，可用 `DSH_HARNESS_ROOT` 指定其它 checkout。
 覆盖导入/启动、pending Host injection、分组与表达式禁用、旧代/子代理、manager-only 重载和清单隔离。
 
-`pnpm test` 现在是 **21 个 spec 文件 / 219 项**：合并进来的 UI 规范收敛一侧新增 `tests/client-css.spec.ts`
+`pnpm test` 现在是 **41 个 spec 文件 / 490 项**（各轮增量见下方快照）。早期合并进来的 UI 规范收敛一侧新增 `tests/client-css.spec.ts`
 （TSX↔CSS 类名双向、token/圆角/焦点环/字号成对）与 `tests/config-issues.spec.ts`（诊断文案进字典）；本轮新增
 `tests/mcp-pool.spec.ts`、`tests/fiber-publication.spec.ts`、
 `tests/mcp-gate.spec.ts` 的 6 项**挂载前拦截**用例（`update` 直接返回、`init` 从未调用、`fiber` 保持 undefined；
 非本插件的行与 `eager` 下立即还原；切回 `eager` 能撤销遮蔽并真正挂载）、全局平面的读取/拦截单测，以及
 **`tests/mcp-row-state.spec.ts`（`rowAllowed`：明确 `false` 压过 `suppressed` 兜底）与全局写入目标/行级只读的单测**。
-`pnpm run test:harness` 是 **6 个 harness spec / 25 项**（`zero-launch`（4 项）、`global-zero-launch`（**5 项**：
+`pnpm run test:harness` 是 **7 个 harness spec / 27 项**（`zero-launch`（4 项）、`global-zero-launch`（**5 项**：
 全局行在 `dynamic`/`lazy` 下不被 import、`eager` 下照常挂载、被 hold 的行能按需加载、组合已挂载的行由 late hold 接管、
-切回 `eager` 后连用户文件一起完好）、`on-demand-pool`、`plugin-startup`、`preset-compat`、`global-toggle`）。
+切回 `eager` 后连用户文件一起完好）、`on-demand-pool`（4 项）、`plugin-startup`（3 项）、`preset-compat`（6 项）、
+`global-authoring`（3 项）、`global-auto-enable`（2 项））。
 **2026-10-16 快照(合并 + 全局行开关修复后，最终产物)**：`pnpm test` **19/204 通过**、`pnpm run test:harness` **6/25 通过**、
 `pnpm run typecheck` 与 `pnpm run build` 通过；产物 `lib/index.mjs` = `121B8C0A…`、`lib/client.js` = `E1B1051A…`。
 **2026-10-16 合并快照（UI 规范收敛 + 「MCP 优化」设置页，当前工作树）**：`pnpm test` **21/219 通过**、
@@ -42,7 +43,7 @@ main 侧的历史读数。
 `pnpm run test:metadata` 通过、`pnpm run typecheck` / `pnpm run build` 通过；产物 `lib/index.mjs` = `2771BA61…`、
 `lib/client.js` = `4FEC5E73…`。浏览器实测（名册行右侧对齐与上下居中、平面标记芯片、页签全宽、新增弹窗一个落点
 下拉、全局不可写时的灰项与原因、必填 `*` 与自动命名、工具列表 token 与居中 loading、设置页无残留描述、名册无导入
-按钮、JSON 校验落在字段标签行且失焦才判、工具页签无加载按钮且进页签即列举）见 [docs/testing.md](../docs/testing.md)
+按钮、JSON 校验落在字段标签行且失焦才判、工具页签无加载按钮且进页签即列举）见 [docs/testing.md](../../docs/testing.md)
 第十一至十七节。
 **2026-12-06 快照（五项修复 + stdio 自动关闭，D36–D40）**：`pnpm run typecheck` 退出码 0、`pnpm test` **38 文件 / 424 项通过**
 （新增 `tests/mcp-identity.spec.ts` 4 项、`tests/row-keys.spec.tsx` 6 项（其中 3 项名字键回退用例于 2026-12-07 删除）、`tests/mcp-tool-count.spec.tsx` 3 项、
@@ -53,7 +54,7 @@ tools」4 项）、`pnpm run build` 通过；产物 `lib/index.mjs` = `5592FE94�
 宿主包跑，结果与未改动的基线（`git archive HEAD` 导出到临时目录）逐文件一致 —— 6 个文件失败 / 1 个通过
 （`on-demand-pool` 4/4），共 15 失败 / 12 通过；失败来自环境、不是改动引入，**不能当回归证据**；临时文件已删除。
 **当时隔离实例未跑**；后续补测见下面 2026-12-07 快照。明细见
-[docs/testing.md](../docs/testing.md) 的「2026-12-06 五项修复与 stdio 自动关闭」一节。
+[docs/testing.md](../../docs/testing.md) 的「2026-12-06 五项修复与 stdio 自动关闭」一节。
 **2026-12-07 web profile 真实宿主补测**：用户授权使用 web profile 临时安装工作区插件，并临时搬运 desktop 模型配置。
 动态插入 + 单台空闲 10 秒：模型首次调用 PID 36648，10.004 秒后退出；不重新加载直接调用启动 PID 36986，10.003 秒后退出；
 连续两次调用复用 PID 37341，距末次调用 10.007 秒退出。GUI 已验证预览/应用/刷新保持、默认与单台策略保存、61 项工具内部滚动与名册计数、Agent 说明。
@@ -76,13 +77,14 @@ stderr 为空；`eager` 对照四台长期存活；多次 `mcp_load` 复用同�
 形状 A 连回调都不发生。**推荐把全局行放在它自己的 file-backed Include 文件里**。**未覆盖**：真实 `npx -y` 冷启动路径、
 GUI 里由模型决定的调用路径、`tools/list_changed` 跨会话 resync、活动实例内运行中切换加载模式、活动实例里的 `lazy` 池复用、
 `mcp_search` 工具本身、新增/导入/删除行与编辑弹窗「保存」的浏览器实测、用户 Include 的注释保留
-—— 明细见 [docs/testing.md](../docs/testing.md)。旧产物 `9B5D8D19…` / `D498FEC7…` 的读数保留在 testing.md 里作为历史。
+—— 明细见 [docs/testing.md](../../docs/testing.md)。旧产物 `9B5D8D19…` / `D498FEC7…` 的读数保留在 testing.md 里作为历史。
 
-**行为验证记录在 [docs/testing.md](../docs/testing.md)**：harness 回归的覆盖矩阵与结果、隔离实例实测（启动零拉起 /
+**行为验证记录在 [docs/testing.md](../../docs/testing.md)**：harness 回归的覆盖矩阵与结果、隔离实例实测（启动零拉起 /
 常驻复用 / `eager` 对照）的读数、复现命令与未覆盖项。改加载、池或闸门行为后按它复跑，并把新结果写回去；
 **没跑过的项不要写成已通过**。
 **2026-12-07 代码验收后的六条修复（D53）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 461 项通过**，`node --test tests/plugin-metadata.test.mjs` 2 项通过，`pnpm run build` 通过；产物 `lib/index.mjs` = `1535C26C…`（247941 字节，少了未使用的 `optimize` 构造参数），`lib/client.js` = `97EBDFC5…`（231066 字节）。新增 5 项测试（重复名只收一次、清空描述、A→B→A 连点、写入未返回时快照先到、重启用失败保留 claim）；其中 A→B→A 连点与「快照先到」两项先在未修复的代码上确认是红的，其余三项只在修复后跑过。本轮没有真实浏览器复跑：改动全在 jsdom 已覆盖的分支上，页面外观未变。明细见 testing.md 的 D53 一节。
-**2026-12-07 刷新覆盖所有服务器、列表跟随、工具页签先读缓存（D55）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 467 项通过**（连跑三轮相同），`node --test tests/plugin-metadata.test.mjs` 2 项通过，`pnpm run build` 通过；产物 `lib/index.mjs` = `15EE43CE…`（250495 字节），`lib/client.js` = `3D329FB7…`（236215 字节）。`tests/mcp-probe.spec.ts` 增至 15 项（本地声明也刷新、远程失败保留旧记录、编辑器读缓存两项），`tests/mcp-connection-probe.spec.tsx` 增至 29 项（打开页签只读缓存、点刷新才连、失败显示真实原因），`tests/mcp-catalog-controls.spec.tsx` 增至 15 项（目录变了通知设置页重读，清空也算）。刷新现在会临时启动本地服务器进程；桌面端 profile 还没换装这一版（待确认）。明细见 testing.md 的 D55 一节。
+**2026-12-07 刷新覆盖所有服务器、列表跟随、工具页签先读缓存（D55）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 467 项通过**（连跑三轮相同），`node --test tests/plugin-metadata.test.mjs` 2 项通过，`pnpm run build` 通过；产物 `lib/index.mjs` = `15EE43CE…`（250495 字节），`lib/client.js` = `3D329FB7…`（236215 字节）。`tests/mcp-probe.spec.ts` 增至 16 项（本地声明也刷新、远程失败保留旧记录、编辑器读缓存两项），`tests/mcp-connection-probe.spec.tsx` 增至 29 项（打开页签只读缓存、点刷新才连、失败显示真实原因），`tests/mcp-catalog-controls.spec.tsx` 增至 15 项（目录变了通知设置页重读，清空也算）。刷新现在会临时启动本地服务器进程；桌面端 profile 还没换装这一版（待确认）。明细见 testing.md 的 D55 一节。
 **2026-12-07 工具搜索改用 BM25（D56）**：`pnpm run typecheck` 退出码 0、`pnpm test` **39 文件 / 479 项通过**（连跑三轮相同），`pnpm run test:metadata` 2 项通过，`pnpm run build` 通过；产物 `lib/index.mjs` = `DFAFC97E…`（257319 字节），`lib/client.js` = `105EB17D…`（237020 字节，多了那份英文停用词表，约 1KB）。`tests/mcp-optimize.spec.ts` 增至 30 项（部分命中、英文按开头匹配且三个字母以下只匹配自身、中文相邻、停用词、全是虚词匹配不到、少见词更值钱），`tests/mcp-load.spec.ts` 增至 50 项（跨服务一起排、加载与搜索同一套匹配、全是虚词什么都不加载）。代码评审实测出并已改掉：英文双向按开头匹配会误命中、全是虚词等同于空查询会加载整台。没有在真实 Harness 实例里做端到端搜索；桌面端 profile 还没换装这一版。明细见 testing.md 的 D56 一节。
 **2026-12-07 英文词形归并与搜索模块拆分（D57）**：`pnpm run typecheck` 退出码 0、`pnpm test` **40 文件 / 483 项通过**（连跑三轮相同），`pnpm run test:metadata` 2 项通过，`pnpm run build` 通过；产物 `lib/index.mjs` = `766C76BF…`（259885 字节，多出一行 `import stemmer from "wink-porter2-stemmer"`，库本身不内联），`lib/client.js` = `3D329FB7…`（236215 字节，与加入搜索之前相同：停用词表与词形库都不在浏览器包里）。`tests/mcp-search.spec.ts` 为新文件（搜索测试从 `tests/mcp-optimize.spec.ts` 搬出）19 项（新增按词干匹配、只共享开头的词仍分开、每种拼写都保留开头匹配），`tests/mcp-optimize.spec.ts` 余 14 项，`tests/mcp-load.spec.ts` 增至 51 项（`issues` 加载 `create_issue`）。代码评审实测出并已改掉：按词干归并查询里的不同写法会丢掉一半开头匹配（`log logs` 找不到 `login`），已改为每种拼写各算一个词，392 个查询和上一版产物对比无一丢失。没有在真实 Harness 实例里做端到端搜索；按用户选择本轮不发版，版本号仍是 1.10.0（稍后已发版 1.11.0，见下）。明细见 testing.md 的 D57 一节。
 **2026-12-07 发版 1.11.0**：版本号 1.10.0 → 1.11.0，重新构建后产物与 D57 相同（`lib/index.mjs` = `766C76BF…`，`lib/client.js` = `3D329FB7…`）；发版状态上 `pnpm run typecheck` 退出码 0、`pnpm test` **40 文件 / 483 项通过**、`pnpm run test:metadata` 2 项通过。标签 `v1.11.0`。明细见 testing.md 的发版一节。
+**2026-12-09 Neon 评审修复**：`pnpm run typecheck` 退出码 0、`pnpm test` **41 文件 / 490 项通过**、`pnpm run test:metadata` 2 项通过、`pnpm run build` 通过；产物 `lib/index.mjs` = `BC132EE2…`（261008 字节），`lib/client.js` = `259C9C74…`（237468 字节）。新增 `tests/remote-surface.spec.ts`（Remote 三处齐静态检查，4 项）；`tests/mcp-pool.spec.ts` 37 项（慢启动不挡别行、两会话同一份清单；删常量假断言）；`tests/mcp-gate.spec.ts` 25 项（同名行两份 hold 各自撤销；发布点与非本仓树两条用例补真）；`tests/mcp-probe.spec.ts` 16 项改读源码；两个落盘 spec 补 `afterAll` 并删掉遗留 3.9GB / 37MB 残留目录。池与闸门有行为改动，`pnpm run test:harness` **未跑**：默认宿主 checkout `../../deepseek-harness` 不存在。客户端四处修复无浏览器复跑。明细见 testing.md 的 Neon 评审一节。

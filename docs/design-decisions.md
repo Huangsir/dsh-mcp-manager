@@ -71,6 +71,7 @@ kind: "package-reference"
 | D54 | fork 用自己的包名 `@huangsir/dsh-mcp-manager`，安装改为从 Git 仓取（2026-12-07） | 沿用原名时装的还是「同名的包换了个来源」，DSH 与插件市场会把它当成 npm 上那个包，更新时可能被顶回 1.7.4 |
 | D56 | 工具搜索改用 BM25：部分命中也返回、所有服务的工具一起排、中文按连续两字三字切；`mcp_search` 与 `mcp_load(query)` 共用一套（2026-12-07） | 用户要求「改成用 BM25」并参考 mcpproxy；旧规则要求每个词原样出现，驼峰工具名与中文几乎搜不到 |
 | D57 | 搜索的英文词形用库归并（`wink-porter2-stemmer`，Porter2）：`issues` 找得到 `issue`；D56 的开头匹配保留；搜索拆到只跑在宿主的 `mcp-search.ts`，浏览器包不再带搜索（2026-12-07） | D56 留下两个问题：词形不同就互相找不到；`mcp-optimize.ts` 被设置页共用，停用词表被打进 `lib/client.js`。用户选定「由专门的库处理」「词干相等 + 保留开头匹配」「拆成独立文件」「先改代码，不发版」 |
+| D58 | 全局平面不再靠 `EntryTree.write()` 认领：持久化判据接受 `write`/`commit`/`flush` 任一，Loader 兜底分支的 `enabled` 改读声明，被闸门按住的行算「用户仍允许」（2026-12-05） | 桌面宿主升 `0.2.3-alpha.3` 后按需清单整体消失：Loader 1.0.0-rc.8 删了 `write()`，旧判据恒为假，全局平面从名册与清单里消失，被按住的行还被兜底分支报成禁用 |
 
 ### D35 统一工具目录数据库
 
@@ -116,7 +117,7 @@ kind: "package-reference"
 - **理由**：旧行为在两头都反着来——没加载时启动又杀掉子进程；加载过的服务器在会话结束时被回收，下一个会话又要等一次冷启（`npx -y` 实测 7.5–23 秒）。而 MCP 服务器是**进程级资源**，"谁加载的"与"谁在用"本来就是两件事：连接共享不代表工具泄漏——工具注册仍然落在**调用方 agent 作用域**（D3、D8）。
 - **被否决**：
   1. **每会话一份连接 + 延迟回收**（旧行为）：`npx -y` 冷启 7.5–23 秒，第二个会话复用不上就等于每次会话都付一遍；再叠一个"延迟回收定时器"只是在给错误的粒度打补丁。
-  2. **给池加空闲 TTL**（5 分钟级）：没有需求支撑，而且会把"用过就留着"改成"过一会儿再付一次冷启"；留在路线图的待评估项（competitive-landscape P1）。**2026-12-06 起改为用户可选的策略**，默认值与「常驻」选项见 D39。
+  2. **给池加空闲 TTL**（5 分钟级）：没有需求支撑，而且会把"用过就留着"改成"过一会儿再付一次冷启"。**2026-12-06 起改为用户可选的策略**，默认值与「常驻」选项见 D39。
   3. **让池跨宿主重启持久化**（守护进程 / 开机自启）：超出插件边界，也绕开组合行的授权语义。
 - **代价 / 边界**：
   - 一份进程被多个会话共享：服务器自身崩溃或挂死会影响**所有**持有它的会话（旧行为下各会话相互隔离）。
@@ -460,7 +461,7 @@ kind: "package-reference"
   2. **用 optgroup 把预设分组、再留一个「全局」组**：全局与预设不是同一维度的分类，分组会把"落点"读成"先选类型再选实例"。
   3. **两个弹窗各改一份**：同名控件两份实现必然漂移（同一个 `preset · ` 前缀、同一个哨兵、同一个兜底项），所以抽成一个组件。
 - **代价**：`mcp.form.presetScope`（`Agent 预设`）与 `mcp.form.noPreset`（"这个组合里没有可写入的 Agent 预设"）两个字典键不再有任何消费点，中英各删一份；`mcp.form.noTarget` 仍由新增弹窗在"没有预设、也没有可写全局"时使用。要找编辑入口或落点语义，看 `McpTargetSelect.tsx`。
-- **实现**：[`src/client/McpTargetSelect.tsx`](../src/client/McpTargetSelect.tsx)（新）、[`src/client/McpEditor.tsx`](../src/client/McpEditor.tsx)（`planeOf` + 两级下拉删除，`initialTarget` / `editorTarget(mode, server, choice)`）、[`src/client/ClaudeImportDialog.tsx`](../src/client/ClaudeImportDialog.tsx)（同上）、[`src/client/locales.ts`](../src/client/locales.ts)（删两键 × 中英各一份）、`tests/client-css.spec.ts`（把新组件纳入"用到的类必须被定义、定义的类必须被引用"的检查名单）。
+- **实现**：[`src/client/McpTargetSelect.tsx`](../src/client/McpTargetSelect.tsx)（新）、[`src/client/McpEditor.tsx`](../src/client/McpEditor.tsx)（`planeOf` + 两级下拉删除，`initialTarget` / `editorTarget(mode, server, choice)`）、原 Claude 导入弹窗（同上，后随 D29 删除）、[`src/client/locales.ts`](../src/client/locales.ts)（删两键 × 中英各一份）、`tests/client-css.spec.ts`（把新组件纳入"用到的类必须被定义、定义的类必须被引用"的检查名单）。
 - **测试**：`npm test` **22 文件 / 259 项**全绿；浏览器读数（两个弹窗各只剩 1 个下拉、选项集合、不可写全局的灰项与原因、保存可用）见 [testing.md](testing.md) 第十二节。
 
 ### D28 必填标记与自动命名、平面标记改芯片并居中（2026-10-16）
@@ -572,24 +573,6 @@ kind: "package-reference"
   3. **保留按钮、把落点做成两个按钮**：正是 D27 收掉的「同一问题两个答案」。
 - **实现**：[`src/client/McpSection.tsx`](../src/client/McpSection.tsx) 的 `emptyList`、`locales.ts`（删三个键）。
 - **测试**：`npm test` **24 文件 / 268 项**、`npm run test:harness` **7 文件 / 27 项**全绿；隔离实例真实点击读数见 [testing.md](testing.md) 第十九节。
-
-### D35 全局平面不再靠 `EntryTree.write()` 认领（2026-12-05）
-
-- **背景**（用户原话：「mcp管理插件，在系统提示词是有注入有哪些mcp，现在好像没有了呢」）：桌面宿主当天升到 `0.2.3-alpha.3` 后，新会话的系统提示里没有按需清单，`mcp_load` 对全部全局服务器报 `unknown or disabled MCP server`；过一段时间清单又以系统更新消息的形式补发进来，那时才加载得动。
-- **根因**：Loader 1.0.0-rc.8 / Include 1.2 删除了 `EntryTree.write()`，改为 `commit(change)` + `flush()`（见该版本升级指南）。插件用 `filename: string && typeof write === 'function'` 认「文件支撑的 Include」（`isGlobalPlaneTree`），这个判据在新宿主上恒为 false：
-  1. `gate.globalRows()` 返回空 → 全局平面从名册与按需清单里整体消失；
-  2. 闸门对全局行只能走「先影藏 `disabled` 再 dispose」的晚接管分支，该分支同样用 `write` 判据，于是拿不到影藏 → 行要么被写回声明，要么被当成用户禁用；
-  3. `listMcpRows` 的 Loader 兜底分支读的是**实例 getter** `entry.disabled`，而闸门用它自己的影藏表达「我按住了这一行」——被按住的行因此报 `enabled: false`，`renderMcpInventory` 渲染出空段（空段不贡献 section），`allowedRows` 也把它们滤掉。
-- **结论**：
-  1. **持久化判据跨两代**：`filename` 是真正的判别项（内存组合树没有它），持久化方法接受 `write` / `commit` / `flush` 任一。收敛成一个 `persistsToFile()`，`isGlobalPlaneTree()` 与晚接管分支共用，不再各写一份。
-  2. **全局行的 `enabled` 读声明**：Loader 兜底分支改读 `entry.options.disabled`，并把闸门 `suppressedEntryIds()` 里的行当作「用户仍允许」（这正是 D17 的规则，此前只在大 walk 分支实现，兜底分支漏了）。
-  3. **不动旧宿主**：`write` 仍在判据里，0.2.2 及更早的宿主行为不变。
-- **被否决**：
-  1. **只改 `isGlobalPlaneTree`**：修好大 walk 后兜底分支仍会把被按住的行报成禁用，切回 `eager`/重建声明期间名册会闪一下错状态。
-  2. **用 `commit` 当唯一判据**：`EntryTree` 基类的每个子树都实现 `commit`（内存树是空操作），单看它会把预设树也认成全局平面。
-  3. **改用 `instanceof Include`**：要把 `@deepseek-ai/cordis-plugin-include` 变成硬依赖，而插件对所有宿主服务都是探测式读取。
-- **实现**：[`src/mcp-gate.ts`](../src/mcp-gate.ts)（`persistsToFile` / `isGlobalPlaneTree` / `holdAtPublication`）、[`src/lazy-mcp.ts`](../src/lazy-mcp.ts)（`listMcpRows` 的兜底分支）；回归用例 [`tests/mcp-rows.spec.ts`](../tests/mcp-rows.spec.ts)、[`tests/mcp-gate.spec.ts`](../tests/mcp-gate.spec.ts)（fixture 改为 Include 1.2 形状，保留 legacy `write` 形状）。
-- **测试**：`pnpm run typecheck` 通过；`pnpm test` **32 文件 / 337 项**全绿（新增 `mcp-rows.spec.ts` 4 项）。隔离实例复跑见 [testing.md](testing.md)。
 
 ### D36 一行有两个名字：Loader entry id 是地址，`serverName` 是模型看到的名字（2026-12-06）
 
@@ -733,11 +716,6 @@ tool search 默认开启：会话启动时进上下文的只有**工具名 + 服
 - `tool_reference` 是 Anthropic API 的服务端能力，依赖第一方 API 与支持该块的模型；DSH 面向任意 provider，没有这个原语。
 - 服务端检索的代价转移到了**请求体**：每轮都要发全部定义。受限网络或超大目录下不划算，我们的 `lazy` 恰好相反。
 - `ToolSearch` / `WaitForMcpServers` / `MCP_DISCOVERY_CACHE` 是 Claude Code 的客户端私有行为，只能作设计参照，不构成接口。
-
-## 待评估
-
-功能次序、竞品证据与实现落点归 [competitive-landscape.md](competitive-landscape.md) 的路线图；
-本页不再维护第二份待办清单，以免两处各自演化。
 
 ## 来源
 
@@ -909,3 +887,21 @@ tool search 默认开启：会话启动时进上下文的只有**工具名 + 服
 - 被否决的做法：手工列词尾规则（用户明确不要「挑挑拣拣」，也列不全）；把词形库打进浏览器包（浏览器端不搜索）；按词干把查询里的不同写法并成一个词（实现时自己加的，评审实测它只留下最后一个写法——查 `logs log` 找得到 `login`，换成 `log logs` 就找不到了，`file files` 找不到 `filename`——违背「保留开头匹配」，已去掉）。D56 否决的是中文分词库，这次加的是英文词形库，不是同一件事。没有做的：缓存词干（560 个工具搜一次实测 4.8 毫秒，不需要）。
 - 边角（如实记）：D56 保留开头匹配带来的重叠仍在——查 `address` 不会命中 `add`，但查 `add` 会按开头命中 `address`。中文没有词形变化，不涉及。
 - 测试：新增 `tests/mcp-search.spec.ts`（搜索测试从 `tests/mcp-optimize.spec.ts` 原样搬出，16 → 19 项）——新增「按词干匹配」「只共享开头的词仍然分开」「每种拼写都保留开头匹配（`log logs` 与 `logs log` 都找到 `login`）」，「按开头匹配」那条补上 `searches` 也能找到 `search`；`tests/mcp-load.spec.ts`（50 → 51 项）新增「`issues` 加载 `create_issue`」。模型看到的两个参数说明（`mcp_search.query`、`mcp_load.query`）同步写明「按词干或开头匹配」。
+
+### D58 全局平面不再靠 `EntryTree.write()` 认领（2026-12-05）
+
+- **背景**（用户原话：「mcp管理插件，在系统提示词是有注入有哪些mcp，现在好像没有了呢」）：桌面宿主当天升到 `0.2.3-alpha.3` 后，新会话的系统提示里没有按需清单，`mcp_load` 对全部全局服务器报 `unknown or disabled MCP server`；过一段时间清单又以系统更新消息的形式补发进来，那时才加载得动。
+- **根因**：Loader 1.0.0-rc.8 / Include 1.2 删除了 `EntryTree.write()`，改为 `commit(change)` + `flush()`（见该版本升级指南）。插件用 `filename: string && typeof write === 'function'` 认「文件支撑的 Include」（`isGlobalPlaneTree`），这个判据在新宿主上恒为 false：
+  1. `gate.globalRows()` 返回空 → 全局平面从名册与按需清单里整体消失；
+  2. 闸门对全局行只能走「先影藏 `disabled` 再 dispose」的晚接管分支，该分支同样用 `write` 判据，于是拿不到影藏 → 行要么被写回声明，要么被当成用户禁用；
+  3. `listMcpRows` 的 Loader 兜底分支读的是**实例 getter** `entry.disabled`，而闸门用它自己的影藏表达「我按住了这一行」——被按住的行因此报 `enabled: false`，`renderMcpInventory` 渲染出空段（空段不贡献 section），`allowedRows` 也把它们滤掉。
+- **结论**：
+  1. **持久化判据跨两代**：`filename` 是真正的判别项（内存组合树没有它），持久化方法接受 `write` / `commit` / `flush` 任一。收敛成一个 `persistsToFile()`，`isGlobalPlaneTree()` 与晚接管分支共用，不再各写一份。
+  2. **全局行的 `enabled` 读声明**：Loader 兜底分支改读 `entry.options.disabled`，并把闸门 `suppressedEntryIds()` 里的行当作「用户仍允许」（这正是 D17 的规则，此前只在大 walk 分支实现，兜底分支漏了）。
+  3. **不动旧宿主**：`write` 仍在判据里，0.2.2 及更早的宿主行为不变。
+- **被否决**：
+  1. **只改 `isGlobalPlaneTree`**：修好大 walk 后兜底分支仍会把被按住的行报成禁用，切回 `eager`/重建声明期间名册会闪一下错状态。
+  2. **用 `commit` 当唯一判据**：`EntryTree` 基类的每个子树都实现 `commit`（内存树是空操作），单看它会把预设树也认成全局平面。
+  3. **改用 `instanceof Include`**：要把 `@deepseek-ai/cordis-plugin-include` 变成硬依赖，而插件对所有宿主服务都是探测式读取。
+- **实现**：[`src/mcp-gate.ts`](../src/mcp-gate.ts)（`persistsToFile` / `isGlobalPlaneTree` / `holdAtPublication`）、[`src/lazy-mcp.ts`](../src/lazy-mcp.ts)（`listMcpRows` 的兜底分支）；回归用例 [`tests/mcp-rows.spec.ts`](../tests/mcp-rows.spec.ts)、[`tests/mcp-gate.spec.ts`](../tests/mcp-gate.spec.ts)（fixture 改为 Include 1.2 形状，保留 legacy `write` 形状）。
+- **测试**：`pnpm run typecheck` 通过；`pnpm test` **32 文件 / 337 项**全绿（新增 `mcp-rows.spec.ts` 4 项）。隔离实例复跑见 [testing.md](testing.md)。

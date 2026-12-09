@@ -210,10 +210,14 @@ describe('publication-point hold', () => {
       onPublish => { publish = onPublish; return () => {} },
     )
     // The gate answers for the mount first, then a row is published while the
-    // mode still holds it — the order a composition row really arrives in.
+    // mode still holds it — the order a composition row really arrives in. The
+    // publication carries the entry and its owned tree: a bare fiber would give
+    // holdAtPublication nothing to identify, and the hold below would come from
+    // the mount rather than from this publish.
     await gate.reconcile()
     const fiber = { dispose: vi.fn(async () => {}) }
-    publish({ fiber })
+    publish({ fiber, entry, tree: mount.tree })
+    expect(fiber.dispose).toHaveBeenCalledTimes(1)
     expect(gate.suppressedEntryIds()).toEqual(['row'])
     mode = 'eager'
     await gate.reconcile()
@@ -319,7 +323,10 @@ describe('pre-mount hold (rows built before the plugin applied)', () => {
     const { entry } = entryUnderConstruction()
     gate.onEntryInit(entry)
     entry.parent = { tree }
-    await entry.update(rowOptions('other:row', '@deepseek-ai/dsh-something-else') as never)
+    // The row names the MCP module on purpose: a foreign module would hand back
+    // before the tree was ever asked about, and `ownsTree: false` would go
+    // unexercised.
+    await entry.update(rowOptions('other:row') as never)
     expect(Object.getOwnPropertyDescriptor(entry, 'disabled')).toBeUndefined()
     expect(entry.fiber).toEqual({ state: 2, uid: 12 })
     gate.dispose()
@@ -360,6 +367,34 @@ describe('pre-mount hold (rows built before the plugin applied)', () => {
     await built.entry.update(rowOptions() as never)
     expect(built.entry.fiber).toEqual({ state: 2, uid: 12 })
     gate.dispose()
+  })
+
+  it('holds two presets that declare the same row id apart, so dispose undoes both', async () => {
+    const gate = gateFor(() => 'dynamic')
+    const first = entryUnderConstruction()
+    const second = entryUnderConstruction()
+    const firstOriginal = first.entry.update
+    const secondOriginal = second.entry.update
+    gate.onEntryInit(first.entry)
+    gate.onEntryInit(second.entry)
+    // The wrapped `update` is what names the hold, so it is captured after the
+    // tag, not before.
+    const firstNamed = first.entry.update
+    const secondNamed = second.entry.update
+    first.entry.parent = { tree }
+    second.entry.parent = { tree }
+    // `presetLeafId` reduces both ids to "row"; the holds must still be kept
+    // per entry, or one preset's shadow would outlive its hold.
+    await firstNamed(rowOptions('standard:row') as never)
+    await secondNamed(rowOptions('reviewer:row') as never)
+    expect(first.entry.init).not.toHaveBeenCalled()
+    expect(second.entry.init).not.toHaveBeenCalled()
+    gate.dispose()
+    expect(Object.getOwnPropertyDescriptor(first.entry, 'disabled')).toBeUndefined()
+    expect(Object.getOwnPropertyDescriptor(second.entry, 'disabled')).toBeUndefined()
+    expect(first.entry.update).toBe(firstOriginal)
+    expect(second.entry.update).toBe(secondOriginal)
+    expect(gate.suppressedEntryIds()).toEqual([])
   })
 })
 

@@ -173,19 +173,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const rowTaken: { current?: () => void } = {}
   const mountReader = createPresetMountReader(ctx, scopes, () => { queueMicrotask(() => { rowTaken.current?.() }) })
   ctx.effect(() => () => { mountReader.dispose() }, 'mcp-manager: preset mount reader')
-  /**
-   * Resolve a published fiber to its owning row without the gate.
-   *
-   * This runs only while the gate is still being built, and only to keep a
-   * composed MCP row's publication from going unreported: a row that got this
-   * far is already running, so the Loader-driven reconcile has to stop it.
-   */
-  const mcpRowOf = (fiber: unknown): string | undefined => {
-    const entry = (fiber as { readonly parent?: Record<PropertyKey, unknown> } | undefined)
-      ?.parent?.[Symbol.for('cordis.entry')] as { readonly options?: { readonly name?: string; readonly id?: string } } | undefined
-    if (entry?.options?.name !== MCP_CLIENT_MODULE) return undefined
-    return entry.options.id
-  }
   // The gate decides a preset row's fate at the row's fiber publication, which
   // is the only moment early enough to keep an MCP server from starting: the
   // mcp-client plugin spawns inside its own callback, and Cordis emits
@@ -205,13 +192,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     )
   }
   publish = fiber => {
-    const missed = mcpRowOf(fiber)
-    if (missed !== undefined) {
-      ctx.logger.warn(
-        `mcp-manager: MCP row "${missed}" was published before the preload gate existed, so it may have started once; `
-        + 'the row synchronization stops it and it stays held from here on',
-      )
-    }
     gate.onPublish({ fiber })
   }
   entryInit = (entry: unknown) => { gate.onEntryInit(entry as GateEntry) }

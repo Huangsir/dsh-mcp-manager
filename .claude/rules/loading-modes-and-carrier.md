@@ -29,7 +29,7 @@ paths:
 三种取值对**两个平面**都生效:preset 行与全局行(见「预加载闸门」)。`eager` 下全局行由组合挂载;`dynamic`/`lazy` 下
 启动不拉起,可由 `mcp_load` 按需加载并与其他会话共用同一条连接;工具过滤对全局行仍不生效(见「工具过滤」第 3 条)。
 三种模式的取舍、否决过的替代方案,以及 Claude Code / Messages API 的延迟加载先例对照,见
-[docs/design-decisions.md](../docs/design-decisions.md);本节只讲实现契约。
+[docs/design-decisions.md](../../docs/design-decisions.md);本节只讲实现契约。
 
 ## 载体选择(src/mcp-carrier.ts)
 
@@ -83,7 +83,6 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
 所以 preset 行的工具会顺着 preset 继承下去。反过来,`mcp_load` 挂进的是**调用方那一个 agent 的 ctx**,
 父会话加载的服务器不会漏给子代理(父的 `restrict()` 同理到不了子代理 —— AllenLogo 的 README 记过同一条实测)。
 要"绑到 agent 且它的子代理也能用",用 preset 行;要"只给这一个会话",用 `mcp_load`。
-同类插件的做法对比见 [docs/competitive-landscape.md](../docs/competitive-landscape.md) 的「作用域分层」。
 
 `mcp_load` / `mcp_unload`(+ `lazy` 下的 `mcp_call`、优化页开启时的 `mcp_search`)让一个会话**按需启动**某台 MCP,
 省掉工具 schema 的 token。**服务器清单不做成工具,而是进系统提示**(见 [rules/context-budget.md](context-budget.md) 的「按需清单」),所以工具面最多四个:

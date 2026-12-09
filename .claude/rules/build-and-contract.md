@@ -43,8 +43,6 @@ paths:
   所以过滤规则放这里,不要挪回 controller。
 - `docs/design-decisions.md` —— 加载相关决策的参考页(为什么这样设计、否决过什么、Claude 先例对照)。
   改加载模式、闸门、工具过滤的语义时先读它,并把新决策补进去。
-- `docs/competitive-landscape.md` —— 同类插件对比与功能路线图(社区三簇做法、逐维度差距、P0-P3 待办)。
-  决定"下一步做什么"前先读它,做完一条就地更新。
 - `docs/testing.md` —— 行为验证记录:harness 回归的覆盖矩阵与结果、隔离实例实测(启动零拉起 / 常驻复用 / `eager` 对照)
   的原始读数与复现命令、以及未覆盖项。改加载行为后按它复跑,并把新结果写回去。
 
@@ -74,14 +72,14 @@ paths:
 
 ## Typert Remote(前后端通信)
 
-host 侧:`class McpManager extends TypertRemoteService`,构造里 `super(ctx, 'mcpManager')`,方法加 `@Remote('name')`。
+host 侧:`class McpManager extends TypertRemoteService`,构造里 `super(ctx, 'mcpUiManager')`,方法加 `@Remote('name')`。
 **无条件注册这个服务** —— 不要用 `if (ctx.get('loader') !== undefined)` 之类前置守卫,守卫为假时服务根本不注册,
 客户端 RPC 会收到 HTTP 404。host 网关按服务方法的**运行时参数名**推导 invocation descriptor,
 
 - 新增一个 Remote 方法要**三处齐**:`@Remote('x')` 方法(形参必须叫 `request`)+ `src/remote.ts` 的
   `TYPERT_REMOTE.descriptors` 加一行 + `src/client/index.ts` 的 `McpManagerNamespace` 接口。
   漏掉 descriptor 的表现是客户端调用失败/"not mounted"。
-- client 侧:`await ctx.remote.$mount(TYPERT_REMOTE)`,之后用 `ctx.get('remote.mcpManager')` 调用。
+- client 侧:`await ctx.remote.$mount(TYPERT_REMOTE)`,之后用 `ctx.get('remote.mcpUiManager')` 调用。
 - 客户端贡献对象是 `{ package, descriptors }`;`descriptors` 里每个参数/结果的 codec 必须 `mode: 'strict'`,
   **两种 schema 座位都要带**(`schema.parse` 与 `create()` 工厂),缺 `create()` 时 `ctx.remote.$mount` 抛
   `strict codec has no create() factory`,整个 client 半边直接加载失败(浏览器只显示 "Failed to load plugins",

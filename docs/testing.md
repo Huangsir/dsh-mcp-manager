@@ -1989,10 +1989,10 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 ## 2026-12-07 刷新覆盖所有服务器、列表跟随、工具页签先读缓存（D55）
 
 - 起因：用户点完设置页的「刷新」（反馈「已刷新 8 台 HTTP/SSE 服务器目录」）回到服务器列表，发现数字没变。查因：刷新只连 HTTP/SSE；刷完没通知列表重读；列表的工具数优先取会话里那条活连接，会盖住刚刷新的目录。
-- `pnpm run typecheck` 退出码 0；`pnpm test` **39 文件 / 466 项通过**（连续跑三轮相同）；`node --test tests/plugin-metadata.test.mjs` 2 项通过；`pnpm run build` 通过。
+- `pnpm run typecheck` 退出码 0；`pnpm test` **39 文件 / 467 项通过**（连续跑三轮相同）；`node --test tests/plugin-metadata.test.mjs` 2 项通过；`pnpm run build` 通过。
 - 产物：`lib/index.mjs` SHA-256 `15ee43ce79dce537846b8aa534c391ca63b2d35ea34d9b460b87d3d3a38611be`（250495 字节）；`lib/client.js` SHA-256 `3d329fb75a3955cb5c85e5d3d859ff24cc9e48257a3eeeb86059fcee8117a6b7`（236215 字节）。
 - 本轮新增或改写的测试：
-  - `tests/mcp-probe.spec.ts`（13 → 15 项）：原来那条「只刷 HTTP、本地记录不动」拆成「本地声明也会刷新并替换旧记录」（含失败时保留旧记录）与「远程拿不到时保留旧记录」；新增「编辑器读到的缓存」两项——命中时给工具名、描述与 token 且不连接，配置改过就不命中且不绑行键（`stats()[0].key` 仍是回落标签）。
+  - `tests/mcp-probe.spec.ts`（13 → 16 项）：原来那条「只刷 HTTP、本地记录不动」拆成「本地声明也会刷新并替换旧记录」（含失败时保留旧记录）与「远程拿不到时保留旧记录」；新增「编辑器读到的缓存」两项——命中时给工具名、描述与 token 且不连接，配置改过就不命中且不绑行键（`stats()[0].key` 仍是回落标签）。
   - `tests/mcp-connection-probe.spec.tsx`（27 → 28 项）：打开工具页签只读缓存、`listMcpTools` 不被调用、页签标注「来自缓存」；点「刷新」才连一次，标注消失。
   - `tests/mcp-catalog-controls.spec.tsx`（14 → 15 项）：刷新失败不通知；刷新成功通知一次；「清空缓存」也通知（它同样改变列表上的数字）。
   - `tests/mcp-connection-probe.spec.tsx` 再加一项「失败时显示真实原因」：拒绝原因带 `reason: 'spawn uvx ENOENT'` 时，探测与工具页签都显示「…：spawn uvx ENOENT」，不再显示那句笼统英文。
@@ -2036,3 +2036,16 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 发版状态上的检查：`pnpm run typecheck` 退出码 0、`pnpm test` **40 文件 / 483 项通过**、`pnpm run test:metadata` 2 项通过。
 - 发版步骤按 `build-and-contract.md` 的「发版」一节：带注释的标签 `v1.11.0` 指向发版提交，`git push origin master --follow-tags` 推送。
 - 没有做的：仍然没有在真实 Harness 实例里做端到端搜索。装这一版时插件会多装一个依赖 `wink-porter2-stemmer`（纯函数包，写在 `dependencies`）。
+
+## 2026-12-09 Neon 评审修复
+
+- 背景：四份 Neon 评审（宿主代码 / 客户端与构建 / 测试 / 文档与 README）共 23 项，用户确认后逐项处理；竞品文档按用户要求删除。
+- 红在绿前的两条：池的「慢启动不挡别行」（旧实现把整个 `opener.open` 串在全局队列里，新测试在旧实现上挂起直到超时，新实现通过）；闸门的「两个 preset 声明同名行」（`preHeld` 改为按行存列表，新测试在旧的覆盖写法上先红后绿）。连同上一轮的 claim/settle 修复，池的新增用例都有先红记录。
+- 宿主侧六处：池 `claim` 清 `unclaimed` 标记、`settle` 有 claim 不关连接（上轮已做，本轮一并提交）；池 `acquire` 只串行记账、打开连接在队列外等待；闸门 `preHeld` 同名行各存各的 `undo`，全局释放只撤销全局那份；`lazy-mcp` 的 `reregister` 补上 proxy 载体早退、`releaseAgent` 删掉代理记录；`index.ts` 的 `publish` 只转发给闸门（逐 fiber 的漏发警告删除，聚合警告保留）；`refreshCatalog` 的目录键改用 `mcpRowKey`（entry id，不再拿 serverName 拼）。
+- 客户端四处：工具页签「刷新」在从未列出时按存储规则播种（首次列出失败不再把下一次刷新变成全部隐藏）；保存弹窗改为全部写完再由 `onSaved` 关闭（描述/规则/自动关闭失败不再无声，弹窗留在出错字段上）；`optimizeWritten` 逐字段在快照确认后清除（不再用本页旧值压掉外部修改）；工具列表请求带代次守卫（A 行的慢响应写不进 B 行）。
+- 测试侧：新增 `tests/remote-surface.spec.ts` 4 项（`@Remote`、挂载 descriptor、客户端接口三处同名，descriptor 形参必须叫 `request`）；`tests/mcp-pool.spec.ts` 37 项——新增「慢启动不挡别行」「两会话读同一份完整清单」，删掉「`NO_TOOL_FILTER` 存在」的假断言；`tests/mcp-gate.spec.ts` 25 项——新增同名行用例，「发布点拦截」用例补上 entry 与归属树（原先只发裸 fiber，走到的是挂载拦截而非发布拦截），「非本仓树」用例改用 MCP 模块名（原先在模块名一步就返回，`ownsTree` 没被问到）；`tests/plugin-metadata.test.mjs` 删掉本地构造 `titles` 映射的恒真断言；`tests/mcp-probe.spec.ts` 改 import 源码（vitest 能降级装饰器，不再依赖构建产物）。
+- 落盘清理：`tests/mcp-catalog-store.spec.ts` 与 `tests/mcp-probe.spec.ts` 补 `afterAll` 自清理（本轮及上一轮运行后各自目录均已为空）；删除历史遗留 `.scratch/mcp-catalog-store-tests`（3.9GB，110 个目录）与 `.scratch/mcp-probe-tests`（37MB，127 个目录）。
+- 文档侧：删 `docs/competitive-landscape.md` 及其 7 处引用；重复的 D35 小节改编号 D58 并补清单行（D1–D57 → D1–D58）；规则文件里 `mcpManager`→`mcpUiManager`、`addMcps` 残留、`mcp-manager:` 前缀、preload 判据、10 处相对链接、测试计数等按评审修正；README 中英文「检索模式」改为写索引、匹配、排序用到的算法；AGENTS 目录补齐宿主侧模块。
+- 结果：`pnpm run typecheck` 退出码 0；`pnpm test` **41 文件 / 490 项通过**；`pnpm run test:metadata` 2 项通过；`pnpm run build` 通过，产物 `lib/index.mjs` SHA-256 `bc132ee2dd91f22dd7d319e5eeb39e99a5a40e5d6444241fb09a7552b95cc8e5`（261008 字节）、`lib/client.js` SHA-256 `259c9c7448ab84c564d7b84c8a18d35e81d93e51b0ce0b74c08086578fc4bf00`（237468 字节）。
+- 没有做的：`pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在，无法复跑（改动了池与闸门，本来应当复跑；本轮以 `mcp-pool` 37 项、`mcp-gate` 25 项、`fiber-publication` 单测覆盖）。客户端四处修复没有真实浏览器复跑，行为由代码审查与 typecheck 保障。
+

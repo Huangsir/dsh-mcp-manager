@@ -576,6 +576,14 @@ export class McpSettingsController {
     // The snapshot showing the mode this controller last wrote is that write's
     // acknowledgement: from here on a stored value is proof again.
     if (snapshot.value?.loading === this.loadingWritten) this.loadingWritten = undefined
+    // The same acknowledgement, field by field: once the snapshot answers what
+    // this controller wrote, that field's memo has done its job. Keeping it
+    // would make the next write re-apply this page's old value over whatever
+    // edited the field in the meantime.
+    const stored = snapshot.value?.optimize
+    for (const field of Object.keys(this.optimizeWritten)) {
+      if (stored?.[field] === this.optimizeWritten[field]) Reflect.deleteProperty(this.optimizeWritten, field)
+    }
     this.store.set(this.projection())
   }
 }

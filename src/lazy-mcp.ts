@@ -743,6 +743,9 @@ export function registerMcpTools(
    */
   const releaseAgent = (agentId: string): void => {
     scopedAgents.delete(agentId)
+    // The session's context must not outlive the session: this map is the only
+    // other place that holds it.
+    agents.delete(agentId)
     const perAgent = views.get(agentId)
     if (perAgent === undefined) return
     for (const serverName of [...perAgent.keys()]) void releaseView(agentId, serverName)
@@ -923,20 +926,27 @@ export function registerMcpTools(
     return true
   }
 
-  /** Rebuild one native view's registrations from its current admitted set. */
+  /**
+   * Rebuild one native view's registrations from its current admitted set.
+   *
+   * A proxy view has no registrations to rebuild: `lazy` keeps every tool out
+   * of the request and reaches them through the fixed `mcp_call` proxy, so
+   * widening only changes what that proxy admits.
+   */
   const reregister = async (agentId: string, serverName: string, view: LoadedView): Promise<void> => {
+    const selection = admittedTools(view.connection.tools, view.filter, view.admits, policyNow())
+    view.tools = selection.visible
+    view.hidden = selection.hidden
+    if (view.carrier === 'proxy') return
     const agent = agents.get(agentId)
     const registry = agent?.ctx.get('tools') as ToolRegistry | undefined
     if (agent === undefined || registry === undefined) return
-    const selection = admittedTools(view.connection.tools, view.filter, view.admits, policyNow())
     const adapter = await resolveAdapter()
     view.definitions = swapNativeTools(
       registry,
       view.definitions,
       nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, invokerOf(view)),
     )
-    view.tools = selection.visible
-    view.hidden = selection.hidden
   }
 
   /** Remember one server's discovery result, honouring its own freshness hint. */
