@@ -2049,3 +2049,11 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 结果：`pnpm run typecheck` 退出码 0；`pnpm test` **41 文件 / 490 项通过**；`pnpm run test:metadata` 2 项通过；`pnpm run build` 通过，产物 `lib/index.mjs` SHA-256 `bc132ee2dd91f22dd7d319e5eeb39e99a5a40e5d6444241fb09a7552b95cc8e5`（261008 字节）、`lib/client.js` SHA-256 `259c9c7448ab84c564d7b84c8a18d35e81d93e51b0ce0b74c08086578fc4bf00`（237468 字节）。
 - 没有做的：`pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在，无法复跑（改动了池与闸门，本来应当复跑；本轮以 `mcp-pool` 37 项、`mcp-gate` 25 项、`fiber-publication` 单测覆盖）。客户端四处修复没有真实浏览器复跑，行为由代码审查与 typecheck 保障。
 
+## 2026-12-09 发版 1.11.1
+
+- 内容：Neon 评审 23 项处理的全部提交（宿主 6 处、客户端 4 处、测试 4 项、文档清理），版本号 1.11.0 → 1.11.1。
+- 改完版本号重新 `pnpm run build`，产物与前一次逐字节相同（版本号不进产物）：`lib/index.mjs` SHA-256 `bc132ee2dd91f22dd7d319e5eeb39e99a5a40e5d6444241fb09a7552b95cc8e5`（261008 字节），`lib/client.js` SHA-256 `259c9c7448ab84c564d7b84c8a18d35e81d93e51b0ce0b74c08086578fc4bf00`（237468 字节）。
+- 发版状态上的检查：`pnpm run typecheck` 退出码 0、`pnpm test` **41 文件 / 490 项通过**、`pnpm run test:metadata` 2 项通过（都在上一提交内跑过，本次只改版本号）。
+- 步骤按 `build-and-contract.md` 的「发版」一节：带注释的标签 `v1.11.1` 指向发版提交，`git push origin master --follow-tags` 推送。
+- 没有做的：与上一节相同——`pnpm run test:harness` 未跑（默认宿主 checkout 不存在），客户端修复无浏览器复跑。
+
