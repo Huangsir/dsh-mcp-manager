@@ -101,6 +101,13 @@ import { mcpRowKey } from './mcp-gate.ts'
 import { renderMcpInventory } from './mcp-inventory.ts'
 import type { PooledConnection, PoolKey } from './mcp-pool.ts'
 import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
+import {
+  extractProactiveQuery,
+  selectProactiveTools,
+  type ProactiveMessage,
+  type ProactiveServerCandidate,
+  type ProactiveToolMatch,
+} from './mcp-proactive.ts'
 import type { ExternalMcpRegistry } from './external-mcp.ts'
 import {
   filterMcpTools,
@@ -160,8 +167,11 @@ interface McpClientModule {
   createMcpToolDefinition?(ctx: Context, options: McpToolDefinitionOptions): unknown
 }
 
-/** One session's use of a pooled connection: what it registered, and its filter. */
+/** One session's use of one server: what it registered, and its filter. */
 interface LoadedView {
+  /** The session this view belongs to, and the server name it is filed under. */
+  readonly agentId: string
+  readonly serverName: string
   readonly rowKey: string
   readonly carrier: 'native' | 'proxy'
   /**
@@ -169,13 +179,19 @@ interface LoadedView {
    * it: a stdio server may be stopped for sitting unused and started again by
    * the next call, and the release of this view's claim must reach the process
    * that is actually running.
+   *
+   * Absent while the session holds only the catalogue's idea of the server —
+   * what proactive registration builds — until its first real call opens the
+   * connection.
    */
-  connection: PooledConnection
+  connection: PooledConnection | undefined
+  /** The connection being opened for this view, shared by every call arriving meanwhile. */
+  connecting?: Promise<PooledConnection>
   /** The pool identity and the config the view's connection was opened with. */
   readonly poolKey: PoolKey
   readonly config: McpEntryConfig
   /** The pool claim token this view holds on its connection; released with it. */
-  readonly claimId: string
+  claimId: string | undefined
   /** Rules this view was admitted with; a re-sync recomputes the same set. */
   readonly filter: McpToolFilter
   /** The tools this session may call, in the server's own order. */
@@ -199,6 +215,13 @@ interface LoadedView {
  * row's rules left visible.
  */
 type ToolNarrowing = (tool: LazyTool) => boolean
+
+/** The part of a session the proactive path reads: its scope, and what it has said. */
+interface ProactiveAgent {
+  readonly id: string
+  readonly ctx: Context
+  readonly session?: { deriveMessages?(): readonly unknown[] }
+}
 
 /** The last `:`-separated segment of a loader-qualified row id. */
 function leafId(id: string): string {
@@ -613,6 +636,29 @@ export function registerMcpTools(
    */
   const searchEnabled = policyNow().search
   /**
+   * The rows one scope may load, nearest first: composed rows the user has not
+   * disabled, and a preset's rows only for a scope inside that preset.
+   * @param rows - every row the composition declares.
+   * @param scope - the scope asking; undefined sees no preset's rows.
+   * @returns the rows that scope may load, a nearer agent's rows before the rest.
+   */
+  const visibleRowsForScope = (rows: readonly McpRow[], scope?: object): McpRow[] => rows.filter(row =>
+    row.externalConfig === undefined
+      ? row.enabled && (row.presetScope === undefined || scope !== undefined
+        && (external ? external.scopeDistance(row.presetScope, scope) < Number.MAX_SAFE_INTEGER
+          : scopeChainOf(scope).includes(row.presetScope)))
+      : external?.visible({
+        owner: row.entryId, serverName: row.serverName, config: row.externalConfig,
+        scope: row.externalKind ?? 'global',
+        scopeKey: row.externalScope,
+      }, scope) === true,
+  ).sort((a, b) => {
+    const priority = (row: McpRow): number => row.externalKind === 'agent'
+      ? external?.scopeDistance(row.externalScope, scope) ?? Number.MAX_SAFE_INTEGER
+      : row.externalConfig === undefined ? 1_000_000 : 2_000_000
+    return priority(a) - priority(b)
+  })
+  /**
    * The rows this session may load: composed rows the user has not disabled.
    * The gate is re-read first because a preset composition is also rebuilt when
    * its file changes, and a row that just came back would otherwise be treated
@@ -620,22 +666,7 @@ export function registerMcpTools(
    */
   const allowedRows = async (scope?: object): Promise<McpRow[]> => {
     await gate.reconcile()
-    return listMcpRows(ctx, gate, external).filter(row =>
-      row.externalConfig === undefined
-        ? row.enabled && (row.presetScope === undefined || scope !== undefined
-          && (external ? external.scopeDistance(row.presetScope, scope) < Number.MAX_SAFE_INTEGER
-            : scopeChainOf(scope).includes(row.presetScope)))
-        : external?.visible({
-          owner: row.entryId, serverName: row.serverName, config: row.externalConfig,
-          scope: row.externalKind ?? 'global',
-          scopeKey: row.externalScope,
-        }, scope) === true,
-    ).sort((a, b) => {
-      const priority = (row: McpRow): number => row.externalKind === 'agent'
-        ? external?.scopeDistance(row.externalScope, scope) ?? Number.MAX_SAFE_INTEGER
-        : row.externalConfig === undefined ? 1_000_000 : 2_000_000
-      return priority(a) - priority(b)
-    })
+    return visibleRowsForScope(listMcpRows(ctx, gate, external), scope)
   }
   /** Session claims, keyed by agent id then serverName. */
   const views = new Map<string, Map<string, LoadedView>>()
@@ -679,6 +710,50 @@ export function registerMcpTools(
   }
 
   /**
+   * Make sure a view holds a live connection, opening it on the first call.
+   *
+   * A view that proactive registration built carries the catalogue's tool
+   * definitions and no connection: nothing is started until the session calls
+   * one of them. Calls that arrive while the first connection is opening share
+   * it, so a session claims a server once however many of its calls overlap.
+   * @param view - the session's view of one row.
+   * @returns the connection the view calls.
+   * @throws the connection's own error when the server cannot be started, or
+   *   when the session unloaded the view while the server was starting.
+   */
+  const ensureConnected = async (view: LoadedView): Promise<PooledConnection> => {
+    if (view.connection !== undefined) return view.connection
+    view.connecting ??= (async (): Promise<PooledConnection> => {
+      const live = await pool.acquire(view.poolKey, view.config)
+      // Claimed before any further work, under a token unique to this
+      // connection, for the reason a load claims before it registers.
+      const claimId = `${view.agentId}\u0000${(claimSerial += 1)}`
+      pool.claim(view.poolKey, live, claimId)
+      // The session may have unloaded the view while the server was starting.
+      if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
+        await pool.release(live, claimId)
+        throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
+      }
+      view.connection = live
+      view.claimId = claimId
+      remember(view.rowKey, {
+        tools: live.tools,
+        truncated: live.truncated,
+        ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
+      }, view.config, catalog.epoch)
+      // The server's own listing replaces the catalogue's copy. What the
+      // session may call does not change with it: that is still the set its
+      // tools were registered for.
+      const selection = admittedTools(live.tools, view.filter, view.admits, policyNow())
+      view.tools = selection.visible
+      view.hidden = selection.hidden
+      view.truncated = live.truncated
+      return live
+    })().finally(() => { delete view.connecting })
+    return await view.connecting
+  }
+
+  /**
    * Run one upstream tool call for a session's view, on a connection that is
    * running.
    *
@@ -700,6 +775,7 @@ export function registerMcpTools(
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> => {
+    await ensureConnected(view)
     const live = await pool.acquire(view.poolKey, view.config)
     if (live !== view.connection) {
       // The pointer that is replaced here is captured first: `view` is one of
@@ -731,7 +807,10 @@ export function registerMcpTools(
     if (perAgent.size === 0) views.delete(agentId)
     for (const dispose of [...view.definitions.values()].reverse()) dispose()
     view.definitions.clear()
-    await pool.release(view.connection, view.claimId)
+    // A view that never got a call holds no connection, so it holds no claim.
+    if (view.connection !== undefined && view.claimId !== undefined) {
+      await pool.release(view.connection, view.claimId)
+    }
     return true
   }
 
@@ -810,10 +889,13 @@ export function registerMcpTools(
    * session with the tools it already had.
    */
   const resyncView = async (agentId: string, serverName: string, view: LoadedView): Promise<void> => {
-    const selection = admittedTools(view.connection.tools, view.filter, view.admits, policyNow())
+    const connection = view.connection
+    // Only a view that holds the connection that changed has anything to re-read.
+    if (connection === undefined) return
+    const selection = admittedTools(connection.tools, view.filter, view.admits, policyNow())
     view.tools = selection.visible
     view.hidden = selection.hidden
-    view.truncated = view.connection.truncated
+    view.truncated = connection.truncated
     if (view.carrier === 'proxy') return
     const agent = agents.get(agentId)
     const registry = agent?.ctx.get('tools') as ToolRegistry | undefined
@@ -843,6 +925,13 @@ export function registerMcpTools(
    * The text is a snapshot, refreshed through {@link McpToolRegistration.refresh}.
    */
   let inventoryRows: McpRow[] = []
+  /**
+   * The rows a proactive match may offer, and each one's connection config.
+   * {@link refresh} reads both from declarations alone, because the match
+   * itself runs where nothing can be awaited.
+   */
+  let preparedRows: readonly McpRow[] = []
+  let preparedConfigs: ReadonlyMap<string, McpEntryConfig> = new Map()
   const systemPrompt = ctx.get('systemPrompt') as SystemPromptRegistry | undefined
   const inventorySection = systemPrompt?.section({
     name: 'mcp-manager:on-demand',
@@ -875,6 +964,35 @@ export function registerMcpTools(
     inventoryRows = listMcpRows(ctx, gate, external).filter(row =>
       row.externalConfig !== undefined || row.enabled,
     )
+    if (onDemandMode !== 'dynamic') return
+    // A proactive match runs where nothing can be awaited, so everything it
+    // needs is read here: the definition adapter, and each loadable row's
+    // connection config — from its declaration alone, no server is started.
+    if (adapter === undefined) {
+      try {
+        await resolveAdapter()
+      } catch (error) {
+        ctx.logger.warn(`mcp-manager: tools cannot be registered before a load on this harness: ${String(error)}`)
+      }
+    }
+    const rows: McpRow[] = []
+    const configs = new Map<string, McpEntryConfig>()
+    for (const row of inventoryRows) {
+      if (disposed) return
+      try {
+        const config = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), row.serverName)
+        if (diagnoseRowConfig(config).length === 0) {
+          rows.push(row)
+          configs.set(row.key, config)
+        }
+      } catch {
+        // A row whose declaration cannot be read is not offered; loading it
+        // reports the reason.
+      }
+    }
+    if (disposed) return
+    preparedRows = rows
+    preparedConfigs = configs
   }
 
   const stopAll = async (): Promise<void> => {
@@ -934,7 +1052,10 @@ export function registerMcpTools(
    * widening only changes what that proxy admits.
    */
   const reregister = async (agentId: string, serverName: string, view: LoadedView): Promise<void> => {
-    const selection = admittedTools(view.connection.tools, view.filter, view.admits, policyNow())
+    const connection = view.connection
+    // Reached only for a view that holds a connection: a load connects first.
+    if (connection === undefined) return
+    const selection = admittedTools(connection.tools, view.filter, view.admits, policyNow())
     view.tools = selection.visible
     view.hidden = selection.hidden
     if (view.carrier === 'proxy') return
@@ -954,6 +1075,146 @@ export function registerMcpTools(
     catalog.remember(config, discovery, key, Date.now(), epoch)
   }
 
+
+  /**
+   * Register the tools one match selected for a session, synchronously.
+   *
+   * Nothing here starts a server: the definitions come from the local
+   * catalogue and the first real call opens the connection. A server the
+   * session already holds only gains the tools it was missing, and a name
+   * another owner registered in the session's scope is left to that owner —
+   * the registry refuses a duplicate.
+   * @param agent - the session the tools are registered for.
+   * @param matches - what the match selected, most relevant first.
+   */
+  const registerProactiveMatchesSync = (agent: ProactiveAgent, matches: readonly ProactiveToolMatch[]): void => {
+    if (adapter === undefined || matches.length === 0) return
+    const registry = agent.ctx.get('tools') as ToolRegistry | undefined
+    if (registry === undefined) return
+    const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
+    const foreign = new Set(registry.schemas(scope).map(schema => schema.name))
+    const perAgent = viewsFor(agent.id)
+    /** Each server's matches, keeping the match order inside a server. */
+    const groups = new Map<string, ProactiveToolMatch[]>()
+    for (const match of matches) {
+      const group = groups.get(match.serverName) ?? []
+      group.push(match)
+      groups.set(match.serverName, group)
+    }
+    for (const [serverName, group] of groups) {
+      const matched = new Set(group.map(match => match.tool.name))
+      const existing = perAgent.get(serverName)
+      if (existing !== undefined) {
+        // A view that took the whole server admits everything already.
+        if (existing.admits === undefined) continue
+        const previous = existing.admits
+        // A connected view keeps the server's own listing; one still on the
+        // catalogue gains the newly matched tools beside those it holds.
+        const held = existing.connection === undefined
+          ? [
+            ...existing.tools,
+            ...group.map(match => match.tool).filter(tool => !existing.tools.some(old => old.name === tool.name)),
+          ]
+          : existing.tools
+        if (!held.some(tool => matched.has(tool.name) && !previous(tool))) continue
+        existing.admits = tool => previous(tool) || matched.has(tool.name)
+        existing.tools = held
+        try {
+          existing.definitions = swapNativeTools(
+            registry,
+            existing.definitions,
+            nativeDefinitions(agent.ctx, adapter, serverName, admittedOf(existing), invokerOf(existing)),
+          )
+        } catch (error) {
+          // The previous generation is still registered: say so and keep it.
+          existing.admits = previous
+          ctx.logger.warn(`mcp-manager: could not add tools of "${serverName}" to a session: ${String(error)}`)
+        }
+        continue
+      }
+      const free = group.filter(match => !foreign.has(match.publicName))
+      if (free.length === 0) continue
+      const head = free[0]!
+      const admitted = new Set(free.map(match => match.tool.name))
+      const view: LoadedView = {
+        agentId: agent.id,
+        serverName,
+        rowKey: head.rowKey,
+        carrier: 'native',
+        connection: undefined,
+        poolKey: { rowKey: head.rowKey, serverName, fingerprint: connectionFingerprint(head.config) },
+        config: head.config,
+        claimId: undefined,
+        filter: head.filter,
+        // The catalogue's copy of the server. Its own listing replaces these
+        // three fields when the first call connects.
+        tools: free.map(match => match.tool),
+        hidden: 0,
+        truncated: false,
+        definitions: new Map<string, () => void>(),
+        admits: tool => admitted.has(tool.name),
+      }
+      try {
+        view.definitions = swapNativeTools(
+          registry,
+          new Map(),
+          nativeDefinitions(agent.ctx, adapter, serverName, admittedOf(view), invokerOf(view)),
+        )
+      } catch (error) {
+        ctx.logger.warn(`mcp-manager: could not register tools of "${serverName}" for a session: ${String(error)}`)
+        continue
+      }
+      perAgent.set(serverName, view)
+      agents.set(agent.id, agent)
+      bindAgentScope(agent)
+    }
+  }
+
+  /**
+   * Match one session's recent conversation against the local catalogue and
+   * act on it, synchronously.
+   *
+   * This runs inside events that precede the step's tool list being fixed, so
+   * it reads only what a refresh prepared and what the catalogue remembers: no
+   * declaration is fetched and no server is started. A server the catalogue
+   * holds nothing fresh for is simply not a candidate.
+   * @param agent - the session about to run a step.
+   * @param claimed - the messages claimed for that step, not yet in its history.
+   */
+  const syncProactiveForAgent = (agent: ProactiveAgent, claimed: readonly ProactiveMessage[]): void => {
+    if (disposed || onDemandMode !== 'dynamic' || adapter === undefined) return
+    const policy = policyNow()
+    if (policy.proactive === 'off') return
+    const history = (agent.session?.deriveMessages?.() ?? []) as readonly ProactiveMessage[]
+    const query = extractProactiveQuery(history, claimed)
+    if (query === '') return
+    const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
+    const candidates: ProactiveServerCandidate[] = []
+    for (const row of visibleRowsForScope(preparedRows, scope)) {
+      const config = preparedConfigs.get(row.key)
+      const entry = config === undefined ? undefined : catalog.peek(config)
+      if (config === undefined || entry === undefined) continue
+      candidates.push({
+        rowKey: row.key,
+        serverName: row.serverName,
+        config,
+        tools: entry.tools,
+        filter: readers.filterFor(row.key),
+      })
+    }
+    const matches = selectProactiveTools(query, candidates, policy)
+    if (policy.proactive === 'auto') registerProactiveMatchesSync(agent, matches)
+  }
+
+  // A session's messages are claimed before the step's tool list is fixed, so
+  // a tool registered here is one that step can call. `dynamic` alone
+  // registers tools: `lazy` reaches them through `mcp_call`, and `eager`
+  // registers nothing on demand.
+  if (onDemandMode === 'dynamic') {
+    registrations.push(ctx.on('agent/inbox/claimed', (payload) => {
+      syncProactiveForAgent(payload.agent, [payload.message as unknown as ProactiveMessage])
+    }))
+  }
 
   register(defineTool({
     name: 'mcp_load',
@@ -1108,6 +1369,9 @@ export function registerMcpTools(
 
       const existing = viewsFor(agent.id).get(serverName)
       if (existing !== undefined) {
+        // A view that proactive registration built has not started its server:
+        // a load asks for the server itself, so it connects here.
+        await ensureConnected(existing)
         // A second load only ever widens what the session already has, so a
         // later query can add tools without taking any away. A load with no
         // `query`/`tool` asks for the whole server, so it widens a narrowed view
@@ -1202,6 +1466,8 @@ export function registerMcpTools(
       // Built before it is published below: a parallel load that won the race
       // undoes these registrations again.
       const view: LoadedView = {
+        agentId: agent.id,
+        serverName,
         rowKey: row.key,
         carrier,
         connection,
@@ -1550,9 +1816,14 @@ export function registerMcpTools(
       const serverName = String((args as { server: string }).server)
       const view = views.get(agent.id)?.get(serverName)
       if (view === undefined) return { server: serverName, released: false, stopped: false }
+      // A view that never got a call holds no connection, so none can stop.
       const connection = view.connection
       await releaseView(agent.id, serverName)
-      return { server: serverName, released: true, stopped: connection.claims.size === 0 }
+      return {
+        server: serverName,
+        released: true,
+        stopped: connection !== undefined && connection.claims.size === 0,
+      }
     },
   }))
 
@@ -1563,6 +1834,8 @@ export function registerMcpTools(
       registrations.length = 0
       inventorySection?.()
       inventoryRows = []
+      preparedRows = []
+      preparedConfigs = new Map()
       await stopAll()
     },
     refresh,

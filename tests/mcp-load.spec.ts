@@ -147,6 +147,9 @@ function harness(options: {
   const rootCtx = {
     baseUrl: 'file:///fake/index.mjs',
     get: (name: string) => services.get(name),
+    // Under `dynamic` the plugin subscribes to session events to register
+    // tools before a step. These tests never emit one.
+    on: () => () => {},
     logger: { warn: () => {} },
   } as unknown as Context
   const agentCtx = {
