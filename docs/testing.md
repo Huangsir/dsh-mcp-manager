@@ -2066,3 +2066,11 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 检查：`pnpm run typecheck` 退出码 0；`pnpm test` **41 文件 / 490 项通过**；`pnpm run test:metadata` 2 项通过（其中一项断言 locale 标题等于包名去掉 scope，无 scope 时取包名本身）；`pnpm run build` 通过，产物 `lib/index.mjs` SHA-256 `a3ae67ebfd771261e7ffcbd60231b343fa97daaafbb42bfc18dbcdf098b38aa9`（260888 字节）、`lib/client.js` SHA-256 `407fb1cb26815a0f120be145cb0fa9a1c2a8cb2a2f765f91a1f6e9141cb4f583`（237318 字节），`HANDOFF_ID` 已随包名更新。
 - 没有做的：`pnpm run test:harness` 未跑（默认宿主 checkout 不存在）；没有在真实 profile 上换装（旧名 remove、新名从 git add，等用户确认）；未发版，版本号仍是 1.11.1，标签与推送待确认。
 
+## 2026-12-10 发版 1.12.0
+
+- 内容：D59（包名改回 `dsh-mcp-manager`）与上一节的全部改动，版本号 1.11.1 → 1.12.0（改名按 D54 先例算一次新发布）。
+- 改完版本号重新 `pnpm run build`，产物与前一次逐字节相同（版本号不进产物）：`lib/index.mjs` SHA-256 `a3ae67ebfd771261e7ffcbd60231b343fa97daaafbb42bfc18dbcdf098b38aa9`（260888 字节），`lib/client.js` SHA-256 `407fb1cb26815a0f120be145cb0fa9a1c2a8cb2a2f765f91a1f6e9141cb4f583`（237318 字节）。
+- 发版状态上的检查：`pnpm run typecheck` 退出码 0、`pnpm test` **41 文件 / 490 项通过**、`pnpm run test:metadata` 2 项通过（都在上一提交内跑过，本次只改版本号）。
+- 步骤按 `build-and-contract.md` 的「发版」一节：带注释的标签 `v1.12.0` 指向发版提交，`git push origin master --follow-tags` 推送。
+- 换装：desktop 与 web 两个 profile 先 `remove` 旧包名、再 `add github:Huangsir/dsh-mcp-manager#v1.12.0`（用户确认）。重启前那一行按旧名找不到模块，属预期。
+
