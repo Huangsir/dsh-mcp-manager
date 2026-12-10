@@ -55,6 +55,21 @@
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 
+/* A row that stacks: its usual line first, then what the chosen option does. */
+.rowStack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+/* The stacked row's own line: the same two ends as any other row. */
+.rowHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 /* The column's own end does not need a rule under it. */
 .group > .row:last-child {
   border-bottom: none;
@@ -79,6 +94,13 @@
 .rowDesc {
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-tertiary);
+}
+
+/* What the chosen option does, under the control that chose it. It sets no
+   `display`, so the UA rule for [hidden] keeps the unchosen ones off screen. */
+.segmentPanel {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .rowControl {

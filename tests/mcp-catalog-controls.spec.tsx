@@ -3,7 +3,7 @@ import { act, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNod
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { McpOptimizeSection, type McpOptimizeSectionProps } from '../src/client/McpOptimizeSection.tsx'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import type { McpCatalogStateResult, RefreshMcpCatalogResult } from '../src/types.ts'
 
 // Keep Host overlay machinery out of this component's action/feedback tests.
@@ -12,6 +12,33 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Input: (props: InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
   Switch: ({ checked, onChange, label, disabled }: { checked: boolean; onChange: (value: boolean) => void; label: string; disabled?: boolean }) => <input type="checkbox" aria-label={label} checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />,
   Toast: ({ text }: { text: string; children?: ReactNode }) => <div role="status" data-toast>{text}</div>,
+  // Every option is a real button with the id a panel can name, so a test
+  // picks one the way a pointer does.
+  SegmentedControl: <T extends string>({ id, value, options, onChange, label, disabled }: {
+    id?: string
+    value: T
+    options: readonly { value: T; label: string; disabled?: boolean }[]
+    onChange: (value: T) => void
+    label: string
+    disabled: boolean
+  }) => (
+    <div role="group" aria-label={label}>
+      {options.map(option => (
+        <button
+          key={option.value}
+          id={id === undefined ? undefined : `${id}-${option.value}`}
+          type="button"
+          role="radio"
+          data-choice={option.value}
+          aria-checked={option.value === value}
+          disabled={disabled || option.disabled === true}
+          onClick={() => { onChange(option.value) }}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ),
 }))
 
 const localEntry = { key: 'local:fixture', tools: 3, ageMs: 600_000, truncated: false, transport: 'stdio' as const, expired: false }
@@ -26,6 +53,7 @@ function deferred<T>() {
 let root: Root | undefined
 let container: HTMLDivElement
 const dictionary = zh as Record<string, string>
+const english = en as Record<string, string>
 function props(overrides: Partial<McpOptimizeSectionProps> = {}): McpOptimizeSectionProps {
   return {
     t: key => zh[key],
@@ -219,6 +247,8 @@ describe('MCP database catalogue controls', () => {
  */
 const storedPolicy = { search: true, searchIndex: true, pageSize: 10, namesOnly: true, maxTools: 20, annotations: true, hideDestructive: true }
 const POLICY_ROWS = 6
+/** The policy rows one on-demand mode shows: only `dynamic` registers tools, so only it offers proactive registration. */
+const rowsUnder = (loading: 'dynamic' | 'lazy'): number => POLICY_ROWS + (loading === 'dynamic' ? 1 : 0)
 /** The three groups whose rows only the on-demand tools read. */
 const POLICY_GROUPS = [zh['opt.group.search'], zh['opt.group.load'], zh['opt.group.annotations']]
 
@@ -228,7 +258,16 @@ describe('which groups the settings page carries, by the loading mode it shows',
   it.each(['dynamic', 'lazy'] as const)('carries every policy group and the catalogue under %s', async (loading) => {
     await mount(props({ loading }))
     for (const title of [...POLICY_GROUPS, zh['opt.group.catalog']]) expect(headings()).toContain(title)
-    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(POLICY_ROWS)
+    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(rowsUnder(loading))
+    // Proactive registration adds tools to a step, which only 动态插入 does.
+    expect(container.querySelector('[data-optimize-field="proactive"]') !== null).toBe(loading === 'dynamic')
+    // One number caps both a listing and a proactive step, so the listing size
+    // says so only where the proactive row is on the page.
+    const listingSize = container.querySelector('[data-optimize-field="pageSize"]')!.textContent!
+    expect(listingSize.includes(zh['opt.pageSize.desc.proactive'])).toBe(loading === 'dynamic')
+    expect(listingSize).toContain(zh['opt.pageSize.desc'])
+    // Under 延迟加载 nothing on the page speaks of a setting that is not there.
+    expect(container.textContent?.includes(zh['opt.proactive.desc'])).toBe(loading === 'dynamic')
     // The retired per-server cap is neither a row nor a word in the page.
     expect(container.querySelector('[data-optimize-field="maxTools"]')).toBeNull()
     expect(dictionary['opt.maxTools']).toBeUndefined()
@@ -255,14 +294,92 @@ describe('which groups the settings page carries, by the loading mode it shows',
   })
 
   it('brings the groups back with what was stored when the page stops showing 全部加载', async () => {
-    const face = props({ loading: 'eager', useMcpSettings: selector => selector({ available: true, writable: true, loading: 'eager', descriptions: {}, tools: {}, optimize: storedPolicy, lifecycle: {} }) })
+    const face = props({ loading: 'eager', useMcpSettings: selector => selector({ available: true, writable: true, loading: 'eager', descriptions: {}, tools: {}, optimize: { ...storedPolicy, proactive: 'hint' }, lifecycle: {} }) })
     await mount(face)
     expect(headings()).toEqual([zh['opt.group.catalog']])
     await act(async () => { root!.render(<McpOptimizeSection {...face} loading="dynamic" />) })
     for (const title of POLICY_GROUPS) expect(headings()).toContain(title)
-    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(POLICY_ROWS)
+    expect(container.querySelectorAll('[data-optimize-field]')).toHaveLength(rowsUnder('dynamic'))
     // Hidden was not cleared.
     const search = container.querySelector<HTMLInputElement>('[data-optimize-field="search"] input[type="checkbox"]')
     expect(search?.checked).toBe(true)
+    expect(proactiveChoice('hint').getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+/** The proactive registration row, and one of its three choices. */
+const proactiveRow = (): Element => container.querySelector('[data-optimize-field="proactive"]')!
+const proactiveChoice = (value: string): HTMLButtonElement =>
+  proactiveRow().querySelector<HTMLButtonElement>(`[data-choice="${value}"]`)!
+/** What the row's save state says; empty when it says nothing. */
+const proactiveState = (): string | null =>
+  proactiveRow().querySelector('[role="status"]')?.textContent ?? null
+/** The ids of the panels on screen: one per choice is mounted, the rest are hidden. */
+const proactivePanelsShown = (): string[] =>
+  [...proactiveRow().querySelectorAll('[role="tabpanel"]')].filter(panel => !panel.hasAttribute('hidden')).map(panel => panel.id)
+
+describe('the proactive registration row', () => {
+  it('offers three choices, starts at 直接注册, and says what each one does', async () => {
+    await mount()
+    const choices = [...proactiveRow().querySelectorAll('[role="radio"]')]
+    expect(choices.map(item => item.textContent)).toEqual([
+      zh['opt.proactive.off'], zh['opt.proactive.hint'], zh['opt.proactive.auto'],
+    ])
+    expect(proactiveChoice('auto').getAttribute('aria-checked')).toBe('true')
+    expect(proactiveRow().textContent).toContain(zh['opt.proactive.desc'])
+    // One panel per choice, each named by its own choice, and only the chosen
+    // one on screen.
+    const panels = [...proactiveRow().querySelectorAll('[role="tabpanel"]')]
+    expect(panels).toHaveLength(3)
+    for (const panel of panels) {
+      expect(proactiveRow().querySelector(`[id="${panel.getAttribute('aria-labelledby')}"]`)).not.toBeNull()
+    }
+    expect(proactivePanelsShown()).toHaveLength(1)
+    expect(proactivePanelsShown()[0]).toContain('-auto-panel')
+    expect(proactiveRow().textContent).toContain(zh['opt.proactive.auto.desc'])
+    // The other two are mounted, because the control names them, and hidden.
+    expect(proactiveRow().querySelector('[role="tabpanel"][hidden]')?.textContent).not.toContain(zh['opt.proactive.auto.desc'])
+  })
+
+  it('writes the choice the user makes, and says only that it is saving', async () => {
+    const saved = deferred<void>()
+    const setOptimize = vi.fn(() => saved.promise)
+    await mount(props({ setOptimize }))
+    expect(proactiveState()).toBe('')
+    await act(async () => { proactiveChoice('hint').click() })
+    expect(setOptimize).toHaveBeenCalledWith('proactive', 'hint')
+    expect(proactiveState()).toBe(zh['opt.state.saving'])
+    await act(async () => { saved.resolve() })
+    expect(proactiveState()).toBe('')
+  })
+
+  it('shows what was stored, in the control and in the panel on screen', async () => {
+    await mount(props({ useMcpSettings: selector => selector({ available: true, writable: true, loading: 'dynamic', descriptions: {}, tools: {}, optimize: { ...storedPolicy, proactive: 'off' } }) }))
+    expect(proactiveChoice('off').getAttribute('aria-checked')).toBe('true')
+    expect(proactivePanelsShown()).toHaveLength(1)
+    expect(proactivePanelsShown()[0]).toContain('-off-panel')
+  })
+
+  it('takes no input while the document is read-only', async () => {
+    const face = props({ useMcpSettings: selector => selector({ available: true, writable: false, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {} }) })
+    await mount(face)
+    for (const value of ['off', 'hint', 'auto']) expect(proactiveChoice(value).disabled).toBe(true)
+    await act(async () => { proactiveChoice('off').click() })
+    expect(face.setOptimize).not.toHaveBeenCalled()
+  })
+
+  it('is worded the same way in both languages', () => {
+    expect(dictionary['opt.search']).toBe('工具检索（mcp_search）')
+    expect(english['opt.search']).toBe('Tool search (mcp_search)')
+    for (const key of [
+      'opt.proactive', 'opt.proactive.desc',
+      'opt.proactive.off', 'opt.proactive.off.desc',
+      'opt.proactive.hint', 'opt.proactive.hint.desc',
+      'opt.proactive.auto', 'opt.proactive.auto.desc',
+      'opt.pageSize.desc.proactive',
+    ]) {
+      expect(dictionary[key], key).toBeTruthy()
+      expect(english[key], key).toBeTruthy()
+    }
   })
 })

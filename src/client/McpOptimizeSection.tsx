@@ -4,7 +4,8 @@
  * The second tab of the MCP settings page. The roster answers "which servers
  * exist and when may a session load one"; this panel answers the orthogonal
  * question the MCP client best-practices guide calls progressive discovery —
- * whether the model can search before loading, whether a listing is paged,
+ * whether the model can search before loading or is offered tools before it
+ * asks, whether a listing is paged,
  * whether argument schemas are deferred to the moment they are needed, and how
  * long a discovery result may be reused instead of reconnecting.
  *
@@ -17,15 +18,18 @@
  * @module dsh-mcp-manager/client/McpOptimizeSection
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Input, Switch, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Button, Input, SegmentedControl, Switch, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   MCP_PAGE_SIZE_RANGE,
+  MCP_PROACTIVE_MODES,
   parseMcpOptimizeFlags,
   type McpOptimizeFlags,
+  type McpProactiveMode,
 } from '../mcp-optimize.ts'
 import type { McpCatalogEntryView, RefreshMcpCatalogResult } from '../types.ts'
+import type { McpSectionKey } from './locales.ts'
 import type { McpLoadingOption, McpSectionFace } from './settings-controller.ts'
 import css from './McpOptimizeSection.module.css'
 
@@ -209,6 +213,88 @@ function NumberRow({ field, label, desc, value, min, max, disabled, state, onWri
   )
 }
 
+/** The locale entry that names each proactive choice. */
+const PROACTIVE_LABEL = {
+  off: 'opt.proactive.off',
+  hint: 'opt.proactive.hint',
+  auto: 'opt.proactive.auto',
+} as const satisfies Record<McpProactiveMode, McpSectionKey>
+
+/** The locale entry that says what each proactive choice does. */
+const PROACTIVE_DESC = {
+  off: 'opt.proactive.off.desc',
+  hint: 'opt.proactive.hint.desc',
+  auto: 'opt.proactive.auto.desc',
+} as const satisfies Record<McpProactiveMode, McpSectionKey>
+
+/**
+ * Render the proactive registration row: a choice of three, and under it the
+ * line that says what the chosen one does.
+ *
+ * The row has the usual shape — name and explanation at the left, state and
+ * control at the right — and stacks, because a segmented control is wider than
+ * a switch and each choice needs its own word.
+ * @param props.label - the localized row label, also the control's accessible name.
+ * @param props.desc - the localized one-line explanation under the label.
+ * @param props.value - the committed choice.
+ * @param props.disabled - whether the document is writable.
+ * @param props.state - this row's save state.
+ * @param props.onWrite - called with the value the user asked for.
+ * @param props.t - the section's translator.
+ * @returns the row.
+ */
+function ProactiveRow({ label, desc, value, disabled, state, onWrite, t }: {
+  readonly label: string
+  readonly desc: string
+  readonly value: McpProactiveMode
+  readonly disabled: boolean
+  readonly state: RowState
+  readonly onWrite: (field: string, value: unknown) => void
+  readonly t: Translate
+}): ReactNode {
+  const controlId = useId()
+  const options = MCP_PROACTIVE_MODES.map((mode): { value: McpProactiveMode; label: string } =>
+    ({ value: mode, label: t(PROACTIVE_LABEL[mode]) }))
+  return (
+    <div className={`${css.row} ${css.rowStack}`} data-optimize-field="proactive">
+      <div className={css.rowHead}>
+        <div className={css.rowText}>
+          <span className={css.rowLabel}>{label}</span>
+          <span className={css.rowDesc}>{desc}</span>
+        </div>
+        <div className={css.rowControl}>
+          <span className={css.rowState} data-state={state} role="status">
+            {stateText(state, t)}
+          </span>
+          <SegmentedControl<McpProactiveMode>
+            id={controlId}
+            value={value}
+            options={options}
+            onChange={(next) => { onWrite('proactive', next) }}
+            label={label}
+            disabled={disabled}
+          />
+        </div>
+      </div>
+      {/* One panel per choice, all mounted and hidden when unchosen: the control
+          names each panel with `aria-controls`, so every panel it names has to
+          be in the document. */}
+      {options.map(option => (
+        <div
+          key={option.value}
+          id={`${controlId}-${option.value}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${controlId}-${option.value}`}
+          className={css.segmentPanel}
+          hidden={option.value !== value}
+        >
+          {t(PROACTIVE_DESC[option.value])}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** The MCP context-budget panel body. */
 export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
   const { useMcpSettings, setOptimize, catalogState, refreshCatalog, clearCatalog, onCatalogChanged, t } = props
@@ -218,6 +304,9 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
   // are not shown; what they store stays and returns with the mode. The
   // catalogue group stays: it feeds the roster's tool counts in every mode.
   const eager = (props.loading ?? state.loading) === 'eager'
+  // Proactive registration adds tools to a step, which only 动态插入 does:
+  // under 延迟加载 the model reaches a tool through mcp_call instead.
+  const dynamic = (props.loading ?? state.loading) === 'dynamic'
   const policy: McpOptimizeFlags = parseMcpOptimizeFlags(state.optimize)
   const disabled = !state.available || !state.writable
   // One state per field: two writes in flight must not clear each other's state.
@@ -351,12 +440,23 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
           <section className={css.group}>
             <h3 className={css.groupTitle}>{t('opt.group.search')}</h3>
             <p className={css.groupHint}>{t('opt.group.search.hint')}</p>
+            {dynamic ? (
+              <ProactiveRow
+                label={t('opt.proactive')}
+                desc={t('opt.proactive.desc')}
+                value={policy.proactive}
+                state={rowState('proactive')}
+                {...rowProps}
+              />
+            ) : null}
             <SwitchRow field="search" label={t('opt.search')} desc={t('opt.search.desc')} value={policy.search} state={rowState('search')} {...rowProps} />
             <SwitchRow field="searchIndex" label={t('opt.searchIndex')} desc={t('opt.searchIndex.desc')} value={policy.searchIndex} state={rowState('searchIndex')} {...rowProps} />
             <NumberRow
               field="pageSize"
               label={t('opt.pageSize')}
-              desc={t('opt.pageSize.desc')}
+              // The same number caps what proactive registration picks per step;
+              // that is said only where that row is on the page.
+              desc={dynamic ? `${t('opt.pageSize.desc')}${t('opt.pageSize.desc.proactive')}` : t('opt.pageSize.desc')}
               value={policy.pageSize}
               min={MCP_PAGE_SIZE_RANGE.min}
               max={MCP_PAGE_SIZE_RANGE.max}
