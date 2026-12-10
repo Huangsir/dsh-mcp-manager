@@ -170,6 +170,41 @@ function toolInputSchema(schema: unknown): Record<string, unknown> {
 }
 
 /**
+ * What a listing of one tool tells the model about it: everything a native
+ * definition carries except how it calls.
+ * @param tool - the tool as one listing describes it.
+ * @returns the description, the schemas and the task requirement.
+ */
+function definitionSource(tool: LazyTool): {
+  description: string
+  inputSchema: Record<string, unknown>
+  outputSchema?: unknown
+  taskRequired?: true
+} {
+  return {
+    description: tool.description ?? '',
+    inputSchema: toolInputSchema(tool.inputSchema),
+    ...tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema },
+    ...tool.execution?.taskSupport === 'required' ? { taskRequired: true } : {},
+  }
+}
+
+/**
+ * Whether two listings of one tool describe it to the model in the same way.
+ *
+ * A registration built from one listing still stands for the other when this
+ * is true, which is what lets it stay in place — a step reaching a tool holds
+ * its registration by identity, so one replaced needlessly is, for that step,
+ * a tool that does not exist.
+ * @param before - the tool as the listing that built the registration has it.
+ * @param after - the tool as the newer listing has it.
+ * @returns true when nothing the model reads differs.
+ */
+export function sameToolDefinition(before: LazyTool, after: LazyTool): boolean {
+  return JSON.stringify(definitionSource(before)) === JSON.stringify(definitionSource(after))
+}
+
+/**
  * Build one generation of native tool definitions for a server's visible tools.
  *
  * Every definition comes from the harness's own adapter, so a filtered row's
@@ -202,10 +237,7 @@ export function nativeDefinitions(
     definitions.set(name, adapter(ctx, {
       name,
       rawName: tool.name,
-      description: tool.description ?? '',
-      inputSchema: toolInputSchema(tool.inputSchema),
-      ...tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema },
-      ...tool.execution?.taskSupport === 'required' ? { taskRequired: true } : {},
+      ...definitionSource(tool),
       call: (args, execution) => invoke(tool.name, args, { signal: execution.signal }),
     }))
   }

@@ -101,6 +101,41 @@ describe.each(SHEETS)('$name class names', (sheet) => {
   })
 })
 
+describe('the section container', () => {
+  const text = (path: string): string => withoutComments(read(path))
+
+  it('is queried by name only from the sheet that declares it', () => {
+    // The build hashes a container name per style file, so `@container
+    // mcp-manager` reaches the section's container from its own sheet alone:
+    // written anywhere else, it names a container nothing declares. Another
+    // sheet asks for a narrow-panel change through a custom property that the
+    // declaring sheet sets on the container.
+    const declares = SHEETS.filter(sheet => /container:\s*mcp-manager\b/.test(text(sheet.cssPath)))
+    const queries = SHEETS.filter(sheet => /@container\s+mcp-manager\b/.test(text(sheet.cssPath)))
+    expect(declares.map(sheet => sheet.name)).toEqual(['McpSection.module.css'])
+    // The auto-close control's query was found unreachable on 2026-12-10 and
+    // left as it was: making it apply changes a layout that was only ever
+    // checked in a real browser.
+    expect(queries.map(sheet => sheet.name)).toEqual(['McpSection.module.css', 'McpLifecycleControl.module.css'])
+  })
+
+  it('carries the switch another sheet reads for a narrow panel', () => {
+    const section = text('../src/client/McpSection.module.css')
+    const reading = SHEETS.filter(sheet => /var\(--mcp-row-head-wrap\b/.test(text(sheet.cssPath)))
+    expect(reading.map(sheet => sheet.name)).toEqual(['McpOptimizeSection.module.css'])
+    for (const sheet of reading) {
+      // Read inside a rule of the narrow-panel block, not a query of its own.
+      expect(text(sheet.cssPath)).not.toMatch(/@container/)
+    }
+    // Set on the container element inside the section's own narrow-panel block,
+    // which ends at the first rule closed at the left margin.
+    const from = section.indexOf('@container mcp-manager (max-width: 480px) {')
+    expect(from).toBeGreaterThanOrEqual(0)
+    const block = section.slice(from, section.indexOf('\n}', from))
+    expect(block).toMatch(/\.section \{\s*--mcp-row-head-wrap: wrap;/)
+  })
+})
+
 describe.each(SHEETS)('$name standard', (sheet) => {
   const css = withoutComments(read(sheet.cssPath))
 

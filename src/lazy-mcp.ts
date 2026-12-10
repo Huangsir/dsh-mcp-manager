@@ -96,6 +96,7 @@ import { matchTools, toolMatchesQuery } from './mcp-search.ts'
 import {
   carrierFor,
   nativeDefinitions,
+  sameToolDefinition,
   swapNativeTools,
   visibleToolName,
   type LazyClient,
@@ -110,6 +111,7 @@ import { describeMcpConfigIssues, diagnoseRowConfig } from './mcp-diagnostics.ts
 import type { McpPreloadGate } from './mcp-gate.ts'
 import { mcpRowKey } from './mcp-gate.ts'
 import { renderMcpInventory } from './mcp-inventory.ts'
+import { mcpToolPublicName } from './mcp-tool-name.ts'
 import type { PooledConnection, PoolKey } from './mcp-pool.ts'
 import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
 import {
@@ -761,8 +763,9 @@ export function registerMcpTools(
    * it, so a session claims a server once however many of its calls overlap.
    * @param view - the session's view of one row.
    * @returns the connection the view calls.
-   * @throws the connection's own error when the server cannot be started, or
-   *   when the session unloaded the view while the server was starting.
+   * @throws the connection's own error when the server cannot be started,
+   *   when the session unloaded the view while the server was starting, or
+   *   when the server publishes none of the tools the view registered.
    */
   const ensureConnected = async (view: LoadedView): Promise<PooledConnection> => {
     if (view.connection !== undefined) return view.connection
@@ -786,12 +789,24 @@ export function registerMcpTools(
       }, view.config, catalog.epoch)
       // The server's own listing replaces the catalogue's copy, and what the
       // session may call is that listing under the rules and the subset its
-      // registrations were built for.
+      // registrations were built for. Everything from here to the return is
+      // synchronous: nothing can widen or unload the view in between.
+      const cached = view.tools
       const selection = admittedTools(live.tools, view.filter, view.admits, policyNow())
       view.tools = selection.visible
       view.hidden = selection.hidden
       view.truncated = live.truncated
-      await followLiveListing(view, selection.admitted)
+      followLiveListing(view, cached, selection.admitted)
+      if (view.carrier !== 'proxy' && view.definitions.size === 0) {
+        // Nothing is left that this session may call there, so the claim
+        // would only keep the server running for nothing — the same reason a
+        // load that admits nothing leaves no view behind.
+        const perAgent = views.get(view.agentId)
+        perAgent?.delete(view.serverName)
+        if (perAgent?.size === 0) views.delete(view.agentId)
+        await pool.release(live, claimId)
+        throw new Error(`MCP server "${view.serverName}" publishes none of the tools it registered for this session any more`)
+      }
       return live
     })().finally(() => { delete view.connecting })
     return await view.connecting
@@ -802,24 +817,56 @@ export function registerMcpTools(
    * at the connection a proactive view opens on its first call.
    *
    * Those registrations were built from the catalogue, which may be older
-   * than the server: a tool that is gone, or one its new annotations keep
-   * out, is withdrawn, and the rest are registered again as the server
-   * describes them now. Nothing is added — the view's own subset decides.
+   * than the server. A tool the listing no longer has, or whose new
+   * description or annotations keep it out, is withdrawn; one the server now
+   * describes differently is registered again from what it says now. A tool
+   * described the same way keeps the registration it has: a step holds the
+   * tools it saw by identity, so one replaced needlessly would not be found
+   * by the step that opened the connection. Nothing is added — the view's
+   * own subset decides.
    * @param view - the view that was just connected.
-   * @param admitted - what the listing leaves callable for this view.
+   * @param cached - the listing its registrations were built from.
+   * @param admitted - what the live listing leaves callable for this view.
    */
-  const followLiveListing = async (view: LoadedView, admitted: readonly LazyTool[]): Promise<void> => {
-    if (view.carrier === 'proxy' || view.definitions.size === 0) return
+  const followLiveListing = (
+    view: LoadedView,
+    cached: readonly LazyTool[],
+    admitted: readonly LazyTool[],
+  ): void => {
+    // A proxy view has nothing registered; without the adapter nothing can be.
+    if (view.carrier === 'proxy' || adapter === undefined || view.definitions.size === 0) return
     const agent = agents.get(view.agentId)
     const registry = agent?.ctx.get('tools') as ToolRegistry | undefined
     if (agent === undefined || registry === undefined) return
-    const found = await resolveAdapter()
-    // The session may have unloaded the view while the adapter was resolving.
-    if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) return
+    const nameOf = (tool: LazyTool): string => mcpToolPublicName(view.serverName, tool.name)
+    const before = new Map(cached.map(tool => [nameOf(tool), tool]))
+    const now = new Map(admitted.map(tool => [nameOf(tool), tool]))
+    const kept = new Map<string, () => void>()
+    for (const [name, dispose] of view.definitions) {
+      const was = before.get(name)
+      const is = now.get(name)
+      if (was !== undefined && is !== undefined && sameToolDefinition(was, is)) kept.set(name, dispose)
+      else dispose()
+    }
+    // Recorded before anything is registered: what was withdrawn stays
+    // withdrawn even if the next registration is refused.
+    view.definitions = kept
+    if (kept.size === now.size) return
+    // The next generation, by name. A survivor goes in as a marker: the swap
+    // keeps the registration a name already has, and withdraws every name
+    // the generation leaves out.
+    const generation = new Map<string, unknown>([...kept].map(([name]) => [name, kept]))
     try {
-      const fresh = nativeDefinitions(agent.ctx, found, view.serverName, admitted, invokerOf(view))
-      for (const dispose of [...view.definitions.values()].reverse()) dispose()
-      view.definitions = swapNativeTools(registry, new Map(), fresh)
+      for (const [name, definition] of nativeDefinitions(
+        agent.ctx,
+        adapter,
+        view.serverName,
+        admitted.filter(tool => !kept.has(nameOf(tool))),
+        invokerOf(view),
+      )) {
+        generation.set(name, definition)
+      }
+      view.definitions = swapNativeTools(registry, kept, generation)
     } catch (error) {
       ctx.logger.warn(`mcp-manager: could not follow the listing of "${view.serverName}" for a session: ${String(error)}`)
     }
@@ -1286,6 +1333,10 @@ export function registerMcpTools(
     // Whatever the setting says now, an earlier hint is not this step's.
     proactiveHints.delete(agent.id)
     if (policy.proactive === 'off') return
+    // Nothing can be registered without the definition adapter; a hint needs
+    // none of it, and there is no point in matching for a registration that
+    // cannot happen.
+    if (policy.proactive === 'auto' && adapter === undefined) return
     const history = (agent.session?.deriveMessages?.() ?? []) as readonly ProactiveMessage[]
     const query = extractProactiveQuery(history, claimed)
     if (query === '') return
@@ -1305,9 +1356,6 @@ export function registerMcpTools(
     }
     const matches = selectProactiveTools(query, candidates, policy)
     if (policy.proactive === 'auto') {
-      // Nothing can be registered without the definition adapter; a hint
-      // needs none of it.
-      if (adapter === undefined) return
       registerProactiveMatchesSync(agent, matches)
       return
     }
@@ -1342,6 +1390,7 @@ export function registerMcpTools(
     // 2. The step ends, after the tools it called returned. What they returned
     //    is matched once here, so the next step can use it.
     registrations.push(ctx.on('session/event', (session, event) => {
+      if (disposed) return
       let agent = proactiveAgentOf.get(session)
       if (agent === undefined) {
         // A rebuilt tool set knows no session until it claims again, while a
@@ -1353,7 +1402,6 @@ export function registerMcpTools(
         agent = found
         proactiveAgentOf.set(session, found)
       }
-      if (disposed) return
       if (event.type === 'tool/result') {
         // A replace only rewrites what the model already saw.
         if (event.surfaceOp === 'append') proactiveDirty.add(session)

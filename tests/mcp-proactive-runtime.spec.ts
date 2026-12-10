@@ -125,6 +125,9 @@ function toolService() {
     facade,
     names: (owner: object): string[] => [...(scopes.get(owner)?.keys() ?? [])].sort(),
     definition: (owner: object, name: string) => scopes.get(owner)?.get(name),
+    /** What one scope holds right now, definition objects included. */
+    entries: (owner: object): Map<string, NativeDefinition | DemandDefinition> =>
+      scopes.get(owner) ?? new Map<string, NativeDefinition | DemandDefinition>(),
   }
 }
 
@@ -387,6 +390,28 @@ function harness(options: {
     /** What the plugin has finished doing: its own start, when `startup` was asked for. */
     started: (): void => { started = true },
     emit,
+    /**
+     * The tool list one step of a session works with, fixed when the step
+     * starts and checked by object identity on every call, as the host does:
+     * a definition registered in place of the one the step saw is, for that
+     * step, a tool that does not exist.
+     */
+    step: (who: FakeAgent) => {
+      const held = (agentTools.get(who) ?? toolService()).entries(who)
+      const seen = new Map(held)
+      const resolve = (name: string): NativeDefinition | undefined => {
+        const current = held.get(name)
+        return current !== undefined && seen.get(name) === current ? current as NativeDefinition : undefined
+      }
+      return {
+        resolve,
+        call: async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
+          const tool = resolve(name)
+          if (tool === undefined) throw new Error(`tool "${name}" not found`)
+          return await (tool as NativeDefinition).call(args, { signal: new AbortController().signal })
+        },
+      }
+    },
     /** Names registered in one session's own scope. */
     names: (who: FakeAgent): string[] => (agentTools.get(who) ?? toolService()).names(who),
     /** A tool definition registered in one session's own scope. */
@@ -975,7 +1000,22 @@ describe('proactive registration: while the plugin starts', () => {
 })
 
 describe('proactive registration: the first real connection', () => {
-  it("replaces the catalogue's definitions with the server's own listing", async () => {
+  it('keeps what it registered callable for the rest of the step when the server lists the same tools', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, BOTH_CUE)
+    // The step fixes its tool list now; its batch then calls one tool after
+    // the other, and the first call is what opens the connection.
+    const step = h.step(who)
+
+    await step.call(YAPI_NAME)
+    await step.call(CONSUL_NAME)
+    expect(sdk.clients[0]?.calls.map(call => call.name)).toEqual(['yapi_get_interface', 'consul_list'])
+  })
+
+  it('replaces only the tools the server now describes differently, and the next step sees them', async () => {
     const stale: LazyTool = { name: 'yapi_get_interface', description: 'stale wording' }
     const live: LazyTool = {
       name: 'yapi_get_interface',
@@ -983,19 +1023,21 @@ describe('proactive registration: the first real connection', () => {
       inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
     }
     const h = harness()
-    h.seed('alpha', [stale], undefined, [live])
+    h.seed('alpha', [stale, CONSUL], undefined, [live, CONSUL])
     await h.registration.refresh()
     const who = h.agent('agent-1')
-    h.claim(who, YAPI_CUE)
-    const before = h.native(who, YAPI_NAME)
-    expect(before.description).toBe('stale wording')
+    h.claim(who, BOTH_CUE)
+    const consul = h.native(who, CONSUL_NAME)
+    const step = h.step(who)
 
-    await before.call({}, { signal: new AbortController().signal })
-    const after = h.native(who, YAPI_NAME)
-    expect(after).not.toBe(before)
-    expect(after.description).toBe('live wording')
-    expect(h.names(who)).toEqual([YAPI_NAME])
-    expect(sdk.clients[0]?.calls.map(call => call.name)).toEqual(['yapi_get_interface'])
+    await step.call(CONSUL_NAME)
+    // The untouched tool is the very registration the step saw; the changed
+    // one is not, so for this step it is gone — and current from the next.
+    expect(step.resolve(CONSUL_NAME)).toBe(consul)
+    expect(step.resolve(YAPI_NAME)).toBeUndefined()
+    expect(h.native(who, YAPI_NAME).description).toBe('live wording')
+    expect(await h.step(who).call(YAPI_NAME)).toEqual({ content: [{ type: 'text', text: 'called yapi_get_interface' }] })
+    expect(sdk.clients[0]?.calls.map(call => call.name)).toEqual(['consul_list', 'yapi_get_interface'])
   })
 
   it('refuses a tool the server no longer publishes, withdraws it, and keeps the rest callable', async () => {
@@ -1007,12 +1049,30 @@ describe('proactive registration: the first real connection', () => {
     expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
 
     const signal = new AbortController().signal
+    const step = h.step(who)
+    const consul = h.native(who, CONSUL_NAME)
     const yapi = h.native(who, YAPI_NAME)
     await expect(yapi.call({}, { signal })).rejects.toThrow(/no longer/)
     expect(sdk.clients[0]?.calls).toEqual([])
     expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(step.resolve(CONSUL_NAME)).toBe(consul)
     expect(await h.native(who, CONSUL_NAME).call({}, { signal }))
       .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
+  })
+
+  it('gives the server up when it publishes none of the tools it registered', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI], undefined, [])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+
+    await expect(h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal }))
+      .rejects.toThrow(/publishes none of the tools/)
+    expect(h.names(who)).toEqual([])
+    // Nothing is left that this session may call there, so nothing holds the server.
+    expect(sdk.clients[0]?.closed).toBe(1)
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ server: 'alpha', total: 0, loaded: 0 })
   })
 
   it('asks the pool once for a connection it has just opened', async () => {

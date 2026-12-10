@@ -57,7 +57,7 @@ On by default. The model does not have to go looking for tools first: before eac
 - **When it picks**: once when the session claims new messages, and once more when a step ends after one of its tools returned a result. The pick is synchronous, so it lands before that step fixes its tool list
 - **How it picks**: the same matcher as [Search mode](#search-mode), over the text of the last 6 messages (user messages and tool results); the count follows **Items per listing**
 - **No network, no server started**: it reads the tool catalogue cache only. A server the cache holds nothing fresh for is left out of that step
-- **Connects on first use**: the picked tools are registered from the cached definitions; the server starts when the model actually calls one, and the connection is shared by every session. Once connected, the plugin checks the registrations against what the server lists now: a tool the server no longer publishes is withdrawn, and the rest are registered again from their current definitions
+- **Connects on first use**: the picked tools are registered from the cached definitions; the server starts when the model actually calls one, and the connection is shared by every session. Once connected, the plugin checks the registrations against what the server lists now: a tool the server no longer publishes is withdrawn, one it now describes differently is registered again from its current definition (from the next step on), and the unchanged ones stay as they are
 - **Add-only**: a registered tool stays available in that session; `mcp_unload` removes it by hand
 
 The setting is **Proactive registration**, in the **Tool search** group of the MCP settings page:
@@ -72,7 +72,7 @@ Worth knowing:
 
 - It applies only in **Dynamic insert**, and the settings page shows the row only under that mode
 - A server has to be in the cache already (loaded, searched with indexing on, probed in its row editor, or reached by **Refresh**); picking never connects to a server
-- Tools are registered from the cached definitions first. If the server changed a tool and the cache has not followed, the first call — made on the old definition — fails (and is refused outright when the tool was withdrawn); from then on the session works from what the server lists now, with no reload needed
+- Tools are registered from the cached definitions first. If the server changed a tool and the cache has not followed, a call made on the old definition may fail (and is refused when the tool was withdrawn); once connected, the plugin checks the registrations against what the server lists now, so the session works from the current definitions afterwards, with no reload needed
 - There is no relevance threshold: a tool that shares any word with the recent conversation is picked, so an occasional useless one takes one of the per-step places
 - A row's tool filter still applies: a tool its rules hide is never picked, and neither is a destructive tool while **Hide tools declared destructive** is on
 - **Hints only** delivers the hint as runtime context, and the hint text is never itself treated as a cue. If the harness is set to leave out optional runtime context, the hint is left out with it

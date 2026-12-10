@@ -62,9 +62,12 @@
   gap: 8px;
 }
 
-/* The stacked row's own line: the same two ends as any other row. */
+/* The stacked row's own line: the same two ends as any other row. In a narrow
+   panel the control drops to its own line; the section that owns the panel
+   container turns that on (see the `--mcp-row-head-wrap` switch there). */
 .rowHead {
   display: flex;
+  flex-wrap: var(--mcp-row-head-wrap, nowrap);
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -101,13 +104,6 @@
 .segmentPanel {
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-secondary);
-}
-
-/* A narrow panel lets the row's two ends take a line each, as the auto-close control does. */
-@container mcp-manager (max-width: 480px) {
-  .rowHead {
-    flex-wrap: wrap;
-  }
 }
 
 .rowControl {
