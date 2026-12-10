@@ -173,7 +173,7 @@ const zh = {
   'mcp.status.unloading': '卸载中',
   'opt.group.search': '工具检索',
   'opt.group.search.hint': '不加载整台服务器也能按用途找到工具。',
-  'opt.search': '启用工具检索（mcp_search）',
+  'opt.search': '工具检索（mcp_search）',
   'opt.search.desc': '注册 mcp_search，让模型用关键词在已发现的全部 MCP 工具里查找，只返回命中的工具名与一行描述，不把参数 schema 带进上下文。关闭后模型只能自己猜该加载哪台服务器。',
   'opt.searchIndex': '检索时索引未缓存的服务器',
   'opt.searchIndex.desc': '打开后，检索会为还没有工具目录的服务器临时连一次（最多同时 3 台、单台 8 秒），结果写入缓存。关闭时检索只回答已缓存的服务器，并把未能查看的服务器名列出来，让模型先加载它们。',

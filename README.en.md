@@ -38,6 +38,18 @@ dsh plugin --profile web update dsh-mcp-manager
 | Context usage | Carries all tool definitions | Carries loaded tool definitions | Reads tool listings and argument schemas on demand |
 | Request cache | Fixed tool list | Tool list changes when tools are loaded | Fixed tool list |
 
+### The server list in the system prompt
+
+With on-demand loading the model does not start out knowing any tools—only which servers it may load. Each server takes one line in the system prompt:
+
+```
+- jira — Jira issues: search, read, create
+```
+
+- A line is the server name plus one sentence of description from that row in the settings page, truncated at **80 characters**
+- The whole section is capped at **900 characters**; past that, the remaining servers keep only their names
+- The description feeds this section only, never search: `mcp_search` indexes each tool's own name, title, and description
+
 ## Search mode
 
 Tool search uses local **BM25 lexical search**—no vectors or embeddings. It indexes each tool's name, title, and description, but not its arguments. `mcp_search` and `mcp_load(query)` share the same matcher.
