@@ -11,7 +11,7 @@
  * carry the fiddly part — a partial, hand-typed document may be a flat spec, a
  * single named entry, or a Claude `mcpServers` wrapper, and none of those is
  * required to be valid yet.
- * @module @huangsir/dsh-mcp-manager/client/credential-fields
+ * @module dsh-mcp-manager/client/credential-fields
  */
 
 import { transportKindOf, type AnyRecord } from '../mcp-spec.ts'

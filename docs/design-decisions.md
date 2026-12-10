@@ -68,10 +68,11 @@ kind: "package-reference"
 | D52 | 编辑窗口选「跟随默认」时,空闲秒数只读:显示设置页的数字并跟着变,不能改(2026-12-07) | 用户要求「如果选了默认跟随,空闲多久关闭也跟随」;此前跟着显示却可以改,一改就变成这台自己选了「空闲超时」 |
 | D53 | 代码验收结论落地：重复工具名只收一次、描述能清空、连点不被旧写入带回、失败的重启用不丢 claim（2026-12-07） | Neon 验收提出 6 条 P0/P1，逐条复现后修复；都是「平常用得上、到边角就出错」的那类 |
 | D55 | 「刷新」覆盖所有服务器，本地也刷；设置页列表跟着重读；工具页签先读缓存，刷新按钮才真连（2026-12-07） | 用户点完刷新回到列表发现数字没变——刷新只连 HTTP/SSE，也没告诉列表重读 |
-| D54 | fork 用自己的包名 `@huangsir/dsh-mcp-manager`，安装改为从 Git 仓取（2026-12-07） | 沿用原名时装的还是「同名的包换了个来源」，DSH 与插件市场会把它当成 npm 上那个包，更新时可能被顶回 1.7.4 |
+| D54 | fork 用自己的包名 `@huangsir/dsh-mcp-manager`，安装改为从 Git 仓取（2026-12-07；包名部分已被 D59 取代） | 沿用原名时装的还是「同名的包换了个来源」，DSH 与插件市场会把它当成 npm 上那个包，更新时可能被顶回 1.7.4 |
 | D56 | 工具搜索改用 BM25：部分命中也返回、所有服务的工具一起排、中文按连续两字三字切；`mcp_search` 与 `mcp_load(query)` 共用一套（2026-12-07） | 用户要求「改成用 BM25」并参考 mcpproxy；旧规则要求每个词原样出现，驼峰工具名与中文几乎搜不到 |
 | D57 | 搜索的英文词形用库归并（`wink-porter2-stemmer`，Porter2）：`issues` 找得到 `issue`；D56 的开头匹配保留；搜索拆到只跑在宿主的 `mcp-search.ts`，浏览器包不再带搜索（2026-12-07） | D56 留下两个问题：词形不同就互相找不到；`mcp-optimize.ts` 被设置页共用，停用词表被打进 `lib/client.js`。用户选定「由专门的库处理」「词干相等 + 保留开头匹配」「拆成独立文件」「先改代码，不发版」 |
 | D58 | 全局平面不再靠 `EntryTree.write()` 认领：持久化判据接受 `write`/`commit`/`flush` 任一，Loader 兜底分支的 `enabled` 改读声明，被闸门按住的行算「用户仍允许」（2026-12-05） | 桌面宿主升 `0.2.3-alpha.3` 后按需清单整体消失：Loader 1.0.0-rc.8 删了 `write()`，旧判据恒为假，全局平面从名册与清单里消失，被按住的行还被兜底分支报成禁用 |
+| D59 | 包名改回无 scope 的 `dsh-mcp-manager`（2026-12-10） | 用户原话「名字改改，改成 dsh-mcp-manager」；D54 的同名 npm 包风险仍在，用户知情后选择照改，安装照旧从 Git 仓取 |
 
 ### D35 统一工具目录数据库
 
@@ -905,3 +906,12 @@ tool search 默认开启：会话启动时进上下文的只有**工具名 + 服
   3. **改用 `instanceof Include`**：要把 `@deepseek-ai/cordis-plugin-include` 变成硬依赖，而插件对所有宿主服务都是探测式读取。
 - **实现**：[`src/mcp-gate.ts`](../src/mcp-gate.ts)（`persistsToFile` / `isGlobalPlaneTree` / `holdAtPublication`）、[`src/lazy-mcp.ts`](../src/lazy-mcp.ts)（`listMcpRows` 的兜底分支）；回归用例 [`tests/mcp-rows.spec.ts`](../tests/mcp-rows.spec.ts)、[`tests/mcp-gate.spec.ts`](../tests/mcp-gate.spec.ts)（fixture 改为 Include 1.2 形状，保留 legacy `write` 形状）。
 - **测试**：`pnpm run typecheck` 通过；`pnpm test` **32 文件 / 337 项**全绿（新增 `mcp-rows.spec.ts` 4 项）。隔离实例复跑见 [testing.md](testing.md)。
+
+### D59 包名改回无 scope 的 `dsh-mcp-manager`（2026-12-10）
+
+- 起因：用户原话「@huangsir/dsh-mcp-manager 名字改改，改成 dsh-mcp-manager」。D54 当初加 scope 的理由是 npm 上有同名的 `dsh-mcp-manager`（原作者发布到 1.7.4），从 git 装时 DSH 与插件市场会把它当成 npm 上那个包，更新路径可能把 fork 顶回 1.7.4。这条风险照旧存在，已向用户说明，用户仍选择改成 `dsh-mcp-manager`。
+- 规则：包名 `dsh-mcp-manager`；仓库地址、homepage、bugs 不变（仍是 `github.com/Huangsir/dsh-mcp-manager`）；安装一律从 Git 仓取（`dsh plugin add github:Huangsir/dsh-mcp-manager`），不要用裸包名从 npm 装。
+- 跟着改的（同 D54 那次的范围）：`build-client.mjs` 的 `HANDOFF_ID`（必须等于包名）、`cordis.patch.yml` 的行 `name` 与守卫里按模块名比的字符串、`src/remote.ts` 的 typert `package` 与 owner、`lazy-mcp.ts` 里 MCP `Client` 的 name、`preset-mounts.ts` 的 `Symbol.for` 键、各文件的 `@module` 注释、harness spec 里写死的包名、README 与 `AGENTS.md`、`.claude/rules/build-and-contract.md`。
+- 不变的：设置命名空间仍是 `mcp-manager-ui`（Loader 行 id），已存的描述、工具规则、加载方式、自动关闭策略照旧读得到；locale 标题本来就是 `dsh-mcp-manager`，不用改。
+- 已在用这个插件的 profile 要重装：`remove` 旧名后 `add github:Huangsir/dsh-mcp-manager#v1.12.0`，否则重启后那一行按旧名找不到模块。
+- 版本与标签：1.11.1 → 1.12.0，tag `v1.12.0`（`v1.11.1` 仍指旧名的最后一次提交）。

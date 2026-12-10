@@ -11,7 +11,7 @@
  * does not re-export from its public entry. Keep the two implementations in
  * step; `tests/mcp-tool-name.spec.ts` pins the fixtures both must satisfy.
  *
- * @module @huangsir/dsh-mcp-manager/mcp-tool-name
+ * @module dsh-mcp-manager/mcp-tool-name
  */
 
 import { createHash } from 'node:crypto'

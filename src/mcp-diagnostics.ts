@@ -11,7 +11,7 @@
  * page, the roster read, the preload gate, and `mcp_load` all decide from the
  * same rules and vitest can drive it directly.
  *
- * @module @huangsir/dsh-mcp-manager/mcp-diagnostics
+ * @module dsh-mcp-manager/mcp-diagnostics
  */
 
 import type { McpConfigIssue } from './types.ts'

@@ -28,7 +28,7 @@
  *
  * Everything here is pure.
  *
- * @module @huangsir/dsh-mcp-manager/mcp-search
+ * @module dsh-mcp-manager/mcp-search
  */
 
 import stemmer from 'wink-porter2-stemmer'

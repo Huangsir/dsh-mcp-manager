@@ -6,7 +6,7 @@
  * the same rules — to warn about a `${env:NAME}` while the Host is the only side
  * that can say whether it resolves — and the browser has no environment at all.
  *
- * @module @huangsir/dsh-mcp-manager/mcp-variable-refs
+ * @module dsh-mcp-manager/mcp-variable-refs
  */
 
 /**

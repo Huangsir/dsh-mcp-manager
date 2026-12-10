@@ -17,7 +17,7 @@
  * here. The `McpLoadingMode` import below is type-only, so the runtime
  * dependency runs one way.
  *
- * @module @huangsir/dsh-mcp-manager/mcp-carrier
+ * @module dsh-mcp-manager/mcp-carrier
  */
 
 import type { Context } from '@deepseek-ai/cordis'

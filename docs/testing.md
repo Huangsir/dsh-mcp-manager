@@ -2057,3 +2057,12 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 步骤按 `build-and-contract.md` 的「发版」一节：带注释的标签 `v1.11.1` 指向发版提交，`git push origin master --follow-tags` 推送。
 - 没有做的：与上一节相同——`pnpm run test:harness` 未跑（默认宿主 checkout 不存在），客户端修复无浏览器复跑。
 
+## 2026-12-10 包名改回 `dsh-mcp-manager`（D59）
+
+- 起因：用户原话「@huangsir/dsh-mcp-manager 名字改改，改成 dsh-mcp-manager」。D54 当初加 scope 的理由（npm 上有同名包，从 git 装时更新可能被顶回 1.7.4）已在提问里说明，用户仍选择照改。
+- 跟着改的：`package.json` 的 `name`；`build-client.mjs` 的 `HANDOFF_ID`（必须等于包名）；`cordis.patch.yml` 的行 `name` 与守卫里按模块名比的字符串；`src/remote.ts` 的 typert `package` 与 owner（codec 类型符号前缀随之变成 `dsh-mcp-manager#…`）；`lazy-mcp.ts` 里 MCP `Client` 的 name；`preset-mounts.ts` 的 `Symbol.for` 键；22 个文件的 `@module` 注释；5 个 harness spec 里写死的包名；README（中英标题与 `update` 命令）、`AGENTS.md`、`.claude/rules/build-and-contract.md`。共 49 个文件。
+- 不变的：设置命名空间仍是 `mcp-manager-ui`（Loader 行 id）；`locale/*.json` 的标题本来就是 `dsh-mcp-manager`，不用改；仓库地址、homepage、bugs 不变；已存的描述、工具规则、加载方式、自动关闭策略照旧读得到。
+- 决策记录：`docs/design-decisions.md` 新增 D59，D54 那行标注「包名部分已被 D59 取代」；`.claude/rules/pitfalls-and-decisions.md` 同步一行，范围说明改为 D1–D59。
+- 检查：`pnpm run typecheck` 退出码 0；`pnpm test` **41 文件 / 490 项通过**；`pnpm run test:metadata` 2 项通过（其中一项断言 locale 标题等于包名去掉 scope，无 scope 时取包名本身）；`pnpm run build` 通过，产物 `lib/index.mjs` SHA-256 `a3ae67ebfd771261e7ffcbd60231b343fa97daaafbb42bfc18dbcdf098b38aa9`（260888 字节）、`lib/client.js` SHA-256 `407fb1cb26815a0f120be145cb0fa9a1c2a8cb2a2f765f91a1f6e9141cb4f583`（237318 字节），`HANDOFF_ID` 已随包名更新。
+- 没有做的：`pnpm run test:harness` 未跑（默认宿主 checkout 不存在）；没有在真实 profile 上换装（旧名 remove、新名从 git add，等用户确认）；未发版，版本号仍是 1.11.1，标签与推送待确认。
+

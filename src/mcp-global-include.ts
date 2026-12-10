@@ -10,7 +10,7 @@
  *
  * The patch file is edited as text: the patch layer is hand-written YAML and may
  * carry comments, so appending one block preserves everything already there.
- * @module @huangsir/dsh-mcp-manager/mcp-global-include
+ * @module dsh-mcp-manager/mcp-global-include
  */
 
 import { readFile } from 'node:fs/promises'

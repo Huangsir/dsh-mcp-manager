@@ -22,7 +22,7 @@ paths:
 
 ## 目录
 
-仓库根**就是**包:`package.json` 即 `@huangsir/dsh-mcp-manager`。
+仓库根**就是**包:`package.json` 即 `dsh-mcp-manager`。
 这不是风格选择——`dsh plugin add <git-url>` 取的是仓库根,包放在 `packages/*` 下会被装成错误的东西。
 
 - `src/` —— host 入口 `index.ts`;浏览器半边在 `src/client/`。
@@ -134,7 +134,7 @@ npx @deepseek-ai/dsh plugin --profile web add "git+ssh://git@github.com/Huangsir
 卸载(命令转发给 profile 目录里的 pnpm `remove`,并从 profile 清单里摘掉该依赖):
 
 ```sh
-npx @deepseek-ai/dsh plugin --profile web remove @huangsir/dsh-mcp-manager
+npx @deepseek-ai/dsh plugin --profile web remove dsh-mcp-manager
 ```
 
 ## 组合接线
@@ -144,7 +144,7 @@ npx @deepseek-ai/dsh plugin --profile web remove @huangsir/dsh-mcp-manager
 ```yaml
 - insert:
     - id: mcp-manager-ui
-      name: '@huangsir/dsh-mcp-manager'
+      name: 'dsh-mcp-manager'
 ```
 
 `package.json` 的 `dsh` 字段声明其余接线:`dsh.bundle.patch` 指向 `./cordis.patch.yml`;`dsh.client.inject` 列出

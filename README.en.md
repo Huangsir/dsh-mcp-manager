@@ -1,4 +1,4 @@
-# @huangsir/dsh-mcp-manager
+# dsh-mcp-manager
 
 [中文](<README.md>)
 
@@ -21,10 +21,10 @@ Update:
 
 ```sh
 # desktop
-dsh plugin --profile desktop update @huangsir/dsh-mcp-manager
+dsh plugin --profile desktop update dsh-mcp-manager
 
 # web
-dsh plugin --profile web update @huangsir/dsh-mcp-manager
+dsh plugin --profile web update dsh-mcp-manager
 ```
 
 ![Server list](<docs/images/mcp-servers.png>)

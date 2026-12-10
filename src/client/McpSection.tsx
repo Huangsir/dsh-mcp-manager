@@ -17,7 +17,7 @@
  * The two faces are in-page tabs rather than two `settings.section`
  * registrations: the shell's nav is a flat, order-sorted list, so a second
  * registration reads as a second plugin.
- * @module @huangsir/dsh-mcp-manager/client/McpSection
+ * @module dsh-mcp-manager/client/McpSection
  */
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'

@@ -1,4 +1,4 @@
-# @huangsir/dsh-mcp-manager
+# dsh-mcp-manager
 
 [English](<README.en.md>)
 
@@ -21,10 +21,10 @@ dsh plugin --profile web add github:Huangsir/dsh-mcp-manager
 
 ```sh
 # desktop 版本
-dsh plugin --profile desktop update @huangsir/dsh-mcp-manager
+dsh plugin --profile desktop update dsh-mcp-manager
 
 # web 版本
-dsh plugin --profile web update @huangsir/dsh-mcp-manager
+dsh plugin --profile web update dsh-mcp-manager
 ```
 
 ![服务器列表](<docs/images/mcp-servers.png>)

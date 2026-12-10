@@ -8,7 +8,7 @@
  * instance for the whole composition, so a plugin that hardcodes either shape
  * fails to import on the other Host version; both are reached through this
  * adapter instead, choosing the newer functions when the Host provides them.
- * @module @huangsir/dsh-mcp-manager/entry-list-yaml
+ * @module dsh-mcp-manager/entry-list-yaml
  */
 
 import { dump, load } from 'js-yaml'

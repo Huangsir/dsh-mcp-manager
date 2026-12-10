@@ -63,7 +63,7 @@
  *   published, so `mcp_search` can answer without starting a process and a
  *   `tools/list_changed` invalidates exactly the server that changed.
  *
- * @module @huangsir/dsh-mcp-manager/lazy-mcp
+ * @module dsh-mcp-manager/lazy-mcp
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -442,7 +442,7 @@ export async function connectLazy(
       Object.keys(config.headers).length === 0 ? {} : { requestInit: { headers: config.headers } },
     )
   }
-  const client = new Client({ name: '@huangsir/dsh-mcp-manager', version: '0.1' })
+  const client = new Client({ name: 'dsh-mcp-manager', version: '0.1' })
   try {
     await client.connect(transport)
     return { client, ...(await listAllTools(client)) }

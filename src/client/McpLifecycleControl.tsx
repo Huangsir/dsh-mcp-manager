@@ -9,7 +9,7 @@
  * follows the default, the idle time is the default's: the field stays, shows
  * that number and follows it, but takes no input.
  *
- * @module @huangsir/dsh-mcp-manager/client/McpLifecycleControl
+ * @module dsh-mcp-manager/client/McpLifecycleControl
  */
 
 import { useEffect, useId, useState, type ReactNode } from 'react'

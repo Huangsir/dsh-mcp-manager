@@ -9,7 +9,7 @@
  * as "on", and a row's settings must stay with the row when the namespace it
  * is shown under is renamed — so they are unit-tested directly.
  *
- * @module @huangsir/dsh-mcp-manager/client/mcp-row-state
+ * @module dsh-mcp-manager/client/mcp-row-state
  */
 
 /** The row fields a settings key is built from; `McpServer` satisfies this shape. */
