@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { carrierFor, nativeDefinitions, swapNativeTools, visibleToolName } from '../src/mcp-carrier.ts'
+import { addNativeTools, carrierFor, nativeDefinitions, sameToolDefinition, swapNativeTools, visibleToolName } from '../src/mcp-carrier.ts'
 import type { LazyTool, McpToolInvoker } from '../src/mcp-carrier.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 
@@ -180,5 +180,50 @@ describe('swapNativeTools', () => {
       ['mcp__srv__bad', { name: 'mcp__srv__bad' }],
     ]))).toThrow(/cannot register/)
     expect([...live]).toEqual([])
+  })
+})
+
+describe('sameToolDefinition', () => {
+  it('tells two listings of one tool apart by what the model reads, and by nothing else', () => {
+    const listed: LazyTool = {
+      name: 'get_item',
+      description: 'Gets one item',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    }
+    // A title and annotations are not part of a definition: the rules and the
+    // policy read them before anything is registered.
+    expect(sameToolDefinition(listed, { ...listed, title: 'Item', annotations: { readOnlyHint: true } })).toBe(true)
+    expect(sameToolDefinition(listed, { ...listed, description: 'Gets one item, by key' })).toBe(false)
+    expect(sameToolDefinition(listed, { ...listed, inputSchema: { type: 'object' } })).toBe(false)
+    expect(sameToolDefinition(listed, { ...listed, outputSchema: { type: 'object' } })).toBe(false)
+    expect(sameToolDefinition(listed, { ...listed, execution: { taskSupport: 'required' } })).toBe(false)
+    // No declared schema and an empty one bind the same way.
+    expect(sameToolDefinition({ name: 'ping' }, { name: 'ping', inputSchema: {} })).toBe(true)
+  })
+})
+
+describe('addNativeTools', () => {
+  it('registers what is new and leaves every registration it was given as it is', () => {
+    const { registry, live, disposed } = fakeRegistry()
+    const current = swapNativeTools(registry, new Map(), new Map([['mcp__srv__a', { name: 'mcp__srv__a' }]]))
+    const next = addNativeTools(registry, current, new Map([
+      ['mcp__srv__a', { name: 'mcp__srv__a' }],
+      ['mcp__srv__b', { name: 'mcp__srv__b' }],
+    ]))
+    expect(next.get('mcp__srv__a')).toBe(current.get('mcp__srv__a'))
+    expect([...next.keys()]).toEqual(['mcp__srv__a', 'mcp__srv__b'])
+    expect([...live].sort()).toEqual(['mcp__srv__a', 'mcp__srv__b'])
+    expect(disposed).toEqual([])
+  })
+
+  it('unwinds what it added when one is refused, and withdraws nothing', () => {
+    const { registry, live, disposed } = fakeRegistry('mcp__srv__bad')
+    const current = swapNativeTools(registry, new Map(), new Map([['mcp__srv__a', { name: 'mcp__srv__a' }]]))
+    expect(() => addNativeTools(registry, current, new Map([
+      ['mcp__srv__ok', { name: 'mcp__srv__ok' }],
+      ['mcp__srv__bad', { name: 'mcp__srv__bad' }],
+    ]))).toThrow(/cannot register/)
+    expect([...live]).toEqual(['mcp__srv__a'])
+    expect(disposed).toEqual(['mcp__srv__ok'])
   })
 })

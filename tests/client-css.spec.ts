@@ -127,12 +127,17 @@ describe('the section container', () => {
       // Read inside a rule of the narrow-panel block, not a query of its own.
       expect(text(sheet.cssPath)).not.toMatch(/@container/)
     }
-    // Set on the container element inside the section's own narrow-panel block,
-    // which ends at the first rule closed at the left margin.
+    // Set inside the section's own narrow-panel block, which ends at the first
+    // rule closed at the left margin — and on the panel inside the container,
+    // not on the container: no element is styled by a query on its own size.
     const from = section.indexOf('@container mcp-manager (max-width: 480px) {')
     expect(from).toBeGreaterThanOrEqual(0)
     const block = section.slice(from, section.indexOf('\n}', from))
-    expect(block).toMatch(/\.section \{\s*--mcp-row-head-wrap: wrap;/)
+    expect(block).toMatch(/\.tabPanel \{\s*--mcp-row-head-wrap: wrap;/)
+    expect(block).not.toMatch(/\.section\s*\{/)
+    // The panel is a child of the container, and carries the rows that read it.
+    const page = read('../src/client/McpSection.tsx')
+    expect(page).toMatch(/className=\{css\.section\}>[\s\S]*?className=\{css\.tabPanel\}[\s\S]*?<McpOptimizeSection/)
   })
 })
 

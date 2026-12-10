@@ -245,6 +245,35 @@ export function nativeDefinitions(
 }
 
 /**
+ * Register every definition `registrations` does not hold yet, in order.
+ *
+ * A name already present is left alone, and a refused registration unwinds
+ * the names this call added and rethrows: the all-or-nothing contract both
+ * native swaps follow.
+ * @param registry - the session-scoped tool registry.
+ * @param registrations - what is registered so far, updated in place.
+ * @param definitions - definitions keyed by public name.
+ * @throws the registry's own error when it refuses a definition.
+ */
+function registerMissing(
+  registry: ToolRegistry,
+  registrations: Map<string, () => void>,
+  definitions: ReadonlyMap<string, unknown>,
+): void {
+  const added: string[] = []
+  try {
+    for (const [name, definition] of definitions) {
+      if (registrations.has(name)) continue
+      registrations.set(name, registry.register(definition))
+      added.push(name)
+    }
+  } catch (error) {
+    for (const name of added) registrations.get(name)?.()
+    throw error
+  }
+}
+
+/**
  * Swap one generation of native registrations.
  *
  * New names register before anything is disposed, and a name that survives the
@@ -264,23 +293,37 @@ export function swapNativeTools(
   definitions: ReadonlyMap<string, unknown>,
 ): Map<string, () => void> {
   const next = new Map<string, () => void>()
-  const added: string[] = []
-  try {
-    for (const [name, definition] of definitions) {
-      const existing = current.get(name)
-      if (existing !== undefined) {
-        next.set(name, existing)
-        continue
-      }
-      next.set(name, registry.register(definition))
-      added.push(name)
-    }
-  } catch (error) {
-    for (const name of added) next.get(name)?.()
-    throw error
+  // A name that survives keeps the registration it has.
+  for (const name of definitions.keys()) {
+    const existing = current.get(name)
+    if (existing !== undefined) next.set(name, existing)
   }
+  registerMissing(registry, next, definitions)
   for (const [name, dispose] of current) {
     if (!next.has(name)) dispose()
   }
+  return next
+}
+
+/**
+ * Add one generation's definitions to the registrations that already stand.
+ *
+ * The half of `swapNativeTools` that only grows: nothing is withdrawn, so it
+ * is what a caller uses after withdrawing by hand exactly what it meant to.
+ * @param registry - the session-scoped tool registry.
+ * @param current - the registrations to keep, every one of them.
+ * @param definitions - what to register, keyed by public name; a name
+ *   `current` already holds is left as it is.
+ * @returns the registrations the mount owns afterwards.
+ * @throws the registry's own error when it refuses a definition, with
+ *   nothing this call added left registered.
+ */
+export function addNativeTools(
+  registry: ToolRegistry,
+  current: ReadonlyMap<string, () => void>,
+  definitions: ReadonlyMap<string, unknown>,
+): Map<string, () => void> {
+  const next = new Map(current)
+  registerMissing(registry, next, definitions)
   return next
 }

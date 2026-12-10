@@ -1060,19 +1060,44 @@ describe('proactive registration: the first real connection', () => {
       .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
   })
 
-  it('gives the server up when it publishes none of the tools it registered', async () => {
+  it('lets mcp_load take the whole server on the same connection after the registered tools were withdrawn', async () => {
     const h = harness()
-    h.seed('alpha', [YAPI], undefined, [])
+    h.seed('alpha', [YAPI], undefined, [CONSUL])
     await h.registration.refresh()
     const who = h.agent('agent-1')
     h.claim(who, YAPI_CUE)
 
     await expect(h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal }))
-      .rejects.toThrow(/publishes none of the tools/)
+      .rejects.toThrow(/no longer offers/)
     expect(h.names(who)).toEqual([])
-    // Nothing is left that this session may call there, so nothing holds the server.
-    expect(sdk.clients[0]?.closed).toBe(1)
-    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ server: 'alpha', total: 0, loaded: 0 })
+
+    // The server still has something to give: the session takes all of it
+    // without the server being started a second time.
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ server: 'alpha', total: 1, loaded: 1 })
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(sdk.clients).toHaveLength(1)
+    expect(await h.native(who, CONSUL_NAME).call({}, { signal: new AbortController().signal }))
+      .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
+  })
+
+  it('keeps what still stands, and says why, when a changed tool cannot be registered again', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL], undefined, [{ ...YAPI, description: 'live wording' }, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, BOTH_CUE)
+    const consul = h.native(who, CONSUL_NAME)
+    h.refuse(YAPI_NAME)
+
+    // The call that opened the connection still runs on the definition its
+    // step saw; the tool itself is gone from the session from now on.
+    expect(await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal }))
+      .toEqual({ content: [{ type: 'text', text: 'called yapi_get_interface' }] })
+    expect(h.warns().some(message => message.includes('could not follow the listing of "alpha"'))).toBe(true)
+    expect(h.native(who, CONSUL_NAME)).toBe(consul)
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(await h.native(who, CONSUL_NAME).call({}, { signal: new AbortController().signal }))
+      .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
   })
 
   it('asks the pool once for a connection it has just opened', async () => {

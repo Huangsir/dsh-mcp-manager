@@ -95,6 +95,7 @@ import {
 import { matchTools, toolMatchesQuery } from './mcp-search.ts'
 import {
   carrierFor,
+  addNativeTools,
   nativeDefinitions,
   sameToolDefinition,
   swapNativeTools,
@@ -763,9 +764,8 @@ export function registerMcpTools(
    * it, so a session claims a server once however many of its calls overlap.
    * @param view - the session's view of one row.
    * @returns the connection the view calls.
-   * @throws the connection's own error when the server cannot be started,
-   *   when the session unloaded the view while the server was starting, or
-   *   when the server publishes none of the tools the view registered.
+   * @throws the connection's own error when the server cannot be started, or
+   *   when the session unloaded the view while the server was starting.
    */
   const ensureConnected = async (view: LoadedView): Promise<PooledConnection> => {
     if (view.connection !== undefined) return view.connection
@@ -797,16 +797,8 @@ export function registerMcpTools(
       view.hidden = selection.hidden
       view.truncated = live.truncated
       followLiveListing(view, cached, selection.admitted)
-      if (view.carrier !== 'proxy' && view.definitions.size === 0) {
-        // Nothing is left that this session may call there, so the claim
-        // would only keep the server running for nothing — the same reason a
-        // load that admits nothing leaves no view behind.
-        const perAgent = views.get(view.agentId)
-        perAgent?.delete(view.serverName)
-        if (perAgent?.size === 0) views.delete(view.agentId)
-        await pool.release(live, claimId)
-        throw new Error(`MCP server "${view.serverName}" publishes none of the tools it registered for this session any more`)
-      }
+      // A view left with nothing registered stays: a later load takes the
+      // server's other tools on this same connection.
       return live
     })().finally(() => { delete view.connecting })
     return await view.connecting
@@ -823,7 +815,9 @@ export function registerMcpTools(
    * described the same way keeps the registration it has: a step holds the
    * tools it saw by identity, so one replaced needlessly would not be found
    * by the step that opened the connection. Nothing is added — the view's
-   * own subset decides.
+   * own subset decides. A changed tool whose new definition the registry
+   * refuses stays withdrawn, and the step that opened the connection still
+   * runs its own call on the definition it saw.
    * @param view - the view that was just connected.
    * @param cached - the listing its registrations were built from.
    * @param admitted - what the live listing leaves callable for this view.
@@ -852,21 +846,18 @@ export function registerMcpTools(
     // withdrawn even if the next registration is refused.
     view.definitions = kept
     if (kept.size === now.size) return
-    // The next generation, by name. A survivor goes in as a marker: the swap
-    // keeps the registration a name already has, and withdraws every name
-    // the generation leaves out.
-    const generation = new Map<string, unknown>([...kept].map(([name]) => [name, kept]))
     try {
-      for (const [name, definition] of nativeDefinitions(
-        agent.ctx,
-        adapter,
-        view.serverName,
-        admitted.filter(tool => !kept.has(nameOf(tool))),
-        invokerOf(view),
-      )) {
-        generation.set(name, definition)
-      }
-      view.definitions = swapNativeTools(registry, kept, generation)
+      view.definitions = addNativeTools(
+        registry,
+        kept,
+        nativeDefinitions(
+          agent.ctx,
+          adapter,
+          view.serverName,
+          admitted.filter(tool => !kept.has(nameOf(tool))),
+          invokerOf(view),
+        ),
+      )
     } catch (error) {
       ctx.logger.warn(`mcp-manager: could not follow the listing of "${view.serverName}" for a session: ${String(error)}`)
     }

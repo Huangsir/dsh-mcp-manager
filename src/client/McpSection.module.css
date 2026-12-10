@@ -920,10 +920,12 @@
   }
 
   /* A row built as "text | control" lets its control take a line of its own.
-     The rows live in other style modules and read this switch: the build
-     hashes a container name per style file, so a query written there names a
+     The rows live in other style modules and read this switch. It is set on
+     the panel inside the container, never on the container itself: no element
+     is styled by a query on its own size. And the build hashes a container
+     name per style file, so a query written in another module would name a
      container nothing declares. */
-  .section {
+  .tabPanel {
     --mcp-row-head-wrap: wrap;
   }
 
