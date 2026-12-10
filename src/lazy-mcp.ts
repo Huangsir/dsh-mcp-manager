@@ -813,10 +813,15 @@ export function registerMcpTools(
    * registration leaves the view admitting what stands, and the next load or
    * match asks for the tool again.
    * @param view - the view whose admitted set must match its registrations.
+   *   It holds a connection: both places that reach this follow a listing.
    */
   const admitWhatHeld = (view: LoadedView): void => {
     const held = view.definitions
     view.admits = tool => held.has(mcpToolPublicName(view.serverName, tool.name))
+    // What the session cannot call is what a load reports as hidden, counted
+    // from the server's listing as at any load.
+    const connection = view.connection
+    if (connection !== undefined) view.hidden = connection.tools.length - admittedOf(view).length
   }
 
   /**

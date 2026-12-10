@@ -1139,6 +1139,40 @@ describe('proactive registration: the first real connection', () => {
     expect(h.names(who)).toEqual([CONSUL_NAME])
   })
 
+  it('counts a tool the registry refused as hidden again', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL], undefined, [{ ...YAPI, description: 'live wording' }, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, BOTH_CUE)
+    h.refuse(YAPI_NAME)
+    await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal })
+
+    // The server lists two tools and the session may call one. The other is
+    // what a load reports as hidden, like any tool the session did not get.
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who))
+      .toMatchObject({ total: 1, loaded: 1, hidden: 1 })
+  })
+
+  it('keeps what the session had, and hides the rest again, when a wider load is refused', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who)).toMatchObject({ loaded: 1, hidden: 1 })
+
+    h.refuse(YAPI_NAME)
+    await expect(h.run('mcp_load', { server: 'alpha' }, who)).rejects.toThrow(/registry refused/)
+
+    // The session still has the tool it had — callable first, with no load in
+    // between to put it right — and reported as loaded; the one it did not
+    // get is hidden again.
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(await h.native(who, CONSUL_NAME).call({}, { signal: new AbortController().signal }))
+      .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who)).toMatchObject({ loaded: 1, hidden: 1 })
+  })
+
   it('lets mcp_load be what connects a view nothing has called yet', async () => {
     const h = harness()
     h.seed('alpha', [YAPI], undefined, [CONSUL])

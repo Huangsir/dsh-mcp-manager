@@ -135,21 +135,25 @@ describe('the section container', () => {
     const block = section.slice(from, section.indexOf('\n}', from))
     expect(block).toMatch(/\.tabPanel \{\s*--mcp-row-head-wrap: wrap;/)
     expect(block).not.toMatch(/\.section\s*\{/)
-    // The settings panel is inside the container, says it is a tab panel in
-    // its own tag, and nothing closes it before the rows that read the
-    // switch. Read from the panel's own tag: a match that may run across a
-    // closed panel would take the servers panel for this one.
+    // The settings panel is inside the container, names itself a tab panel in
+    // its own tag, and nothing closes it before the rows that read the switch.
+    // Read from the panel's own tag to the tag's end: a match that may run on
+    // would take a nested element, or the servers panel, for this one.
     const page = read('../src/client/McpSection.tsx')
+    /** How many `<div` a piece of markup leaves open. */
+    const openDivs = (piece: string): number =>
+      (piece.match(/<div\b/g) ?? []).length - (piece.match(/<\/div>/g) ?? []).length
     const container = page.indexOf('className={css.section}>')
-    const panel = page.indexOf('-settings-panel`}')
+    const panel = page.indexOf('id={`${tabsId}-settings-panel`}')
     const rows = page.indexOf('<McpOptimizeSection', panel)
     expect(container).toBeGreaterThanOrEqual(0)
     expect(panel).toBeGreaterThan(container)
     expect(rows).toBeGreaterThan(panel)
-    expect(page.slice(panel, rows)).toMatch(/className=\{css\.tabPanel\}/)
+    expect(page.slice(panel, page.indexOf('>', panel))).toMatch(/className=\{css\.tabPanel\}/)
     expect(page.slice(panel, rows)).not.toMatch(/<\/div>/)
-    // Nothing closes the container before the rows either.
-    expect(page.indexOf('\n    </div>', container)).toBeGreaterThan(rows)
+    // The container is still open where the panel begins: the one div left
+    // open is the panel's own. Had the container closed first, none would be.
+    expect(openDivs(page.slice(container, panel))).toBe(1)
   })
 })
 
