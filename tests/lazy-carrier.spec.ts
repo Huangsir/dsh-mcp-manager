@@ -203,16 +203,22 @@ describe('sameToolDefinition', () => {
 })
 
 describe('addNativeTools', () => {
-  it('registers what is new and leaves every registration it was given as it is', () => {
+  it('registers what is new, and leaves alone every registration it was given', () => {
     const { registry, live, disposed } = fakeRegistry()
-    const current = swapNativeTools(registry, new Map(), new Map([['mcp__srv__a', { name: 'mcp__srv__a' }]]))
+    const current = swapNativeTools(registry, new Map(), new Map([
+      ['mcp__srv__kept', { name: 'mcp__srv__kept' }],
+      ['mcp__srv__a', { name: 'mcp__srv__a' }],
+    ]))
+    // `kept` is not named again: adding never withdraws what it was not
+    // asked about, which is what tells it apart from a swap.
     const next = addNativeTools(registry, current, new Map([
       ['mcp__srv__a', { name: 'mcp__srv__a' }],
       ['mcp__srv__b', { name: 'mcp__srv__b' }],
     ]))
     expect(next.get('mcp__srv__a')).toBe(current.get('mcp__srv__a'))
-    expect([...next.keys()]).toEqual(['mcp__srv__a', 'mcp__srv__b'])
-    expect([...live].sort()).toEqual(['mcp__srv__a', 'mcp__srv__b'])
+    expect(next.get('mcp__srv__kept')).toBe(current.get('mcp__srv__kept'))
+    expect([...next.keys()]).toEqual(['mcp__srv__kept', 'mcp__srv__a', 'mcp__srv__b'])
+    expect([...live].sort()).toEqual(['mcp__srv__a', 'mcp__srv__b', 'mcp__srv__kept'])
     expect(disposed).toEqual([])
   })
 
@@ -225,5 +231,7 @@ describe('addNativeTools', () => {
     ]))).toThrow(/cannot register/)
     expect([...live]).toEqual(['mcp__srv__a'])
     expect(disposed).toEqual(['mcp__srv__ok'])
+    // The map it was given is not the one it built: it is as it was.
+    expect([...current.keys()]).toEqual(['mcp__srv__a'])
   })
 })

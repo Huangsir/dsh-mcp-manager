@@ -109,7 +109,7 @@ describe('the section container', () => {
     // mcp-manager` reaches the section's container from its own sheet alone:
     // written anywhere else, it names a container nothing declares. Another
     // sheet asks for a narrow-panel change through a custom property that the
-    // declaring sheet sets on the container.
+    // declaring sheet sets on an element inside the container.
     const declares = SHEETS.filter(sheet => /container:\s*mcp-manager\b/.test(text(sheet.cssPath)))
     const queries = SHEETS.filter(sheet => /@container\s+mcp-manager\b/.test(text(sheet.cssPath)))
     expect(declares.map(sheet => sheet.name)).toEqual(['McpSection.module.css'])
@@ -135,9 +135,21 @@ describe('the section container', () => {
     const block = section.slice(from, section.indexOf('\n}', from))
     expect(block).toMatch(/\.tabPanel \{\s*--mcp-row-head-wrap: wrap;/)
     expect(block).not.toMatch(/\.section\s*\{/)
-    // The panel is a child of the container, and carries the rows that read it.
+    // The settings panel is inside the container, says it is a tab panel in
+    // its own tag, and nothing closes it before the rows that read the
+    // switch. Read from the panel's own tag: a match that may run across a
+    // closed panel would take the servers panel for this one.
     const page = read('../src/client/McpSection.tsx')
-    expect(page).toMatch(/className=\{css\.section\}>[\s\S]*?className=\{css\.tabPanel\}[\s\S]*?<McpOptimizeSection/)
+    const container = page.indexOf('className={css.section}>')
+    const panel = page.indexOf('-settings-panel`}')
+    const rows = page.indexOf('<McpOptimizeSection', panel)
+    expect(container).toBeGreaterThanOrEqual(0)
+    expect(panel).toBeGreaterThan(container)
+    expect(rows).toBeGreaterThan(panel)
+    expect(page.slice(panel, rows)).toMatch(/className=\{css\.tabPanel\}/)
+    expect(page.slice(panel, rows)).not.toMatch(/<\/div>/)
+    // Nothing closes the container before the rows either.
+    expect(page.indexOf('\n    </div>', container)).toBeGreaterThan(rows)
   })
 })
 

@@ -805,6 +805,21 @@ export function registerMcpTools(
   }
 
   /**
+   * Keep a view to the registrations it holds, after one of them was refused.
+   *
+   * A load, and the proactive match, find what still needs registering in what
+   * the view admits: a tool admitted but no longer registered would be
+   * reported as loaded for good, and never registered again. So a refused
+   * registration leaves the view admitting what stands, and the next load or
+   * match asks for the tool again.
+   * @param view - the view whose admitted set must match its registrations.
+   */
+  const admitWhatHeld = (view: LoadedView): void => {
+    const held = view.definitions
+    view.admits = tool => held.has(mcpToolPublicName(view.serverName, tool.name))
+  }
+
+  /**
    * Bring a view's registrations in line with what its server just listed,
    * at the connection a proactive view opens on its first call.
    *
@@ -859,6 +874,7 @@ export function registerMcpTools(
         ),
       )
     } catch (error) {
+      admitWhatHeld(view)
       ctx.logger.warn(`mcp-manager: could not follow the listing of "${view.serverName}" for a session: ${String(error)}`)
     }
   }
@@ -890,6 +906,11 @@ export function registerMcpTools(
     signal?: AbortSignal,
   ): Promise<unknown> => {
     const held = view.connection
+    // What the session had asked for before the connection. A first
+    // connection follows the server's listing, which withdraws a tool the
+    // registry would not register again: this call still runs on the
+    // definition its step saw, so it is judged by what was asked before.
+    const asked = view.admits
     const opened = await ensureConnected(view)
     let live = opened
     if (held !== undefined) {
@@ -908,8 +929,13 @@ export function registerMcpTools(
     }
     // A registration may be older than the server: a proactive one is built
     // from the catalogue. Whether the tool is this session's to call is
-    // decided by what the view holds now, never by the name alone.
-    if (!admittedOf(view).some(tool => tool.name === name)) {
+    // decided by what the view holds now, never by the name alone. A tool the
+    // server no longer lists, or that keeps out under the rules now, is in
+    // neither: it is refused on the first connection too.
+    const callable = held === undefined
+      ? view.tools.filter(tool => asked === undefined || asked(tool))
+      : admittedOf(view)
+    if (!callable.some(tool => tool.name === name)) {
       throw new Error(`MCP server "${view.serverName}" no longer offers the tool "${name}" to this session`)
     }
     return await pool.callTool(live, { name, arguments: args }, signal)
@@ -1192,12 +1218,19 @@ export function registerMcpTools(
     const agent = agents.get(agentId)
     const registry = agent?.ctx.get('tools') as ToolRegistry | undefined
     if (agent === undefined || registry === undefined) return
-    const adapter = await resolveAdapter()
-    view.definitions = swapNativeTools(
-      registry,
-      view.definitions,
-      nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, invokerOf(view)),
-    )
+    try {
+      const adapter = await resolveAdapter()
+      view.definitions = swapNativeTools(
+        registry,
+        view.definitions,
+        nativeDefinitions(agent.ctx, adapter, serverName, selection.admitted, invokerOf(view)),
+      )
+    } catch (error) {
+      // The view was widened before this ran. What was not registered is not
+      // the session's to call: a later load asks for it again.
+      admitWhatHeld(view)
+      throw error
+    }
   }
 
   /** Remember one server's discovery result, honouring its own freshness hint. */

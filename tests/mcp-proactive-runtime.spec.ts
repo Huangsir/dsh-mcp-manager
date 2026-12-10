@@ -1100,6 +1100,71 @@ describe('proactive registration: the first real connection', () => {
       .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
   })
 
+  it('does not report a refused tool as loaded, and registers it once the registry takes it', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI], undefined, [{ ...YAPI, description: 'live wording' }])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    h.refuse(YAPI_NAME)
+    await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal })
+    expect(h.names(who)).toEqual([])
+
+    // While the registry still refuses it, a load says so. It does not list
+    // as loaded a tool the session cannot call — not now, not on a second try.
+    await expect(h.run('mcp_load', { server: 'alpha' }, who)).rejects.toThrow(/registry refused/)
+    await expect(h.run('mcp_load', { server: 'alpha' }, who)).rejects.toThrow(/registry refused/)
+    expect(h.names(who)).toEqual([])
+
+    // Once the registry takes it, the same load brings it back.
+    h.allow(YAPI_NAME)
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ total: 1, loaded: 1 })
+    expect(h.names(who)).toEqual([YAPI_NAME])
+    expect(h.native(who, YAPI_NAME).description).toBe('live wording')
+    expect(await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal }))
+      .toEqual({ content: [{ type: 'text', text: 'called yapi_get_interface' }] })
+  })
+
+  it('does not let a refused tool stop a later load from taking another of the server\u2019s tools', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI], undefined, [{ ...YAPI, description: 'live wording' }, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    h.refuse(YAPI_NAME)
+    await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal })
+
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who))
+      .toMatchObject({ total: 1, loaded: 1, tools: [{ name: CONSUL_NAME }] })
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+  })
+
+  it('lets mcp_load be what connects a view nothing has called yet', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI], undefined, [CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.acquires()).toBe(0)
+
+    // The registered tool is gone from the server; the load still takes what
+    // the server has, on the one connection it opens.
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ total: 1, loaded: 1 })
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(sdk.clients).toHaveLength(1)
+  })
+
+  it('loads nothing, without an error, when the server a deferred view connects to publishes no tool', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI], undefined, [])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ total: 0, loaded: 0 })
+    expect(h.names(who)).toEqual([])
+  })
+
   it('asks the pool once for a connection it has just opened', async () => {
     const h = harness()
     h.seed('alpha', [YAPI])
