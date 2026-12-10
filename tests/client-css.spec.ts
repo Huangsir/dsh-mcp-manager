@@ -140,9 +140,17 @@ describe('the section container', () => {
     // Read from the panel's own tag to the tag's end: a match that may run on
     // would take a nested element, or the servers panel, for this one.
     const page = read('../src/client/McpSection.tsx')
-    /** How many `<div` a piece of markup leaves open. */
-    const openDivs = (piece: string): number =>
-      (piece.match(/<div\b/g) ?? []).length - (piece.match(/<\/div>/g) ?? []).length
+    /** How few `<div` a piece of markup has open anywhere in it, and at its end. */
+    const divDepths = (piece: string): { readonly lowest: number; readonly end: number } => {
+      let depth = 0
+      let lowest = 0
+      // In order of appearance, and a self-closing `<div />` opens nothing.
+      for (const token of piece.matchAll(/<div\b(?![^>]*\/>)|<\/div>/g)) {
+        depth += token[0] === '</div>' ? -1 : 1
+        lowest = Math.min(lowest, depth)
+      }
+      return { lowest, end: depth }
+    }
     const container = page.indexOf('className={css.section}>')
     const panel = page.indexOf('id={`${tabsId}-settings-panel`}')
     const rows = page.indexOf('<McpOptimizeSection', panel)
@@ -151,9 +159,10 @@ describe('the section container', () => {
     expect(rows).toBeGreaterThan(panel)
     expect(page.slice(panel, page.indexOf('>', panel))).toMatch(/className=\{css\.tabPanel\}/)
     expect(page.slice(panel, rows)).not.toMatch(/<\/div>/)
-    // The container is still open where the panel begins: the one div left
-    // open is the panel's own. Had the container closed first, none would be.
-    expect(openDivs(page.slice(container, panel))).toBe(1)
+    // The container is still open where the panel begins, and never closed
+    // in between: the one div left open is the panel's own. Had the container
+    // closed first — for a new wrapper or for good — fewer than none would be.
+    expect(divDepths(page.slice(container, panel))).toEqual({ lowest: 0, end: 1 })
   })
 })
 

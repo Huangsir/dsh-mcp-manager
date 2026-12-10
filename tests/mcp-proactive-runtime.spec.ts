@@ -133,6 +133,8 @@ function toolService() {
 
 const YAPI: LazyTool = { name: 'yapi_get_interface', description: 'Get YApi interface definition by id' }
 const CONSUL: LazyTool = { name: 'consul_list', description: 'List the keys under one Consul prefix' }
+/** Kept out of every session by the annotation policy alone. */
+const DANGER: LazyTool = { name: 'drop_table', description: 'Drop one table', annotations: { destructiveHint: true } }
 const TEMPLATED: LazyTool = { name: 'render_template', description: 'Render a template such as {{name}} into text' }
 const YAPI_NAME = 'mcp__alpha__yapi_get_interface'
 const CONSUL_NAME = 'mcp__alpha__consul_list'
@@ -1140,26 +1142,29 @@ describe('proactive registration: the first real connection', () => {
   })
 
   it('counts a tool the registry refused as hidden again', async () => {
-    const h = harness()
-    h.seed('alpha', [YAPI, CONSUL], undefined, [{ ...YAPI, description: 'live wording' }, CONSUL])
+    const h = harness({ policy: { hideDestructive: true } })
+    h.seed('alpha', [YAPI, CONSUL, DANGER], undefined, [{ ...YAPI, description: 'live wording' }, CONSUL, DANGER])
     await h.registration.refresh()
     const who = h.agent('agent-1')
     h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([YAPI_NAME, CONSUL_NAME].sort())
     h.refuse(YAPI_NAME)
     await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal })
 
-    // The server lists two tools and the session may call one. The other is
-    // what a load reports as hidden, like any tool the session did not get.
+    // The server lists three tools and the session may call one. The other
+    // two are what a load reports as hidden — one the policy keeps out, one
+    // the registry refused — counted from the server's list, not from the
+    // two the policy lets through.
     expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who))
-      .toMatchObject({ total: 1, loaded: 1, hidden: 1 })
+      .toMatchObject({ total: 1, loaded: 1, hidden: 2 })
   })
 
   it('keeps what the session had, and hides the rest again, when a wider load is refused', async () => {
-    const h = harness()
-    h.seed('alpha', [YAPI, CONSUL])
+    const h = harness({ policy: { hideDestructive: true } })
+    h.seed('alpha', [YAPI, CONSUL, DANGER])
     await h.registration.refresh()
     const who = h.agent('agent-1')
-    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who)).toMatchObject({ loaded: 1, hidden: 1 })
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who)).toMatchObject({ loaded: 1, hidden: 2 })
 
     h.refuse(YAPI_NAME)
     await expect(h.run('mcp_load', { server: 'alpha' }, who)).rejects.toThrow(/registry refused/)
@@ -1170,7 +1175,7 @@ describe('proactive registration: the first real connection', () => {
     expect(h.names(who)).toEqual([CONSUL_NAME])
     expect(await h.native(who, CONSUL_NAME).call({}, { signal: new AbortController().signal }))
       .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
-    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who)).toMatchObject({ loaded: 1, hidden: 1 })
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who)).toMatchObject({ loaded: 1, hidden: 2 })
   })
 
   it('lets mcp_load be what connects a view nothing has called yet', async () => {
