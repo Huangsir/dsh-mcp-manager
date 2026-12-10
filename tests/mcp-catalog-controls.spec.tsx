@@ -364,6 +364,8 @@ describe('the proactive registration row', () => {
     const face = props({ useMcpSettings: selector => selector({ available: true, writable: false, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {} }) })
     await mount(face)
     for (const value of ['off', 'hint', 'auto']) expect(proactiveChoice(value).disabled).toBe(true)
+    // The same reason any other read-only row shows on hover.
+    expect(proactiveRow().querySelector('[title]')?.getAttribute('title')).toBe(zh['unavailable'])
     await act(async () => { proactiveChoice('off').click() })
     expect(face.setOptimize).not.toHaveBeenCalled()
   })

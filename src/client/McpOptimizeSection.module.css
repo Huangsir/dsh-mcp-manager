@@ -103,6 +103,13 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* A narrow panel lets the row's two ends take a line each, as the auto-close control does. */
+@container mcp-manager (max-width: 480px) {
+  .rowHead {
+    flex-wrap: wrap;
+  }
+}
+
 .rowControl {
   display: inline-flex;
   align-items: center;

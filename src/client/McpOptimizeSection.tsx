@@ -262,7 +262,7 @@ function ProactiveRow({ label, desc, value, disabled, state, onWrite, t }: {
           <span className={css.rowLabel}>{label}</span>
           <span className={css.rowDesc}>{desc}</span>
         </div>
-        <div className={css.rowControl}>
+        <div className={css.rowControl} title={disabled ? t('unavailable') : undefined}>
           <span className={css.rowState} data-state={state} role="status">
             {stateText(state, t)}
           </span>

@@ -83,6 +83,7 @@ vi.mock('@deepseek-ai/dsh-scope', async (importOriginal) => {
 /** A definition the harness adapter stub built: the options it was given. */
 interface NativeDefinition {
   readonly name: string
+  readonly description?: string
   call(args: Record<string, unknown>, execution: { signal?: AbortSignal }): Promise<unknown>
 }
 
@@ -103,10 +104,13 @@ interface FakeAgent {
  * the real one does: a name registered twice in one scope is an error, not a
  * silent replacement.
  */
+const refused = new Set<string>()
+
 function toolService() {
   const scopes = new Map<object, Map<string, NativeDefinition | DemandDefinition>>()
   const facade = (owner: object) => ({
     register(definition: NativeDefinition | DemandDefinition): () => void {
+      if (refused.has(definition.name)) throw new Error(`the registry refused "${definition.name}"`)
       const bag = scopes.get(owner) ?? new Map<string, NativeDefinition | DemandDefinition>()
       if (bag.has(definition.name)) {
         throw new Error(`tool "${definition.name}" is already registered in this scope`)
@@ -180,12 +184,23 @@ function harness(options: {
   scopeOf?: (agentId: string) => object | undefined
   /** Whether another plugin also supplies MCP servers, through the real registry. */
   external?: boolean
+  /**
+   * Whether the plugin is still inside its own start: a strict lookup of its
+   * own service answers nothing until it has started, as Cordis refuses it.
+   */
+  startup?: boolean
+  /** Whether this harness can build native tool definitions at all. */
+  adapter?: boolean
 } = {}) {
   const servers = options.rows ?? ['alpha']
   const rootTools = toolService()
   const rootScope = {}
   const listeners = new Map<string, Set<(payload: never, ...rest: never[]) => unknown>>()
   let storedPolicy: Record<string, unknown> = options.policy ?? {}
+  let started = options.startup !== true
+  /** Every warning the plugin logged, root scope and session scopes alike. */
+  const logged: string[] = []
+  const agents = new Map<string, FakeAgent>()
   const entryList = servers.map(serverName => ({
     id: serverName,
     disabled: false,
@@ -195,7 +210,7 @@ function harness(options: {
     name: 'mcp-client',
     inject: [] as string[],
     apply: () => {},
-    createMcpToolDefinition: (_ctx: unknown, adapter: unknown) => adapter,
+    ...(options.adapter === false ? {} : { createMcpToolDefinition: (_ctx: unknown, adapter: unknown) => adapter }),
   }
   /** What the plugin asked the system prompt to carry, by entry name. */
   const promptContexts = new Map<string, {
@@ -235,17 +250,21 @@ function harness(options: {
           : { type: 'stdio', command: `run-${request.entryId}` }),
       }),
     }],
+    ['agents', { get: (id: string) => [...agents.values()].find(who => who.session.id === id) }],
   ])
   const rootCtx = {
     baseUrl: 'file:///fake/index.mjs',
-    get: (name: string) => services.get(name),
+    // A strict lookup is what Cordis answers while the provider is still
+    // starting: nothing, whatever the service has to give.
+    get: (name: string, strict = true) =>
+      name === 'mcpUiManager' && strict && !started ? undefined : services.get(name),
     on: (type: string, handler: (payload: never, ...rest: never[]) => unknown) => {
       const set = listeners.get(type) ?? new Set()
       listeners.set(type, set)
       set.add(handler)
       return () => { set.delete(handler) }
     },
-    logger: { warn: () => {} },
+    logger: { warn: (message: unknown) => { logged.push(String(message)) } },
   } as unknown as Context
   const catalog = options.catalog ?? new McpCatalog<LazyTool>()
   let changed: (connection: PooledConnection) => void = () => {}
@@ -283,6 +302,22 @@ function harness(options: {
     onConnectionLost: connection => { lost(connection) },
     warn: () => {},
   })
+  /** How many times the plugin asked the pool for a connection, and the last one it got. */
+  let acquires = 0
+  let lastConnection: PooledConnection | undefined
+  const counted = new Proxy(pool, {
+    get(target, property, receiver) {
+      if (property === 'acquire') {
+        return async (...args: Parameters<typeof pool.acquire>) => {
+          acquires += 1
+          lastConnection = await target.acquire(...args)
+          return lastConnection
+        }
+      }
+      const value = Reflect.get(target, property, target) as unknown
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+    },
+  })
   const registration = registerMcpTools(
     rootCtx,
     options.mode ?? 'dynamic',
@@ -295,14 +330,13 @@ function harness(options: {
       descriptionFor: () => undefined,
       optimize: () => parseMcpOptimizeFlags(storedPolicy),
     },
-    pool,
+    counted,
     external,
     catalog,
   )
   live.push({ registration })
   changed = connection => { registration.toolsChanged(connection) }
   lost = connection => { registration.connectionLost(connection) }
-  const agents = new Map<string, FakeAgent>()
   const agent = (id: string): FakeAgent => {
     const found = agents.get(id)
     if (found !== undefined) return found
@@ -319,7 +353,7 @@ function harness(options: {
           endings.push(dispose)
           return dispose
         },
-        logger: { warn: () => {} },
+        logger: { warn: (message: unknown) => { logged.push(String(message)) } },
       } as unknown as Context,
       session: { id: `session-${id}`, messages: [], deriveMessages() { return this.messages } },
     }
@@ -346,6 +380,12 @@ function harness(options: {
       // that later.
       emit('agent/inbox/claimed', { agent: who, message: cue(text), turn: 1 })
     },
+    /** Deliver one message of any shape to the session, the way the loop claims it. */
+    claimMessage: (who: FakeAgent, message: ProactiveMessage): void => {
+      emit('agent/inbox/claimed', { agent: who, message, turn: 1 })
+    },
+    /** What the plugin has finished doing: its own start, when `startup` was asked for. */
+    started: (): void => { started = true },
     emit,
     /** Names registered in one session's own scope. */
     names: (who: FakeAgent): string[] => (agentTools.get(who) ?? toolService()).names(who),
@@ -368,13 +408,26 @@ function harness(options: {
     },
     /**
      * Remember what one server published, as an earlier load or search would
-     * have, and have the live server list the same tools.
+     * have, and have the live server list the same tools — or, given a fourth
+     * argument, something else.
      */
-    seed: (serverName: string, tools: readonly LazyTool[], ttlMs?: number): void => {
+    seed: (serverName: string, tools: readonly LazyTool[], ttlMs?: number, live?: readonly LazyTool[]): void => {
       // One page map serves every server of a test, so a test seeds one server.
-      sdk.pages.set('', { tools: [...tools] })
+      sdk.pages.set('', { tools: [...live ?? tools] })
       catalog.remember(configOf(serverName, options.http), { tools, truncated: false, ...ttlMs === undefined ? {} : { ttlMs } })
     },
+    /** How many times the plugin asked the pool for a connection so far. */
+    acquires: (): number => acquires,
+    /** The last connection the pool handed the plugin. */
+    connection: (): PooledConnection | undefined => lastConnection,
+    /** Announce a new tool list for a live connection, as the pool does after re-listing it. */
+    toolsChanged: (connection: PooledConnection): void => { changed(connection) },
+    /** Have the session's registry refuse one name from now on, as a conflict would. */
+    refuse: (name: string): void => { refused.add(name) },
+    /** Let the session's registry take that name again. */
+    allow: (name: string): void => { refused.delete(name) },
+    /** Every warning the plugin logged so far. */
+    warns: (): readonly string[] => logged,
     setPolicy: (policy: Record<string, unknown>): void => { storedPolicy = policy },
     /** The text the plugin hands the system prompt for one session, read the way an assembly reads it. */
     hintFor: (who: FakeAgent): string => {
@@ -411,6 +464,7 @@ beforeEach(() => {
   sdk.clients.length = 0
   sdk.connectError = undefined
   sdk.callError = undefined
+  refused.clear()
 })
 
 afterEach(async () => {
@@ -903,5 +957,205 @@ describe('proactive registration: what it may offer', () => {
       expect(h.listenersFor('session/event')).toBe(0)
     }
     expect(sdk.clients).toHaveLength(0)
+  })
+})
+
+describe('proactive registration: while the plugin starts', () => {
+  it('prepares every row before the plugin is up, where a strict lookup of its own service answers nothing', async () => {
+    const h = harness({ startup: true })
+    h.seed('alpha', [YAPI, CONSUL])
+    // The caller's own refresh runs inside the plugin's start.
+    await h.registration.refresh()
+    h.started()
+
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+  })
+})
+
+describe('proactive registration: the first real connection', () => {
+  it("replaces the catalogue's definitions with the server's own listing", async () => {
+    const stale: LazyTool = { name: 'yapi_get_interface', description: 'stale wording' }
+    const live: LazyTool = {
+      name: 'yapi_get_interface',
+      description: 'live wording',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    }
+    const h = harness()
+    h.seed('alpha', [stale], undefined, [live])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    const before = h.native(who, YAPI_NAME)
+    expect(before.description).toBe('stale wording')
+
+    await before.call({}, { signal: new AbortController().signal })
+    const after = h.native(who, YAPI_NAME)
+    expect(after).not.toBe(before)
+    expect(after.description).toBe('live wording')
+    expect(h.names(who)).toEqual([YAPI_NAME])
+    expect(sdk.clients[0]?.calls.map(call => call.name)).toEqual(['yapi_get_interface'])
+  })
+
+  it('refuses a tool the server no longer publishes, withdraws it, and keeps the rest callable', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL], undefined, [CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+
+    const signal = new AbortController().signal
+    const yapi = h.native(who, YAPI_NAME)
+    await expect(yapi.call({}, { signal })).rejects.toThrow(/no longer/)
+    expect(sdk.clients[0]?.calls).toEqual([])
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(await h.native(who, CONSUL_NAME).call({}, { signal }))
+      .toEqual({ content: [{ type: 'text', text: 'called consul_list' }] })
+  })
+
+  it('asks the pool once for a connection it has just opened', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+
+    await h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal })
+    expect(h.acquires()).toBe(1)
+    expect(sdk.clients).toHaveLength(1)
+  })
+})
+
+describe('proactive registration: adding to a server the session holds', () => {
+  it('leaves a same-named tool another owner registered alone, without a warning', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha', tool: 'yapi_get_interface' }, who)
+    const loaded = h.native(who, YAPI_NAME)
+    const foreign = h.preregister(who, CONSUL_NAME)
+
+    h.claim(who, BOTH_CUE)
+    expect(h.warns().filter(message => message.includes('could not add tools'))).toEqual([])
+    expect(h.native(who, YAPI_NAME)).toBe(loaded)
+    expect(h.native(who, CONSUL_NAME)).toBe(foreign)
+  })
+
+  it('keeps the server as it was when the registry refuses the addition, and takes it on a later match', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    h.refuse(CONSUL_NAME)
+
+    h.claim(who, BOTH_CUE)
+    expect(h.warns().some(message => message.includes('could not add tools'))).toBe(true)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+
+    h.allow(CONSUL_NAME)
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+  })
+})
+
+describe('proactive registration: what a hint depends on', () => {
+  it('names tools where no tool can be registered at all', async () => {
+    const h = harness({ adapter: false, policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).toContain('`alpha` · `yapi_get_interface`')
+    expect(h.names(who)).toEqual([])
+  })
+
+  it('points at mcp_search only while that tool is registered', async () => {
+    const withSearch = harness({ policy: { proactive: 'hint' } })
+    withSearch.seed('alpha', [YAPI])
+    await withSearch.registration.refresh()
+    const first = withSearch.agent('agent-1')
+    withSearch.claim(first, YAPI_CUE)
+    expect(withSearch.hintFor(first)).toContain('mcp_search')
+
+    const withoutSearch = harness({ policy: { proactive: 'hint', search: false } })
+    withoutSearch.seed('alpha', [YAPI])
+    await withoutSearch.registration.refresh()
+    const second = withoutSearch.agent('agent-2')
+    withoutSearch.claim(second, YAPI_CUE)
+    expect(withoutSearch.hintFor(second)).not.toContain('mcp_search')
+    expect(withoutSearch.hintFor(second)).toContain('mcp_load')
+  })
+
+  it('forgets the hint under the off setting, so an old one never comes back', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).toContain('yapi_get_interface')
+
+    h.setPolicy({ proactive: 'off' })
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).toBe('')
+
+    // Back to hints, with nothing new said under the setting.
+    h.setPolicy({ proactive: 'hint' })
+    expect(h.hintFor(who)).toBe('')
+  })
+
+  it('drops the hint once there is no conversation text left to match', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).toContain('yapi_get_interface')
+
+    // A new turn whose only message so far carries a picture, in a session
+    // whose history keeps no text.
+    h.sessionEvent(who, { type: 'turn/start' })
+    h.claimMessage(who, { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', data: '…' }] })
+    expect(h.hintFor(who)).toBe('')
+  })
+})
+
+describe('proactive registration: after the tool set was rebuilt', () => {
+  it("follows a session's tool results though nothing was claimed since the rebuild", async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    // A rebuilt registration knows no session yet: a turn was under way, so
+    // nothing was claimed since. The session's history already holds the cue.
+    const who = h.agent('agent-1')
+    who.session.messages.push(said(YAPI_CUE))
+
+    h.sessionEvent(who, resultAppended)
+    h.sessionEvent(who, stepEnd)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+  })
+})
+
+describe('mcp_load: widening a narrowed server back to the whole of it', () => {
+  it('keeps what a one-tool server publishes later, since the session asked for all of it', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha', tool: 'yapi_get_interface' }, who)
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+
+    // The server grows afterwards and announces the change.
+    const connection = h.connection()
+    expect(connection).toBeDefined()
+    ;(connection as { tools: unknown }).tools = [YAPI, CONSUL]
+    h.toolsChanged(connection!)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
   })
 })

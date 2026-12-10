@@ -4,6 +4,7 @@ import type { McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_OPTIMIZE_DEFAULTS, type McpOptimizeFlags } from '../src/mcp-optimize.ts'
 import {
   extractProactiveQuery,
+  PROACTIVE_MAX_MESSAGE_CHARS,
   PROACTIVE_MAX_QUERY_CHARS,
   renderProactiveHints,
   selectProactiveTools,
@@ -65,6 +66,19 @@ describe('extractProactiveQuery', () => {
     expect(query.length).toBeLessThanOrEqual(PROACTIVE_MAX_QUERY_CHARS)
     expect(query).toContain('msg9')
     expect(query).not.toContain('msg0')
+  })
+
+  it('clips one message as a whole, however many text blocks it carries', () => {
+    const block = 'x'.repeat(900)
+    const split: ProactiveMessage = {
+      id: 'multi',
+      role: 'tool',
+      content: [{ type: 'text', text: `${block} first` }, { type: 'text', text: `${block} second` }, { type: 'text', text: `${block} third` }],
+    }
+    const query = extractProactiveQuery([split])
+    expect(query.length).toBe(PROACTIVE_MAX_MESSAGE_CHARS)
+    expect(query).toContain('first')
+    expect(query).not.toContain('second')
   })
 })
 
@@ -141,10 +155,26 @@ describe('renderProactiveHints', () => {
       filter: NO_TOOL_FILTER,
       tool: { name: 'get_doc', description: '查看接口文档的完整定义' },
     }
-    const rendered = renderProactiveHints([match])
+    const rendered = renderProactiveHints([match], true)
     expect(rendered).toContain('mcp_load')
     expect(rendered).toContain(match.serverName)
     expect(rendered).toContain(match.tool.name)
     expect(rendered).toContain('查看接口文档')
+  })
+
+  it('names mcp_search only when that tool is registered', () => {
+    const match: ProactiveToolMatch = {
+      name: 'get_doc',
+      rowKey: 'global:docs',
+      serverName: 'docs',
+      publicName: 'mcp__docs__get_doc',
+      config: {} as McpEntryConfig,
+      filter: NO_TOOL_FILTER,
+      tool: { name: 'get_doc' },
+    }
+    expect(renderProactiveHints([match], true)).toContain('mcp_search')
+    const without = renderProactiveHints([match], false)
+    expect(without).not.toContain('mcp_search')
+    expect(without).toContain('mcp_load')
   })
 })

@@ -85,17 +85,25 @@ function isCue(message: ProactiveMessage): boolean {
 }
 
 /**
- * Read the text of one message, each block clipped to the per-message bound.
+ * Read the text of one message, the whole message clipped to its own bound.
  * @param message - the message to read.
  * @returns its text blocks joined by newlines, empty when it carries no text.
  */
 function textOf(message: ProactiveMessage): string {
   const blocks: string[] = []
+  let used = 0
   for (const block of message.content) {
     if (block.type !== 'text') continue
     if (typeof block.text !== 'string') continue
     const trimmed = block.text.trim()
-    if (trimmed !== '') blocks.push(trimmed.slice(0, PROACTIVE_MAX_MESSAGE_CHARS))
+    if (trimmed === '') continue
+    // A part that is not the first also brings the newline that joins it.
+    const separator = blocks.length > 0 ? 1 : 0
+    const room = PROACTIVE_MAX_MESSAGE_CHARS - used - separator
+    if (room <= 0) break
+    const taken = trimmed.slice(0, room)
+    blocks.push(taken)
+    used += separator + taken.length
   }
   return blocks.join('\n')
 }
@@ -104,9 +112,10 @@ function textOf(message: ProactiveMessage): string {
  * Gather the recent conversation text one match reads.
  *
  * The newest messages win the length budget, and a message claimed for the
- * current step that is already in the history is read once. URLs survive
- * untouched: a link's host and path are often the only words a cue shares
- * with the tool that handles it.
+ * current step that is already in the history is read once. History is read
+ * backwards and only as far as the budget reaches, so a long conversation
+ * costs the same as a short one. URLs survive untouched: a link's host and
+ * path are often the only words a cue shares with the tool that handles it.
  * @param history - the session's effective history, oldest first.
  * @param claimed - the messages claimed for the step about to run, oldest first.
  * @returns the bounded query text, empty when nothing qualifies.
@@ -115,27 +124,34 @@ export function extractProactiveQuery(
   history: readonly ProactiveMessage[],
   claimed: readonly ProactiveMessage[] = [],
 ): string {
-  const merged: ProactiveMessage[] = history.filter(isCue)
-  const known = new Set<string>()
-  for (const message of history) {
-    if (message.id !== undefined && message.id !== '') known.add(message.id)
-  }
-  for (const message of claimed) {
-    if (message.id !== undefined && message.id !== '' && known.has(message.id)) continue
-    if (isCue(message)) merged.push(message)
+  /** The history's message ids, built only when a claimed message may repeat one. */
+  const known = claimed.length === 0 ? undefined : new Set<string>()
+  if (known !== undefined) {
+    for (const message of history) {
+      if (message.id !== undefined && message.id !== '') known.add(message.id)
+    }
   }
   const parts: string[] = []
   let used = 0
-  for (let index = merged.length - 1; index >= 0 && parts.length < PROACTIVE_MAX_MESSAGES; index--) {
-    const body = textOf(merged[index]!)
-    if (body === '') continue
-    // A part that is not the first also brings the newline that joins it.
-    const separator = parts.length > 0 ? 1 : 0
-    const room = PROACTIVE_MAX_QUERY_CHARS - used - separator
-    if (room <= 0) break
-    const taken = body.slice(0, room)
+  /** How much of the budget the next message may take, its joining newline included. */
+  const room = (): number => PROACTIVE_MAX_QUERY_CHARS - used - (parts.length > 0 ? 1 : 0)
+  const take = (message: ProactiveMessage): void => {
+    const space = room()
+    if (space <= 0) return
+    const body = textOf(message)
+    if (body === '') return
+    const taken = body.slice(0, space)
     parts.push(taken)
-    used += separator + taken.length
+    used += (parts.length > 1 ? 1 : 0) + taken.length
+  }
+  for (let index = claimed.length - 1; index >= 0 && parts.length < PROACTIVE_MAX_MESSAGES && room() > 0; index -= 1) {
+    const message = claimed[index]!
+    if (message.id !== undefined && message.id !== '' && known?.has(message.id)) continue
+    if (isCue(message)) take(message)
+  }
+  for (let index = history.length - 1; index >= 0 && parts.length < PROACTIVE_MAX_MESSAGES && room() > 0; index -= 1) {
+    const message = history[index]!
+    if (isCue(message)) take(message)
   }
   return parts.reverse().join('\n')
 }
@@ -187,9 +203,11 @@ export function selectProactiveTools(
 /**
  * Render the hint that names matched tools the session has not loaded.
  * @param matches - the tools a match selected.
+ * @param search - whether `mcp_search` is registered in this tool set; a hint
+ *   never names a tool the session cannot call.
  * @returns the hint text, empty when there is nothing to name.
  */
-export function renderProactiveHints(matches: readonly ProactiveToolMatch[]): string {
+export function renderProactiveHints(matches: readonly ProactiveToolMatch[], search: boolean): string {
   if (matches.length === 0) return ''
   const lines = matches.map(match => {
     const description = (match.description ?? '').replace(/\s+/g, ' ').trim()
@@ -200,7 +218,7 @@ export function renderProactiveHints(matches: readonly ProactiveToolMatch[]): st
   })
   return [
     'MCP tools that match the recent conversation, from the local catalogue '
-      + '(load one with `mcp_load({ server, tool })`; search wider with `mcp_search`):',
+      + `(load one with \`mcp_load({ server, tool })\`${search ? '; search wider with `mcp_search`' : ''}):`,
     ...lines,
   ].join('\n')
 }
