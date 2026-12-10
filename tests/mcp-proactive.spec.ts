@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest'
+import type { LazyTool } from '../src/mcp-carrier.ts'
+import type { McpEntryConfig } from '../src/mcp-config.ts'
+import { MCP_OPTIMIZE_DEFAULTS, type McpOptimizeFlags } from '../src/mcp-optimize.ts'
+import {
+  extractProactiveQuery,
+  PROACTIVE_MAX_QUERY_CHARS,
+  renderProactiveHints,
+  selectProactiveTools,
+  type ProactiveMessage,
+  type ProactiveServerCandidate,
+  type ProactiveToolMatch,
+} from '../src/mcp-proactive.ts'
+import { NO_TOOL_FILTER, parseMcpToolFilter, type McpToolFilter } from '../src/mcp-tool-filter.ts'
+
+const text = (value: string): { readonly type: 'text'; readonly text: string } => ({ type: 'text', text: value })
+
+const user = (id: string, body: string, extra: Partial<ProactiveMessage> = {}): ProactiveMessage =>
+  ({ id, role: 'user', source: { kind: 'user' }, ...extra, content: [text(body)] })
+
+// The selection never reads the connection config, so an empty one keeps the
+// tests about matching and not about transports.
+const makeServer = (
+  rowKey: string,
+  serverName: string,
+  tools: readonly LazyTool[],
+  filter: McpToolFilter = NO_TOOL_FILTER,
+): ProactiveServerCandidate =>
+  ({ rowKey, serverName, config: {} as McpEntryConfig, tools, filter })
+
+const yapiServer = makeServer('global:yapi', 'yapi', [
+  { name: 'yapi_get_interface', description: 'Get YApi interface definition by id' },
+])
+
+describe('extractProactiveQuery', () => {
+  it('keeps recent user and tool-result text, preserves URLs, and deduplicates claimed ids', () => {
+    const url = 'https://yapi.internal/project/12/interface/api/99'
+    const history: ProactiveMessage[] = [
+      user('u1', `看一下 ${url}`),
+      { id: 'a1', role: 'assistant', source: { kind: 'model' }, content: [text('assistant prose ignored')] },
+      { id: 't1', role: 'tool', source: { kind: 'tool' }, content: [text('接口返回 yapi_get_interface')] },
+    ]
+    const claimed: ProactiveMessage[] = [user('u1', `看一下 ${url}`), user('u2', '再查一下接口详情')]
+    const query = extractProactiveQuery(history, claimed)
+    expect(query).toContain(url)
+    expect(query).toContain('yapi_get_interface')
+    expect(query).toContain('再查一下接口详情')
+    expect(query).not.toContain('assistant prose ignored')
+    expect(query.match(/yapi\.internal/g)).toHaveLength(1)
+  })
+
+  it('ignores runtime-context and snapshot/instructions/catalog user messages to prevent self-amplification', () => {
+    const history: ProactiveMessage[] = [
+      { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: [text('<system-reminder>yapi_get_interface</system-reminder>')] },
+      { role: 'user', source: { kind: 'skill-catalog', form: 'catalog' }, content: [text('jira create_issue')] },
+      { role: 'user', source: { kind: 'compact-checkpoint' }, content: [text('摘要：继续排查 gitlab merge request')] },
+    ]
+    const query = extractProactiveQuery(history)
+    expect(query).toBe('摘要：继续排查 gitlab merge request')
+  })
+
+  it('bounds message count and total length favoring newest messages', () => {
+    const history = Array.from({ length: 10 }, (_, i) => user(`m${i}`, `msg${i} ${'x'.repeat(1500)}`))
+    const query = extractProactiveQuery(history)
+    expect(query.length).toBeLessThanOrEqual(PROACTIVE_MAX_QUERY_CHARS)
+    expect(query).toContain('msg9')
+    expect(query).not.toContain('msg0')
+  })
+})
+
+describe('selectProactiveTools', () => {
+  it('returns empty for blank or stop-word-only queries (never widens to all tools)', () => {
+    expect(selectProactiveTools('   ', [yapiServer], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
+    expect(selectProactiveTools('the and for', [yapiServer], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
+  })
+
+  it('applies row tool filter, hideDestructive policy, priority deduplication, and pageSize cap', () => {
+    const serverA = makeServer('row-a', 'svc', [
+      { name: 'list_items', description: 'List items' },
+      { name: 'delete_item', description: 'Delete item', annotations: { destructiveHint: true } },
+      { name: 'hidden_item', description: 'Hidden item' },
+      { name: 'get_item', description: 'Get item' },
+    ], parseMcpToolFilter(['!hidden_item']))
+    const serverB = makeServer('row-b', 'svc', [
+      { name: 'list_items', description: 'Duplicate shadowed item' },
+    ])
+    const policy: McpOptimizeFlags = { ...MCP_OPTIMIZE_DEFAULTS, hideDestructive: true, pageSize: 1 }
+    const matches = selectProactiveTools('item', [serverA, serverB], policy)
+    expect(matches).toHaveLength(1)
+    expect(matches[0]?.rowKey).toBe('row-a')
+    expect(matches.map(m => m.tool.name)).not.toContain('delete_item')
+    expect(matches.map(m => m.tool.name)).not.toContain('hidden_item')
+  })
+
+  it('matches YApi URL cue to YApi tools and records Chinese non-URL known false-positive behavior', () => {
+    const yapi = makeServer('global:yapi', 'yapi', [
+      { name: 'yapi_get_interface', description: 'Get YApi interface definition by id' },
+    ])
+    const other = makeServer('global:notes', 'notes', [
+      { name: 'create_note', description: '创建项目记录与普通笔记' },
+    ])
+    const yapiHits = selectProactiveTools(
+      '请帮我查一下 https://yapi.example.com/project/10/interface/api/20',
+      [yapi, other],
+      MCP_OPTIMIZE_DEFAULTS,
+    )
+    expect(yapiHits[0]?.tool.name).toBe('yapi_get_interface')
+
+    // Snapshot of a known limitation, not the wanted behaviour: a Chinese
+    // sentence without a URL matches only by shared words. Update this case
+    // when the matching improves.
+    const cnHits = selectProactiveTools('今天帮我看下项目进度', [yapi, other], MCP_OPTIMIZE_DEFAULTS)
+    expect(cnHits.map(m => m.tool.name)).toContain('create_note')
+  })
+
+  it('runs local selection over 309 tools synchronously and caps at pageSize', () => {
+    const servers = Array.from({ length: 10 }, (_, s) => makeServer(
+      `global:s${s}`,
+      `s${s}`,
+      Array.from({ length: s === 9 ? 39 : 30 }, (_, t) => ({
+        name: `tool_${s}_${t}`,
+        description: `Operate on resource ${s} action ${t}`,
+      })),
+    ))
+    const hits = selectProactiveTools('resource 3 action 5', servers, { ...MCP_OPTIMIZE_DEFAULTS, pageSize: 10 })
+    expect(hits.length).toBeGreaterThan(0)
+    expect(hits.length).toBeLessThanOrEqual(10)
+  })
+})
+
+describe('renderProactiveHints', () => {
+  it('returns empty string for empty matches and renders server, tool, clipped description, and mcp_load usage', () => {
+    expect(renderProactiveHints([])).toBe('')
+    const match: ProactiveToolMatch = {
+      name: 'get_doc',
+      description: '查看接口文档的完整定义',
+      rowKey: 'global:docs',
+      serverName: 'docs',
+      publicName: 'mcp__docs__get_doc',
+      config: {} as McpEntryConfig,
+      filter: NO_TOOL_FILTER,
+      tool: { name: 'get_doc', description: '查看接口文档的完整定义' },
+    }
+    const rendered = renderProactiveHints([match])
+    expect(rendered).toContain('mcp_load')
+    expect(rendered).toContain(match.serverName)
+    expect(rendered).toContain(match.tool.name)
+    expect(rendered).toContain('查看接口文档')
+  })
+})
