@@ -2110,3 +2110,11 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
   - **没有在真实 Harness 实例里端到端跑过主动注册**（没装进任何实例）。启动修复只有真实 Cordis 库的单测和夹具测试作证；「同一步里多次调用」是照着宿主源码的规则用夹具模拟的，不是在真实宿主里跑出来的实录。
   - 新的设置行没有在真实浏览器里目测，只由组件测试覆盖；「窄面板下换行」只核对了构建后的样式规则（查询能对上容器、开关设在容器里面的元素上），没有看过实际渲染效果。
   - 以下情形没有专门测：服务器在第一次调用之前改了工具的真实服务器的表现；子 agent 会话里的实际效果。
+
+## 2026-12-10 发版 1.13.0
+
+- 内容：D60（动态插入下的主动注册）与上一节的全部改动，版本号 1.12.0 → 1.13.0（新增功能，向后兼容）。
+- 改完版本号重新 `pnpm run build`，产物与前一次逐字节相同（版本号不进产物）：`lib/index.mjs` SHA-256 `45238e37e900ae4cf1bb08e174895d5307b13c539e83c5050227674a46f1e40a`（285287 字节），`lib/client.js` SHA-256 `7285b8687aaefad35c46d74dec254c8771aff17ac3092a8c21ad4add05f2b007`（243998 字节）。
+- 发版状态上的检查（改完版本号后重新跑）：`pnpm run typecheck` 退出码 0、`pnpm test` **43 文件 / 556 项通过**、`pnpm run test:metadata` 2 项通过。
+- 步骤按 `build-and-contract.md` 的「发版」一节：功能分支快进并入 `master`，带注释的标签 `v1.13.0` 指向发版提交，`git push origin master --follow-tags` 推送。
+- 没有换装：日常使用的 web / desktop profile 没有升级到 1.13.0，等用户决定。
