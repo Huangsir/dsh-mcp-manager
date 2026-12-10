@@ -94,7 +94,24 @@ export interface McpOptimizeFlags {
    * every tool of every server that publishes no annotations.
    */
   readonly hideDestructive: boolean
+  /**
+   * What to do with the cached tools that match the recent conversation;
+   * see {@link McpProactiveMode}.
+   */
+  readonly proactive: McpProactiveMode
 }
+
+/**
+ * What the plugin does with tools it judges relevant to the conversation.
+ *
+ * - `auto` registers them for the session straight from the cached catalogue;
+ * - `hint` only names them in the context and leaves the load to the model;
+ * - `off` does nothing, leaving `mcp_search` / `mcp_load` as the only routes.
+ */
+export type McpProactiveMode = 'off' | 'hint' | 'auto'
+
+/** Every value {@link McpOptimizeFlags.proactive} accepts, in display order. */
+export const MCP_PROACTIVE_MODES: readonly McpProactiveMode[] = Object.freeze(['off', 'hint', 'auto'] as const)
 
 /** The policy a deployment runs when its settings document says nothing. */
 export const MCP_OPTIMIZE_DEFAULTS: McpOptimizeFlags = Object.freeze({
@@ -104,6 +121,7 @@ export const MCP_OPTIMIZE_DEFAULTS: McpOptimizeFlags = Object.freeze({
   namesOnly: true,
   annotations: true,
   hideDestructive: false,
+  proactive: 'auto',
 })
 
 /** Accepted range of {@link McpOptimizeFlags.pageSize}. */
@@ -155,6 +173,16 @@ function readNumber(value: unknown, fallback: number, range: { readonly min: num
 }
 
 /**
+ * Read one stored proactive mode, converging anything else to its default.
+ * @param value - the stored value of any shape.
+ * @param fallback - the default to use when the value is not an accepted mode.
+ * @returns the stored mode or the default.
+ */
+function readProactiveMode(value: unknown, fallback: McpProactiveMode): McpProactiveMode {
+  return MCP_PROACTIVE_MODES.includes(value as McpProactiveMode) ? value as McpProactiveMode : fallback
+}
+
+/**
  * Converge one stored `optimize` value into the policy the Host runs under.
  * @param value - the stored value, of any shape; a non-object reads as "no settings".
  * @returns every field, taking the default for anything absent or malformed.
@@ -170,6 +198,7 @@ export function parseMcpOptimizeFlags(value: unknown): McpOptimizeFlags {
     namesOnly: readFlag(record.namesOnly, MCP_OPTIMIZE_DEFAULTS.namesOnly),
     annotations: readFlag(record.annotations, MCP_OPTIMIZE_DEFAULTS.annotations),
     hideDestructive: readFlag(record.hideDestructive, MCP_OPTIMIZE_DEFAULTS.hideDestructive),
+    proactive: readProactiveMode(record.proactive, MCP_OPTIMIZE_DEFAULTS.proactive),
   }
 }
 

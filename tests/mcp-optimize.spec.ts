@@ -6,6 +6,7 @@ import {
   encodeToolCursor,
   mcpRegistrationKey,
   MCP_OPTIMIZE_DEFAULTS,
+  MCP_PROACTIVE_MODES,
   paginateTools,
   parseMcpOptimizeFlags,
   type PolicyTool,
@@ -40,6 +41,17 @@ describe('parseMcpOptimizeFlags', () => {
     expect(parseMcpOptimizeFlags({ catalogTtlMs: 0 })).toEqual(MCP_OPTIMIZE_DEFAULTS)
     expect(parseMcpOptimizeFlags({ catalogTtlMs: 1e12 })).not.toHaveProperty('catalogTtlMs')
   })
+
+  it('defaults proactive to auto and converges unknown values back to auto', () => {
+    expect(MCP_OPTIMIZE_DEFAULTS.proactive).toBe('auto')
+    expect([...MCP_PROACTIVE_MODES]).toEqual(['off', 'hint', 'auto'])
+    expect(parseMcpOptimizeFlags({}).proactive).toBe('auto')
+    expect(parseMcpOptimizeFlags({ proactive: 'off' }).proactive).toBe('off')
+    expect(parseMcpOptimizeFlags({ proactive: 'hint' }).proactive).toBe('hint')
+    expect(parseMcpOptimizeFlags({ proactive: 'auto' }).proactive).toBe('auto')
+    expect(parseMcpOptimizeFlags({ proactive: 'eager' }).proactive).toBe('auto')
+    expect(parseMcpOptimizeFlags({ proactive: true }).proactive).toBe('auto')
+  })
 })
 
 describe('mcpRegistrationKey', () => {
@@ -48,6 +60,12 @@ describe('mcpRegistrationKey', () => {
     expect(mcpRegistrationKey(base)).toBe(mcpRegistrationKey({ ...base, pageSize: 25 }))
     expect(mcpRegistrationKey(base)).toBe(mcpRegistrationKey({ ...base, namesOnly: false }))
     expect(mcpRegistrationKey(base)).not.toBe(mcpRegistrationKey({ ...base, search: false }))
+  })
+
+  it('does not change mcpRegistrationKey when proactive changes', () => {
+    const base = MCP_OPTIMIZE_DEFAULTS
+    expect(mcpRegistrationKey(base)).toBe(mcpRegistrationKey({ ...base, proactive: 'off' }))
+    expect(mcpRegistrationKey(base)).toBe(mcpRegistrationKey({ ...base, proactive: 'hint' }))
   })
 })
 

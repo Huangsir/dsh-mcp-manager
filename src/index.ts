@@ -66,6 +66,7 @@ export {
   mcpRegistrationKey,
   MCP_OPTIMIZE_DEFAULTS,
   MCP_PAGE_SIZE_RANGE,
+  MCP_PROACTIVE_MODES,
   paginateTools,
   parseMcpOptimizeFlags,
 } from './mcp-optimize.ts'
@@ -73,6 +74,7 @@ export { matchTools, toolMatchesQuery } from './mcp-search.ts'
 export type {
   McpOptimizeFlags,
   McpPolicySelection,
+  McpProactiveMode,
   McpToolAnnotations,
   McpToolPage,
   PolicyTool,
