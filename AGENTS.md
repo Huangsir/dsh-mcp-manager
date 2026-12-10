@@ -25,8 +25,10 @@
   `mcp-pool.ts`、`mcp-inventory.ts`、`mcp-tool-filter.ts`、`mcp-optimize.ts`、`mcp-spec.ts`、
   `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`、`mcp-lifecycle.ts`（stdio 自动关闭的策略与设置收敛）、
   `mcp-search.ts`（`mcp_search` 与 `mcp_load(query)` 共用的匹配与排序；**只跑在宿主**，另带一个纯函数依赖
-  `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）。
-- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search` 与工具注册）、
+  `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）、
+  `mcp-proactive.ts`（主动注册的挑选：从最近的消息取线索、在已缓存的工具里按行规则挑、渲染线索；依赖 `mcp-search.ts`，
+  同样**只跑在宿主**，`src/client/` 不要引用）。
+- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search`、工具注册与主动注册）、
   `mcp-remote.ts`（Remote 服务本体）、`mcp-catalog.ts` / `mcp-catalog-store.ts`（工具目录与其 SQLite 存储）、
   `mcp-config.ts`（行配置与 spec 归一）、`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
   `mcp-global-include.ts`（缺可写 Include 时创建 profile 自己的 `mcp.cordis.yml` 并往 patch 层追加
@@ -100,4 +102,4 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 - [settings-ui-and-spec.md](.claude/rules/settings-ui-and-spec.md)：设置页分区与行级只读、加载方式选了即后台保存、新增默认落在全局、行上描述只读、自动关闭的两个入口、行内布局与工具列表 token 估算、MCP JSON 推断；改设置页交互、工具列表或 spec 解析时读。
 - [build-and-contract.md](.claude/rules/build-and-contract.md)：目录与文档分工、构建细节、Cordis 契约、Typert Remote、部署/安装/接线、发版；动构建或通信契约时读。
 - [testing-and-measurements.md](.claude/rules/testing-and-measurements.md)：测试命令与覆盖矩阵、隔离实例测量数据与未覆盖项；跑测试或更新验证记录时读。
-- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D59 决策表；动相关代码前扫一遍或查决策理由时读。
+- [pitfalls-and-decisions.md](.claude/rules/pitfalls-and-decisions.md)：45 条易崩清单与 D1–D60 决策表；动相关代码前扫一遍或查决策理由时读。
