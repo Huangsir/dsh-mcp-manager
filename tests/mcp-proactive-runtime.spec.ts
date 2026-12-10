@@ -4,9 +4,11 @@ import type { LazyTool } from '../src/mcp-carrier.ts'
 import { McpCatalog } from '../src/mcp-catalog.ts'
 import { mcpEntryConfig, type McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_CLIENT_MODULE } from '../src/mcp-authoring.ts'
+import { ExternalMcpRegistry, type ExternalMcpDefinition } from '../src/external-mcp.ts'
 import type { ProactiveMessage } from '../src/mcp-proactive.ts'
 import { createMcpConnectionPool, type PooledConnection } from '../src/mcp-pool.ts'
 import { connectLazy, registerMcpTools, type McpToolRegistration } from '../src/lazy-mcp.ts'
+import { mcpRowKey } from '../src/mcp-gate.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 import { parseMcpOptimizeFlags } from '../src/mcp-optimize.ts'
 import type { McpSpec } from '../src/types.ts'
@@ -56,6 +58,27 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
 }))
 vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({ StdioClientTransport: class {} }))
 vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({ StreamableHTTPClientTransport: class {} }))
+/**
+ * Preset scopes are plain objects here: a context's `scopeKey` is the scope it
+ * lives in, and a scope's `parent` links upwards — the two facts the plugin
+ * asks of them. `scopeChain` is what that rule makes of a scope, shared by the
+ * scope mock and by the real external registry a test may build.
+ */
+const { scopeChain } = vi.hoisted(() => ({
+  scopeChain: (scope: { parent?: object } | undefined): object[] => {
+    const chain: object[] = []
+    for (let at = scope; at !== undefined; at = at.parent) chain.push(at)
+    return chain
+  },
+}))
+vi.mock('@deepseek-ai/dsh-scope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@deepseek-ai/dsh-scope')>()
+  return {
+    ...actual,
+    scopeOf: (ctx: { scopeKey?: object } | undefined): object | undefined => ctx?.scopeKey,
+    scopeChainOf: (scope: { parent?: object } | undefined): object[] => scopeChain(scope),
+  }
+})
 
 /** A definition the harness adapter stub built: the options it was given. */
 interface NativeDefinition {
@@ -103,6 +126,7 @@ function toolService() {
 
 const YAPI: LazyTool = { name: 'yapi_get_interface', description: 'Get YApi interface definition by id' }
 const CONSUL: LazyTool = { name: 'consul_list', description: 'List the keys under one Consul prefix' }
+const TEMPLATED: LazyTool = { name: 'render_template', description: 'Render a template such as {{name}} into text' }
 const YAPI_NAME = 'mcp__alpha__yapi_get_interface'
 const CONSUL_NAME = 'mcp__alpha__consul_list'
 /** A cue only the YApi tool shares words with. */
@@ -112,6 +136,18 @@ const BOTH_CUE = `${YAPI_CUE}，再列出 consul`
 
 const cue = (text: string): ProactiveMessage =>
   ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
+
+/** A user message the session has already written into its history. */
+const said = (text: string): ProactiveMessage =>
+  ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
+
+/** A tool result the session appended while a step ran. */
+const toolResult = (text: string): ProactiveMessage => ({ role: 'tool', content: [{ type: 'text', text }] })
+
+/** How a session reports that one of its steps ended. */
+const stepEnd = { type: 'step/end' }
+/** How a session reports that a step added a tool result to what the model sees. */
+const resultAppended = { type: 'tool/result', surfaceOp: 'append' }
 
 /** The connection config the fake declaration of one server resolves to. */
 function configOf(serverName: string, http = false): McpEntryConfig {
@@ -134,6 +170,16 @@ function harness(options: {
   filters?: Record<string, unknown>
   catalog?: McpCatalog<LazyTool>
   http?: boolean
+  /** The loading mode to register under; `dynamic` when left out. */
+  mode?: 'eager' | 'lazy' | 'dynamic'
+  /** The declaration one server resolves to, when it should differ from the usual. */
+  spec?: (serverName: string) => McpSpec
+  /** Rows a preset mounts, each visible inside that preset's scope alone. */
+  presets?: readonly { presetId: string; scope: object; rows: readonly string[] }[]
+  /** The scope a session lives in. */
+  scopeOf?: (agentId: string) => object | undefined
+  /** Whether another plugin also supplies MCP servers, through the real registry. */
+  external?: boolean
 } = {}) {
   const servers = options.rows ?? ['alpha']
   const rootTools = toolService()
@@ -151,8 +197,30 @@ function harness(options: {
     apply: () => {},
     createMcpToolDefinition: (_ctx: unknown, adapter: unknown) => adapter,
   }
+  /** What the plugin asked the system prompt to carry, by entry name. */
+  const promptContexts = new Map<string, {
+    name: string
+    order: number
+    interpolate?: boolean
+    text: string | ((context: { scope?: unknown; agent?: { id: string } }) => string)
+  }>()
+  const systemPrompt = {
+    // The inventory section is not what these tests read; it only must exist.
+    section: (): (() => void) => () => {},
+    getSectionOrder: (): number => 0,
+    context: (entry: {
+      name: string
+      order: number
+      interpolate?: boolean
+      text: string | ((context: { scope?: unknown; agent?: { id: string } }) => string)
+    }): (() => void) => {
+      promptContexts.set(entry.name, entry)
+      return () => { promptContexts.delete(entry.name) }
+    },
+  }
   const services = new Map<string, unknown>([
     ['tools', rootTools.facade(rootScope)],
+    ['systemPrompt', systemPrompt],
     [
       'loader',
       {
@@ -162,9 +230,9 @@ function harness(options: {
     ],
     ['mcpUiManager', {
       describeMcp: async (request: { entryId: string }) => ({
-        spec: options.http
+        spec: options.spec?.(request.entryId) ?? (options.http
           ? { type: 'http', url: `https://${request.entryId}.example.test/mcp` }
-          : { type: 'stdio', command: `run-${request.entryId}` },
+          : { type: 'stdio', command: `run-${request.entryId}` }),
       }),
     }],
   ])
@@ -184,10 +252,31 @@ function harness(options: {
   let lost: (connection: PooledConnection) => void = () => {}
   const gate = {
     reconcile: async () => {},
+    presetRows: () => (options.presets ?? []).map(preset => ({
+      presetId: preset.presetId,
+      scope: preset.scope,
+      rows: preset.rows.map(serverName => ({
+        entryId: `${preset.presetId}:${serverName}`,
+        config: configOf(serverName),
+        allowed: true,
+      })),
+    })),
     stateFor: () => undefined,
     suppressedKeys: () => [] as string[],
     dispose: () => {},
   }
+  /** Another plugin's MCP servers when the test asks for them: the real registry, given nothing to mount. */
+  const external = options.external
+    ? new ExternalMcpRegistry(
+      () => 'dynamic',
+      async () => ({ dispose: async () => {} }),
+      async () => {},
+      {
+        scopeOf: (ctx: Context) => (ctx as unknown as { scopeKey?: object }).scopeKey,
+        scopeChainOf: (scope: object): object[] => scopeChain(scope),
+      },
+    )
+    : undefined
   const pool = createMcpConnectionPool({
     open: config => connectLazy(config),
     onToolsChanged: connection => { changed(connection) },
@@ -196,7 +285,7 @@ function harness(options: {
   })
   const registration = registerMcpTools(
     rootCtx,
-    'dynamic',
+    options.mode ?? 'dynamic',
     gate as never,
     {
       filterFor: key => {
@@ -207,7 +296,7 @@ function harness(options: {
       optimize: () => parseMcpOptimizeFlags(storedPolicy),
     },
     pool,
-    undefined,
+    external,
     catalog,
   )
   live.push({ registration })
@@ -218,17 +307,25 @@ function harness(options: {
     const found = agents.get(id)
     if (found !== undefined) return found
     const own = toolService()
+    /** What ending this session runs, as ending a real one would. */
+    const endings: (() => void)[] = []
     const created: FakeAgent = {
       id,
       ctx: {
+        scopeKey: options.scopeOf?.(id),
         get: (name: string) => name === 'tools' ? own.facade(created) : undefined,
-        effect: (setup: () => () => void) => setup(),
+        effect: (setup: () => () => void) => {
+          const dispose = setup()
+          endings.push(dispose)
+          return dispose
+        },
         logger: { warn: () => {} },
       } as unknown as Context,
       session: { id: `session-${id}`, messages: [], deriveMessages() { return this.messages } },
     }
     agents.set(id, created)
     agentTools.set(created, own)
+    sessionEndings.set(created, endings)
     return created
   }
   const emit = (type: string, ...args: unknown[]): void => {
@@ -239,6 +336,8 @@ function harness(options: {
   return {
     registration,
     catalog,
+    /** The real registry another plugin's servers go through, when the test asked for one. */
+    external,
     agent,
     agentTools,
     /** Deliver one new user message to the session, the way the loop claims it. */
@@ -277,11 +376,35 @@ function harness(options: {
       catalog.remember(configOf(serverName, options.http), { tools, truncated: false, ...ttlMs === undefined ? {} : { ttlMs } })
     },
     setPolicy: (policy: Record<string, unknown>): void => { storedPolicy = policy },
+    /** The text the plugin hands the system prompt for one session, read the way an assembly reads it. */
+    hintFor: (who: FakeAgent): string => {
+      const entry = promptContexts.get('mcp-manager:proactive-hints')
+      if (entry === undefined) return ''
+      return typeof entry.text === 'string' ? entry.text : entry.text({ agent: who, scope: who })
+    },
+    /** How the plugin registered its hint context, without the text. */
+    contextEntry: (): { name?: string; order?: number; interpolate?: boolean } => {
+      const entry = promptContexts.get('mcp-manager:proactive-hints')
+      if (entry === undefined) return {}
+      return { name: entry.name, order: entry.order, interpolate: entry.interpolate }
+    },
+    /** Append one event to a session, the way one of its steps does. */
+    sessionEvent: (who: FakeAgent, event: Record<string, unknown>): void => {
+      emit('session/event', who.session, event)
+    },
+    /** How many listeners the plugin left on one event. */
+    listenersFor: (type: string): number => listeners.get(type)?.size ?? 0,
+    /** End one session: what its context disposal runs, runs. */
+    endSession: (who: FakeAgent): void => {
+      for (const end of sessionEndings.get(who) ?? []) end()
+    },
   }
 }
 
 /** Each session's own registry, keyed by the session object its context resolves to. */
 const agentTools = new Map<FakeAgent, ReturnType<typeof toolService>>()
+/** What ending each session runs. */
+const sessionEndings = new Map<FakeAgent, (() => void)[]>()
 
 beforeEach(() => {
   sdk.pages.clear()
@@ -408,5 +531,377 @@ describe('proactive registration: alongside mcp_load and mcp_unload', () => {
     expect(() => h.claim(who, BOTH_CUE)).not.toThrow()
     expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
     expect(h.native(who, YAPI_NAME)).toBe(foreign)
+  })
+})
+
+describe('proactive registration: hints only', () => {
+  it('names the matched tools in the context and registers none', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI, CONSUL, TEMPLATED])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, `${YAPI_CUE}，再 render template`)
+    // Synchronous, like a registration: nothing is awaited on the way.
+    expect(h.names(who)).toEqual([])
+    const hint = h.hintFor(who)
+    expect(hint).toContain('`alpha` · `yapi_get_interface`')
+    expect(hint).toContain('Get YApi interface definition by id')
+    expect(hint).toContain('`alpha` · `render_template`')
+    // Server text stays literal: it is not a template to fill in.
+    expect(hint).toContain('{{name}}')
+    expect(hint).toContain('mcp_load')
+    expect(hint).not.toContain('consul_list')
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('hands the hints over as one runtime context that is never interpolated', async () => {
+    const h = harness()
+    await h.registration.refresh()
+
+    const entry = h.contextEntry()
+    expect(entry.name).toBe('mcp-manager:proactive-hints')
+    expect(entry.interpolate).toBe(false)
+    // After every context the harness itself places: those are numbered up to 210.
+    expect(entry.order).toBeGreaterThan(210)
+  })
+})
+
+describe('proactive registration: when it matches', () => {
+  it('matches a step once on its claimed messages and once more on its tool results', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, YAPI_CUE)
+    const claimedHint = h.hintFor(who)
+    expect(claimedHint).toContain('yapi_get_interface')
+    expect(claimedHint).not.toContain('consul_list')
+
+    // Two tools of the step return. Neither result is matched on its own: the
+    // step is still adding to what it produced.
+    who.session.messages.push(said(YAPI_CUE), toolResult('返回里提到 consul 的键'), toolResult('一段无关的输出'))
+    h.sessionEvent(who, resultAppended)
+    h.sessionEvent(who, resultAppended)
+    expect(h.hintFor(who)).toBe(claimedHint)
+
+    h.sessionEvent(who, stepEnd)
+    const stepHint = h.hintFor(who)
+    expect(stepHint).toContain('yapi_get_interface')
+    expect(stepHint).toContain('consul_list')
+    expect(sdk.clients).toHaveLength(0)
+
+    // Six newer messages push the YApi cue out of the window. A step that
+    // ended without a new tool result leaves the hint as it was ...
+    for (let i = 0; i < 6; i += 1) who.session.messages.push(said(`只谈 consul ${i}`))
+    h.sessionEvent(who, stepEnd)
+    expect(h.hintFor(who)).toBe(stepHint)
+
+    // ... while one that produced a result matches again.
+    h.sessionEvent(who, resultAppended)
+    h.sessionEvent(who, stepEnd)
+    expect(h.hintFor(who)).not.toBe(stepHint)
+    expect(h.hintFor(who)).toContain('consul_list')
+    expect(h.hintFor(who)).not.toContain('yapi_get_interface')
+  })
+
+  it('ignores a tool result that only rewrites history the model already saw', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    const claimedHint = h.hintFor(who)
+
+    // The pruner replaced old results in place: nothing new reached the model.
+    who.session.messages.push(said(YAPI_CUE), toolResult('consul 的键'))
+    h.sessionEvent(who, { type: 'tool/result', surfaceOp: { op: 'replace', startSeq: 3, endSeq: 5 } })
+    h.sessionEvent(who, stepEnd)
+
+    expect(h.hintFor(who)).toBe(claimedHint)
+  })
+
+  it('carries nothing from an earlier step into a later claim', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+
+    // Claimed, then the step was refused before it began: the message never
+    // reached the history, and the next turn starts from nothing.
+    const refused = h.agent('refused')
+    h.claim(refused, YAPI_CUE)
+    expect(h.hintFor(refused)).toContain('yapi_get_interface')
+    h.sessionEvent(refused, { type: 'turn/start', turn: 2 })
+    h.claim(refused, '继续')
+    expect(h.hintFor(refused)).toBe('')
+
+    // A step that ran is in the history; a later claim brings only its own
+    // message.
+    const ran = h.agent('ran')
+    h.claim(ran, YAPI_CUE)
+    h.sessionEvent(ran, stepEnd)
+    ran.session.messages.splice(0, ran.session.messages.length, said('之前的事都处理完了'))
+    h.claim(ran, '继续')
+    expect(h.hintFor(ran)).toBe('')
+  })
+})
+
+describe('proactive registration: across history changes', () => {
+  it('keeps what it registered across a compaction, and reads the compacted history next', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    const yapi = h.native(who, YAPI_NAME)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+
+    // The session replaced its history with a summary that now also talks
+    // about Consul, and the step ended with a new tool result.
+    who.session.messages.splice(
+      0,
+      who.session.messages.length,
+      said('之前用 yapi 查过接口定义，接下来要列出 consul 的键'),
+    )
+    h.sessionEvent(who, resultAppended)
+    h.sessionEvent(who, stepEnd)
+
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    expect(h.native(who, YAPI_NAME)).toBe(yapi)
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('reads what a resumed session already holds in its history on its first claim', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    // Resumed: the earlier conversation is back in the history, and none of
+    // its old events is replayed.
+    who.session.messages.push(said(YAPI_CUE), toolResult('yapi 的接口定义'))
+
+    h.claim(who, '继续，再列出 consul')
+
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    expect(sdk.clients).toHaveLength(0)
+  })
+})
+
+describe('proactive registration: one session at a time', () => {
+  it('keeps one session\'s hints and tools out of every other session', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    const second = h.agent('agent-2')
+
+    h.claim(first, YAPI_CUE)
+    expect(h.names(second)).toEqual([])
+
+    h.setPolicy({ proactive: 'hint' })
+    h.claim(second, YAPI_CUE)
+    expect(h.hintFor(second)).toContain('yapi_get_interface')
+    expect(h.hintFor(first)).toBe('')
+    expect(h.names(second)).toEqual([])
+    expect(h.names(first)).toEqual([YAPI_NAME])
+  })
+
+  it('forgets a session\'s hint when the session ends', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).toContain('yapi_get_interface')
+
+    h.endSession(who)
+    expect(h.hintFor(who)).toBe('')
+  })
+})
+
+describe('proactive registration: the setting', () => {
+  it('is read at every match: off, then hints only, then direct registration', async () => {
+    const h = harness({ policy: { proactive: 'off' } })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const both = [CONSUL_NAME, YAPI_NAME].sort()
+
+    const off = h.agent('off')
+    h.claim(off, BOTH_CUE)
+    expect(h.names(off)).toEqual([])
+    expect(h.hintFor(off)).toBe('')
+    // A load of the session's own still works under `off`.
+    await h.run('mcp_load', { server: 'alpha' }, off)
+    expect(h.names(off)).toEqual(both)
+    expect(sdk.clients).toHaveLength(1)
+
+    h.setPolicy({ proactive: 'hint' })
+    const hint = h.agent('hint')
+    h.claim(hint, BOTH_CUE)
+    expect(h.names(hint)).toEqual([])
+    expect(h.hintFor(hint)).toContain('yapi_get_interface')
+    expect(h.hintFor(off)).toBe('')
+    expect(h.names(off)).toEqual(both)
+
+    h.setPolicy({ proactive: 'auto' })
+    const auto = h.agent('auto')
+    h.claim(auto, BOTH_CUE)
+    expect(h.names(auto)).toEqual(both)
+    expect(h.hintFor(auto)).toBe('')
+    expect(h.hintFor(hint)).toBe('')
+
+    h.setPolicy({ proactive: 'off' })
+    // What a session already registered stays; nothing new is added.
+    h.claim(off, BOTH_CUE)
+    expect(h.names(off)).toEqual(both)
+    const later = h.agent('off-again')
+    h.claim(later, BOTH_CUE)
+    expect(h.names(later)).toEqual([])
+    expect(h.hintFor(later)).toBe('')
+    expect(sdk.clients).toHaveLength(1)
+  })
+})
+
+describe('proactive registration: what it may offer', () => {
+  it('leaves out what the row rules and the annotation policy keep out', async () => {
+    const rowKey = mcpRowKey({ scope: 'global' }, 'alpha')
+    const tools: LazyTool[] = [YAPI, CONSUL, {
+      name: 'drop_table',
+      description: 'Drop one table',
+      annotations: { destructiveHint: true },
+    }]
+    const rules = { filters: { [rowKey]: ['!consul_list'] }, policy: { hideDestructive: true } }
+    const cueText = `${BOTH_CUE}，然后 drop table`
+
+    const direct = harness(rules)
+    direct.seed('alpha', tools)
+    await direct.registration.refresh()
+    const first = direct.agent('agent-1')
+    direct.claim(first, cueText)
+    expect(direct.names(first)).toEqual([YAPI_NAME])
+
+    const hints = harness({ ...rules, policy: { ...rules.policy, proactive: 'hint' } })
+    hints.seed('alpha', tools)
+    await hints.registration.refresh()
+    const second = hints.agent('agent-2')
+    hints.claim(second, cueText)
+    const hint = hints.hintFor(second)
+    expect(hint).toContain('yapi_get_interface')
+    expect(hint).not.toContain('consul_list')
+    expect(hint).not.toContain('drop_table')
+  })
+
+  it('offers nothing for a server the catalogue holds nothing usable for', async () => {
+    // Never listed. Search indexing on makes no difference: a match starts no
+    // server.
+    const unlisted = harness({ policy: { searchIndex: true } })
+    await unlisted.registration.refresh()
+    const first = unlisted.agent('agent-1')
+    unlisted.claim(first, BOTH_CUE)
+    expect(unlisted.names(first)).toEqual([])
+    expect(unlisted.hintFor(first)).toBe('')
+
+    // A remote listing that has outlived its time-to-live.
+    const stale = harness({ http: true })
+    stale.seed('alpha', [YAPI, CONSUL], 0)
+    await stale.registration.refresh()
+    const second = stale.agent('agent-2')
+    stale.claim(second, BOTH_CUE)
+    expect(stale.names(second)).toEqual([])
+
+    // A declaration with a variable in it that nothing fills.
+    const broken = harness({ spec: () => ({ type: 'stdio', command: '${env:NOT_SET_HERE}' }) })
+    await broken.registration.refresh()
+    const third = broken.agent('agent-3')
+    broken.claim(third, BOTH_CUE)
+    expect(broken.names(third)).toEqual([])
+
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it("offers a preset's rows only inside that preset", async () => {
+    const scopeA = {}
+    const scopeB = {}
+    const h = harness({
+      presets: [
+        { presetId: 'A', scope: scopeA, rows: ['beta'] },
+        { presetId: 'B', scope: scopeB, rows: ['gamma'] },
+      ],
+      scopeOf: agentId => agentId === 'in-a' ? scopeA : agentId === 'in-b' ? scopeB : undefined,
+    })
+    h.catalog.remember(configOf('alpha'), { tools: [YAPI], truncated: false })
+    h.catalog.remember(configOf('beta'), { tools: [{ name: 'beta_record', description: 'Read one Beta record' }], truncated: false })
+    h.catalog.remember(configOf('gamma'), { tools: [{ name: 'gamma_search', description: 'Search Gamma entries' }], truncated: false })
+    await h.registration.refresh()
+
+    const BETA_NAME = 'mcp__beta__beta_record'
+    const GAMMA_NAME = 'mcp__gamma__gamma_search'
+
+    // Inside preset A: its own row and the global one, never preset B's.
+    const inA = h.agent('in-a')
+    h.claim(inA, 'search gamma entries')
+    expect(h.names(inA)).toEqual([])
+    h.claim(inA, 'read one beta record')
+    expect(h.names(inA)).toEqual([BETA_NAME])
+    h.claim(inA, YAPI_CUE)
+    expect(h.names(inA)).toEqual([BETA_NAME, YAPI_NAME].sort())
+
+    // Inside preset B: the mirror image.
+    const inB = h.agent('in-b')
+    h.claim(inB, 'read one beta record')
+    expect(h.names(inB)).toEqual([])
+    h.claim(inB, 'search gamma entries')
+    expect(h.names(inB)).toEqual([GAMMA_NAME])
+
+    // Inside no preset: the global row alone.
+    const outside = h.agent('outside')
+    h.claim(outside, 'read one beta record，search gamma entries')
+    expect(h.names(outside)).toEqual([])
+    h.claim(outside, YAPI_CUE)
+    expect(h.names(outside)).toEqual([YAPI_NAME])
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it("offers another plugin's agent-scoped server only to sessions under that agent", async () => {
+    const scopeA = {}
+    const h = harness({ external: true, scopeOf: agentId => agentId === 'in-a' ? scopeA : undefined })
+    // Another plugin supplies two servers: one for every session, one for the
+    // sessions of a single agent.
+    const supplied: readonly ExternalMcpDefinition[] = [
+      { serverName: 'omega', scope: 'global', config: configOf('omega') },
+      { serverName: 'delta', scope: 'agent', config: configOf('delta') },
+    ]
+    await h.external!.replace('another-plugin', { scopeKey: scopeA } as unknown as Context, supplied)
+    // What the plugin was told is what an earlier load of it would have listed.
+    const configOfSupplied = (serverName: string) => h.external!.rows().find(row => row.serverName === serverName)!.config
+    h.catalog.remember(configOfSupplied('omega'), { tools: [{ name: 'omega_lookup', description: 'Look up an Omega entry' }], truncated: false })
+    h.catalog.remember(configOfSupplied('delta'), { tools: [{ name: 'delta_record', description: 'Read one Delta record' }], truncated: false })
+    await h.registration.refresh()
+
+    const inA = h.agent('in-a')
+    h.claim(inA, 'read one delta record')
+    expect(h.names(inA)).toEqual(['mcp__delta__delta_record'])
+
+    const outside = h.agent('outside')
+    h.claim(outside, 'read one delta record，look up an omega entry')
+    expect(h.names(outside)).toEqual(['mcp__omega__omega_lookup'])
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('does nothing outside the dynamic loading mode', async () => {
+    for (const mode of ['eager', 'lazy'] as const) {
+      const h = harness({ mode, policy: { proactive: 'hint' } })
+      h.seed('alpha', [YAPI, CONSUL])
+      await h.registration.refresh()
+      const who = h.agent(`agent-${mode}`)
+      h.claim(who, BOTH_CUE)
+      expect(h.names(who)).toEqual([])
+      expect(h.hintFor(who)).toBe('')
+      expect(h.contextEntry()).toEqual({})
+      expect(h.listenersFor('agent/inbox/claimed')).toBe(0)
+      expect(h.listenersFor('session/event')).toBe(0)
+    }
+    expect(sdk.clients).toHaveLength(0)
   })
 })

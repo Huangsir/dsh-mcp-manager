@@ -63,6 +63,17 @@
  *   published, so `mcp_search` can answer without starting a process and a
  *   `tools/list_changed` invalidates exactly the server that changed.
  *
+ * ## Proactive registration
+ *
+ * Under `dynamic` the plugin can also offer tools before the model asks. When
+ * a session claims messages for a step, and again when a step ends with new
+ * tool results, it matches the recent conversation against what the local
+ * catalogue remembers (`mcp-proactive.ts`). Both moments come before a step
+ * fixes its tool list, so the match is synchronous and starts no server:
+ * `auto` registers the matched tools from the catalogue at once and the first
+ * real call opens the connection; `hint` only names them in the context. The
+ * setting is `optimize.proactive`, read at every match.
+ *
  * @module dsh-mcp-manager/lazy-mcp
  */
 
@@ -103,6 +114,7 @@ import type { PooledConnection, PoolKey } from './mcp-pool.ts'
 import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
 import {
   extractProactiveQuery,
+  renderProactiveHints,
   selectProactiveTools,
   type ProactiveMessage,
   type ProactiveServerCandidate,
@@ -536,8 +548,8 @@ function admittedTools(
  * The subset of the system-prompt registry this module uses.
  *
  * Every profile mounts it, but the plugin treats it as optional like every
- * other probed service: without it the on-demand tools still work and only the
- * inventory section is missing.
+ * other probed service: without it the on-demand tools still work, and only
+ * the inventory section and the hints are missing.
  */
 interface SystemPromptRegistry {
   section(section: {
@@ -547,6 +559,16 @@ interface SystemPromptRegistry {
     readonly text: string | ((context: { readonly scope?: unknown }) => string)
   }): () => void
   getSectionOrder(name: string): number
+  /** One runtime context in the calling scope, its text read at each assembly. */
+  context(context: {
+    readonly name: string
+    readonly order: number
+    readonly interpolate?: boolean
+    readonly text: string | ((context: {
+      readonly scope?: unknown
+      readonly agent?: { readonly id: string }
+    }) => string)
+  }): () => void
 }
 
 /** What one on-demand registration exposes to its owner. */
@@ -676,6 +698,24 @@ export function registerMcpTools(
   const agents = new Map<string, { readonly id: string; readonly ctx: Context }>()
   /** Serial behind unique claim tokens: every load claims under its own. */
   let claimSerial = 0
+  /**
+   * What the proactive path keeps per session, for the moments its events
+   * arrive in.
+   *
+   * - `proactiveClaimed`: the messages a step claimed, from the first of them
+   *   until that step ends. One claim event carries one message, so they are
+   *   matched together; a step that ran has written them into its history by
+   *   the time it ends, which is why none is carried past it.
+   * - `proactiveHints`: the text `hint` mode last handed the system prompt.
+   * - `proactiveAgentOf`: the agent behind a session, for the step events that
+   *   name only a session.
+   * - `proactiveDirty`: the sessions whose step added tool results, which is
+   *   what makes a step's end worth a match.
+   */
+  const proactiveClaimed = new Map<string, ProactiveMessage[]>()
+  const proactiveHints = new Map<string, string>()
+  const proactiveAgentOf = new WeakMap<object, ProactiveAgent>()
+  const proactiveDirty = new WeakSet<object>()
   /** In-flight search indexing by row key, so parallel searches share one connect. */
   const indexing = new Map<string, Promise<void>>()
   /** Live tool registrations, undone by the returned disposer. */
@@ -825,6 +865,8 @@ export function registerMcpTools(
     // The session's context must not outlive the session: this map is the only
     // other place that holds it.
     agents.delete(agentId)
+    proactiveClaimed.delete(agentId)
+    proactiveHints.delete(agentId)
     const perAgent = views.get(agentId)
     if (perAgent === undefined) return
     for (const serverName of [...perAgent.keys()]) void releaseView(agentId, serverName)
@@ -1004,6 +1046,8 @@ export function registerMcpTools(
     views.clear()
     scopedAgents.clear()
     agents.clear()
+    proactiveClaimed.clear()
+    proactiveHints.clear()
     await Promise.allSettled(pending)
   }
   /**
@@ -1177,7 +1221,8 @@ export function registerMcpTools(
    * This runs inside events that precede the step's tool list being fixed, so
    * it reads only what a refresh prepared and what the catalogue remembers: no
    * declaration is fetched and no server is started. A server the catalogue
-   * holds nothing fresh for is simply not a candidate.
+   * holds nothing fresh for is simply not a candidate. `auto` registers what
+   * matched; `hint` only names it in the context.
    * @param agent - the session about to run a step.
    * @param claimed - the messages claimed for that step, not yet in its history.
    */
@@ -1203,17 +1248,78 @@ export function registerMcpTools(
       })
     }
     const matches = selectProactiveTools(query, candidates, policy)
-    if (policy.proactive === 'auto') registerProactiveMatchesSync(agent, matches)
+    if (policy.proactive === 'auto') {
+      proactiveHints.delete(agent.id)
+      registerProactiveMatchesSync(agent, matches)
+      return
+    }
+    const hint = renderProactiveHints(matches)
+    if (hint === '') {
+      proactiveHints.delete(agent.id)
+      return
+    }
+    // Kept only when it changed: an unchanged hint is already in the context.
+    if (proactiveHints.get(agent.id) !== hint) {
+      proactiveHints.set(agent.id, hint)
+      bindAgentScope(agent)
+    }
   }
 
-  // A session's messages are claimed before the step's tool list is fixed, so
-  // a tool registered here is one that step can call. `dynamic` alone
-  // registers tools: `lazy` reaches them through `mcp_call`, and `eager`
-  // registers nothing on demand.
+  // Two moments come before a step fixes its tool list, and `dynamic` is the
+  // one mode that registers tools on demand: `lazy` reaches them through
+  // `mcp_call`, and `eager` registers nothing on demand.
   if (onDemandMode === 'dynamic') {
+    // 1. The step claims its messages, one event per message. Each event
+    //    matches everything claimed so far, so the last has matched the whole
+    //    step — and had to, because the tool list is fixed right after.
     registrations.push(ctx.on('agent/inbox/claimed', (payload) => {
-      syncProactiveForAgent(payload.agent, [payload.message as unknown as ProactiveMessage])
+      const agent = payload.agent as ProactiveAgent
+      const claimed = [
+        ...(proactiveClaimed.get(agent.id) ?? []),
+        payload.message as unknown as ProactiveMessage,
+      ]
+      proactiveClaimed.set(agent.id, claimed)
+      if (agent.session !== undefined) proactiveAgentOf.set(agent.session, agent)
+      // Ending the session drops the two maps above whatever this match goes
+      // on to register.
+      bindAgentScope(agent)
+      syncProactiveForAgent(agent, claimed)
     }))
+    // 2. The step ends, after the tools it called returned. What they returned
+    //    is matched once here, so the next step can use it.
+    registrations.push(ctx.on('session/event', (session, event) => {
+      const agent = proactiveAgentOf.get(session)
+      if (disposed || agent === undefined) return
+      if (event.type === 'tool/result') {
+        // A replace only rewrites what the model already saw.
+        if (event.surfaceOp === 'append') proactiveDirty.add(session)
+        return
+      }
+      if (event.type === 'turn/start') {
+        // A new turn: a claim no step ever ran is not this turn's to match.
+        proactiveClaimed.delete(agent.id)
+        return
+      }
+      if (event.type !== 'step/end') return
+      proactiveClaimed.delete(agent.id)
+      if (!proactiveDirty.delete(session)) return
+      syncProactiveForAgent(agent, [])
+    }))
+    // `hint` mode's other half: one runtime context, its text read at each
+    // assembly, so it follows the setting without anything being rebuilt.
+    const hints = systemPrompt?.context({
+      name: 'mcp-manager:proactive-hints',
+      // After every context the harness places itself (those stop at 210).
+      order: 300,
+      // Tool descriptions are server text, not templates.
+      interpolate: false,
+      text: context => {
+        const agent = context.agent
+        if (agent === undefined || policyNow().proactive !== 'hint') return ''
+        return proactiveHints.get(agent.id) ?? ''
+      },
+    })
+    if (hints !== undefined) registrations.push(hints)
   }
 
   register(defineTool({
