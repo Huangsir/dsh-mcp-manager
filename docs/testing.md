@@ -2072,5 +2072,5 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 改完版本号重新 `pnpm run build`，产物与前一次逐字节相同（版本号不进产物）：`lib/index.mjs` SHA-256 `a3ae67ebfd771261e7ffcbd60231b343fa97daaafbb42bfc18dbcdf098b38aa9`（260888 字节），`lib/client.js` SHA-256 `407fb1cb26815a0f120be145cb0fa9a1c2a8cb2a2f765f91a1f6e9141cb4f583`（237318 字节）。
 - 发版状态上的检查：`pnpm run typecheck` 退出码 0、`pnpm test` **41 文件 / 490 项通过**、`pnpm run test:metadata` 2 项通过（都在上一提交内跑过，本次只改版本号）。
 - 步骤按 `build-and-contract.md` 的「发版」一节：带注释的标签 `v1.12.0` 指向发版提交，`git push origin master --follow-tags` 推送。
-- 换装：desktop 与 web 两个 profile 先 `remove` 旧包名、再 `add github:Huangsir/dsh-mcp-manager#v1.12.0`（用户确认）。重启前那一行按旧名找不到模块，属预期。
+- 换装：web 用 `dsh plugin --profile web remove @huangsir/dsh-mcp-manager` + `add github:Huangsir/dsh-mcp-manager#v1.12.0`（`dsh plugin` 会一并更新 `dsh.profile.bundles`）；desktop 的 `dsh plugin --profile desktop` 被 CLI 直接拒绝（`profile "desktop" is managed exclusively by the Electron application`，`bin-CwxESKe-.js` 里按名字判断），改为在 `~/.dsh/profiles/desktop` 直接 `pnpm remove`/`pnpm add github:Huangsir/dsh-mcp-manager#v1.12.0`，再把该 profile `package.json` 的 `dsh.profile.bundles` 与 `cordis.patch.yml` 里 `mcp-manager-ui` 那行的 `name` 改成新名（行 id 与配置原样保留）。两个 profile 复核：`node_modules/dsh-mcp-manager` 为 1.12.0，两个清单里旧名 0 处。重启前那一行按旧名找不到模块，属预期；web 服务未重启，desktop 未启动。
 

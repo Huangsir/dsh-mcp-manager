@@ -137,6 +137,10 @@ npx @deepseek-ai/dsh plugin --profile web add "git+ssh://git@github.com/Huangsir
 npx @deepseek-ai/dsh plugin --profile web remove dsh-mcp-manager
 ```
 
+`--profile desktop` 会被 CLI 直接拒绝(`profile "desktop" is managed exclusively by the Electron application`,按名字判断):
+桌面 profile 的插件要么在 App 里改,要么进 `~/.dsh/profiles/desktop` 直接跑 pnpm,再手工同步
+`package.json` 的 `dsh.profile.bundles` 与 `cordis.patch.yml` 里那一行的 `name`(裸 pnpm 不更新这两处)。
+
 ## 组合接线
 
 `cordis.patch.yml` 是 bundle 层补丁,把插件行插进任何引用了本 bundle 的 profile:
