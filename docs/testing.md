@@ -2156,6 +2156,13 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 
 - 内容：Neon 定向复核 `dfcfa12`，结论是「销毁检查闭合、十分钟规则主逻辑对」，但查出一处真回归：十分钟窗口内 `remember` 辅助函数直接返回，跳过了 `catalog.remember` 顺带做的 rowKey 绑定；而保存后的 `listMcpTools` 与宿主重启后的 `restore` 写记录时不带 rowKey。于是保存后十分钟内 `mcp_load` 启动这台服务器 → 目录里没有绑定 → 服务器随后 `tools/list_changed` 或进程断连时，`onToolsChanged` / `onConnectionLost` 调的 `catalog.invalidate(rowKey)` 查不到记录就返回，旧目录清不掉，`mcp_search` 与主动注册继续看到旧工具，重连后（仍在窗口内）也不会重写。修法：`McpCatalog.bind(key, config)` 只写绑定，不写盘、不动 `fetchedAt`，记录不存在就什么都不做；`remember` 命中窗口时先调它、再返回。没有新增定时器或 Remote。
 - 先红后绿：`pnpm vitest run tests/mcp-load.spec.ts -t "no load has bound"` → **2 失败 / 56 跳过**，两项都是 `expected 1 to be +0`（`list_changed` 与断连都没能清掉那条记录）；实现后同命令 2 项通过，该文件 **58 项全过**（56 + 2）。两条新用例都是先造出「目录里有记录、但没有 rowKey 绑定」，十分钟内 `mcp_load` 连上，再分别触发 `notifications/tools/list_changed` 与传输结束。
-- 文档：D61 里自动刷新的路径按实际写清（运行时三处走 `registerMcpTools` 的 `remember` 辅助函数；页面保存那一次不走它，是先看 `readMcpToolsCache` 回来的 `recent` 再决定要不要 `listMcpTools`），并记下跳过写入时补的绑定；设计稿状态与上一节里「通过 Neon 代码审查」的说法改为**已按审查意见修复、待复核**。
+- 文档：D61 里自动刷新的路径按实际写清（运行时三处走 `registerMcpTools` 的 `remember` 辅助函数；页面保存那一次不走它，是先看 `readMcpToolsCache` 回来的 `recent` 再决定要不要 `listMcpTools`），并记下跳过写入时补的绑定；设计稿状态与上一节里「通过 Neon 代码审查」的说法改为**已按审查意见修复、待复核**（下一节复核通过后设计稿已改为「可交付」）。
 - 结果（提交这一版的状态上）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 618 项通过**（616 + 2 项新测试，连跑两轮 3.3–3.5 秒）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，构建前后逐字节相同：`lib/index.mjs` SHA-256 `115a9de9e89945c58877757f9c4a44292e5b45a59bf5f73b53a58286f823784c`（293790 字节），`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`（248009 字节，浏览器半边本次未改）。
 - 没有做的：`pnpm run test:harness` 未跑（默认宿主 checkout `../../deepseek-harness` 不存在）；没有在真实 Harness 实例或真实浏览器里跑过。
+
+## 2026-12-11 Neon 定向复核通过（D61 收尾）
+
+- 内容：Neon 对整支分支做独立代码审查（两轮），又对两次修复各做一次定向复核；最后一次是对 `193bedf`（绑定修复）的复核，结论为**可交付**：绑定的含义与写入时机、`tools/list_changed` 与断连时的失效链路、是否引入新问题、文档描述是否与实际一致，四项全部关闭；改动范围只有 `src/mcp-catalog.ts`、`src/lazy-mcp.ts` 里那处调用、两个测试文件与文档，没有超出本次功能的改动。复核者自己跑过 `pnpm vitest run tests/mcp-load.spec.ts tests/mcp-catalog.spec.ts`，**73 项通过**。
+- 结果（`193bedf` 这一版的状态上，另由我本人独立复跑一次）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 618 项通过**；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，产物与提交中的 `lib/` 逐字节相同（`lib/index.mjs` SHA-256 `115a9de9e89945c58877757f9c4a44292e5b45a59bf5f73b53a58286f823784c`，293790 字节；`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`，248009 字节）；工作区干净。
+- 未采纳的两处小意见（都只关系文字，不影响行为）：目录提示语 `opt.group.catalog.hint` 没提「自动刷新十分钟一次」；额外一句措辞把本次审查的一项重要问题写成了「两处」。想清楚后有需要再改。
+- 仍未做的（与前面的记录一致）：`pnpm run test:harness` 未跑（默认宿主 checkout 不存在）；保存后后台读取、重启后同步、十分钟窗口这三项都没有在真实 Harness 实例或真实浏览器里跑过；列表读到但 SQLite 写入失败的情形沿用现状（内存已更新、磁盘留旧文件，没有加事务）。分支没有推送，也没有合入 `master` 或发版。
