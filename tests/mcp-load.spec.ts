@@ -786,6 +786,29 @@ describe('stdio auto-close through the on-demand tools', () => {
     expect(sdk.clients).toHaveLength(3)
   })
 
+  it('writes one server\'s tools down once in ten minutes while its process restarts for every call', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'lazy', lifecycle: () => ({ mode: 'per-call', idleTimeoutSec: 60 }) })
+    await h.run('mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(1)
+    const written = h.catalog.get('global:alpha')?.fetchedAt
+    expect(written).toBeDefined()
+    // The process is stopped and started again for this call, and the server
+    // publishes something new — but the record was written a moment ago.
+    setToolPages([tools('a', 'b')])
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
+    expect(h.catalog.get('global:alpha')?.fetchedAt).toBe(written)
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a'])
+    // The session itself follows the server that runs now, all the same.
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} })).toMatchObject({ text: 'called b' })
+
+    // Ten minutes on, the next restart's listing is written down again.
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
+    expect(h.catalog.get('global:alpha')?.fetchedAt).toBeGreaterThan(written!)
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'b'])
+  })
+
   it('passes the caller\'s cancellation signal through mcp_call', async () => {
     setToolPages([tools('a')])
     const h = harness({ mode: 'lazy' })
@@ -811,6 +834,8 @@ describe('stdio auto-close through the on-demand tools', () => {
     const h = harness({ mode: 'lazy', lifecycle: idle })
     await h.run('mcp_load', { server: 'alpha' })
     await vi.advanceTimersByTimeAsync(60_000)
+    // The automatic-refresh window closes too, so this restart writes its listing.
+    await vi.advanceTimersByTimeAsync(600_000)
     // Upgraded while it was down: `b` is gone and `c` is new.
     setToolPages([tools('a', 'c')])
     expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
@@ -829,6 +854,7 @@ describe('stdio auto-close through the on-demand tools', () => {
     const h = harness({ mode: 'lazy', lifecycle: idle })
     await h.run('mcp_load', { server: 'alpha' })
     await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(600_000)
     setToolPages([tools('a', 'c')])
     await expect(h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} })).rejects.toThrow(/no longer/)
     expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'c'])
@@ -841,6 +867,7 @@ describe('stdio auto-close through the on-demand tools', () => {
     const h = harness({ mode: 'lazy', lifecycle: idle })
     await h.runAs('agent-1', 'mcp_load', { server: 'alpha' })
     await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(600_000)
     setToolPages([tools('a', 'c')])
     expect(await h.runAs('agent-2', 'mcp_load', { server: 'alpha' })).toMatchObject({ total: 2, loaded: 2 })
     expect(sdk.clients).toHaveLength(2)

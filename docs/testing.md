@@ -2139,3 +2139,15 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
   - 没有在真实 Harness 实例里跑过这三步（没装进任何实例）：保存后的后台读取和服务器重启后的同步都只有组件测试与夹具测试作证，没有对着真实 MCP 服务器或真实浏览器看过。
   - 重启那一组用的是假时钟：空闲关闭靠推进假计时器触发，「同一轮里卸载」靠排空微任务模拟，不是真实宿主里的时序。
   - 没有专门测的情形：列表读到了但 SQLite 写入失败（沿用现状，内存已更新、磁盘留旧文件，没有加事务）；「全部加载」下由宿主自己启动的服务器（插件不持有那条连接，不刷新）。
+
+## 2026-12-11 Neon 代码审查后的修复（D61 补充）
+
+- 内容：Neon 的独立代码审查结论是「修复后可交付，无严重问题」，要求修一项重要问题、改两处文档；随后用户又追加一条规则（自动刷新每台服务器十分钟内最多一次）。本次共三件事：
+  1. **重要问题**：`mcp_load` 新建视图的路径上，`await pool.acquire` 与 `await resolveAdapter()` 期间若发生注册销毁（切换加载模式、开关 `search`、重载插件），已销毁的注册仍会写目录、向存活会话注册僵尸工具，并把自己的认领留在池里（新实例管不到那条认领，进程一直挂着）。现在两处各查一次 `disposed`：第一处在写目录之前（释放这次 load 的认领、抛「不再为该会话加载」），第二处在注册之前（由已有的 `catch` 释放同一认领）；两处之后到发布视图之间没有 `await`，所以释放恰好一次。
+  2. **自动刷新上限**：每台服务器（同一连接配置）的目录记录十分钟内最多由自动刷新写一次，三处自动写入都走同一个 `remember` 辅助函数、判定只有一份 `McpCatalog.freshForAutoRefresh`；服务器自己声明过期（HTTP 的 TTL）的记录优先刷新；显式的「刷新」「测试连接」「清空缓存」不受限。页面保存后的读取改为 `cached && recent` 才跳过，`ReadMcpToolsCacheResult` 新增布尔字段 `recent`（宿主判定，不受浏览器时钟影响；`src/types.ts` 加字段，`src/client/index.ts` 直接从 `../types.ts` 取类型，无需另改）。
+  3. **文档两处客观错误**：`.claude/rules/testing-and-measurements.md` 里 `tests/mcp-proactive-runtime.spec.tsx` 改为 `.spec.ts`；设计稿第 3 行的状态不再写「功能代码与测试尚未实现」，改为已在 `feat/catalog-refresh` 实现并通过 Neon 代码审查、结果见本节、未在真实宿主或浏览器实测。
+- 先红后绿（第 1 项）：`pnpm vitest run tests/mcp-proactive-runtime.spec.ts -t "disposed of while"` → **2 项失败 / 68 跳过**，两项都是「promise resolved … instead of rejecting」（加载居然成功）；实现后同命令 2 项通过，两个 spec 文件 125 项全过。
+- 先红后绿（第 2 项）：`pnpm vitest run tests/mcp-catalog.spec.ts tests/mcp-load.spec.ts tests/mcp-tool-count.spec.tsx` → **6 失败 / 77 通过**：4 项 `catalog.freshForAutoRefresh is not a function`；即用即停用例的第二笔调用又把目录写了一次（`expected 1796974612523 to be 1796974612522`）；页面用例在 `recent: false` 时没有重新读取（`expected "spy" to be called with arguments`）。实现后这 4 个 spec 文件 **153 项全过**。
+- 为让旧的断言仍然成立而改的夹具（意图不变，只把「记录已过窗口」造出来）：`tests/mcp-load.spec.ts` 三处「重启后目录与会话一起更新」的用例在休眠后又推进 600 秒；`tests/mcp-proactive-runtime.spec.ts` 重启组的 `sleep()` 由 60 秒改为 60 秒 + 10 分钟（注释写明同时关闭自动刷新窗口），12 项断言目录内容的用例因此仍观察得到那次写入；`tests/mcp-probe.spec.ts` 的缓存读取用例补上 `recent: true` 断言，未命中形状补 `recent: false`。
+- 结果（提交这一版的状态上）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 616 项通过**（608 + 8 项新测试，连跑两轮 3.2–3.7 秒）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，构建前后逐字节相同：`lib/index.mjs` SHA-256 `a3fcf5599338ecf140be586b81493ce9214af552227922fbf64d75051ab690b3`（293033 字节），`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`（248009 字节）。
+- 没有做的：`pnpm run test:harness` 未跑（默认宿主 checkout `../../deepseek-harness` 不存在）；三项改动都没有在真实 Harness 实例或真实浏览器里跑过；十分钟窗口的用例用假时钟或注入的 `now`，没有真实等待。

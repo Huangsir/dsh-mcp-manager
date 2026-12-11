@@ -99,7 +99,7 @@ function props(
     mcps: vi.fn(async () => ({ presets, globalWritable: true, servers })),
     presets: vi.fn(async () => presets),
     suppressedMcps: vi.fn(async () => []),
-    readMcpToolsCache: vi.fn(async () => ({ cached: false, tools: [] })),
+    readMcpToolsCache: vi.fn(async () => ({ cached: false, recent: false, tools: [] })),
     listMcpTools: vi.fn(async () => ({ tools: [] })),
     ...rest,
   } as McpSectionProps
@@ -175,7 +175,7 @@ describe('async tool listing after saving a server', () => {
     const pending = deferred<ListMcpToolsResult>()
     let count: McpRosterToolCount | undefined
     const mcps = vi.fn(async () => ({ presets, globalWritable: true, servers: [row('alpha', 'global', count)] }))
-    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({ cached: false, tools: [] }))
+    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({ cached: false, recent: false, tools: [] }))
     const listMcpTools = vi.fn(() => pending.promise)
     const { root, element } = mount()
     await act(async () => root.render(<McpSection {...props([], { mcps, readMcpToolsCache, listMcpTools })} />))
@@ -202,10 +202,10 @@ describe('async tool listing after saving a server', () => {
     expect(toastText(element)).toBe(zh['mcp.notice.added'])
   })
 
-  it('skips listMcpTools when a valid cache already exists, including an empty tool list', async () => {
+  it('skips listMcpTools when a valid, recent cache already exists, including an empty tool list', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({
-      cached: true, fetchedAt: Date.now(), truncated: false, tools: [],
+      cached: true, recent: true, fetchedAt: Date.now(), truncated: false, tools: [],
     }))
     const listMcpTools = vi.fn(async () => ({ tools: [] }))
     const { root, element } = mount()
@@ -216,9 +216,25 @@ describe('async tool listing after saving a server', () => {
     expect(listMcpTools).not.toHaveBeenCalled()
   })
 
+  it('reads the listing again when the cached record has left the automatic-refresh window', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({
+      cached: true, recent: false, fetchedAt: Date.now() - 11 * 60_000, truncated: false,
+      tools: [{ name: 'old', description: '', tokens: 1 }],
+    }))
+    const listMcpTools = vi.fn(async (): Promise<ListMcpToolsResult> => ({ tools: [{ name: 't1', description: '', tokens: 1 }] }))
+    const mcps = vi.fn(async () => ({ presets, globalWritable: true, servers: [row('alpha', 'global')] }))
+    const { root, element } = mount()
+    await act(async () => root.render(<McpSection {...props([], { mcps, readMcpToolsCache, listMcpTools })} />))
+    await openAdd(element)
+    await act(async () => { editor.onSaved?.(alphaListing) })
+    expect(readMcpToolsCache).toHaveBeenCalledWith(alphaListing)
+    expect(listMcpTools).toHaveBeenCalledWith(alphaListing)
+  })
+
   it('calls neither readMcpToolsCache nor listMcpTools when onSaved passes no listing', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({ cached: false, tools: [] }))
+    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({ cached: false, recent: false, tools: [] }))
     const listMcpTools = vi.fn(async () => ({ tools: [] }))
     const { root, element } = mount()
     await act(async () => root.render(<McpSection {...props([row('alpha', 'global')], { readMcpToolsCache, listMcpTools })} />))
@@ -319,7 +335,7 @@ describe('async tool listing after saving a server', () => {
     await act(async () => { editor.onSaved?.(alphaListing) })
     const readsAtUnmount = mcps.mock.calls.length
     await act(async () => { first.root.unmount() })
-    await act(async () => { pendingCache.resolve({ cached: false, tools: [] }) })
+    await act(async () => { pendingCache.resolve({ cached: false, recent: false, tools: [] }) })
     expect(listMcpTools).not.toHaveBeenCalled()
     expect(mcps.mock.calls.length).toBe(readsAtUnmount)
 
@@ -348,7 +364,7 @@ describe('async tool listing after saving a server', () => {
 
   it('also runs post-save cache check and background listing under eager mode', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({ cached: false, tools: [] }))
+    const readMcpToolsCache = vi.fn(async (): Promise<ReadMcpToolsCacheResult> => ({ cached: false, recent: false, tools: [] }))
     const listMcpTools = vi.fn(async (): Promise<ListMcpToolsResult> => ({ tools: [{ name: 't1', description: '', tokens: 1 }] }))
     const mcps = vi.fn(async () => ({ presets, globalWritable: true, servers: [row('alpha', 'global')] }))
     const { root, element } = mount()

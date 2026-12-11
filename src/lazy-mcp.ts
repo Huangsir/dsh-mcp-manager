@@ -1340,8 +1340,20 @@ export function registerMcpTools(
     }
   }
 
-  /** Remember one server's discovery result, honouring its own freshness hint. */
+  /**
+   * Remember one server's discovery result, unless an automatic refresh left a
+   * recent enough record.
+   *
+   * The three automatic refreshes — a view's first connection, a new load's
+   * view, and the sync after a restart — all come through here, so however
+   * often a server's process is restarted, its record is written at most once
+   * per ten minutes, under any loading and auto-close mode. A record the server
+   * declared expired is refreshed at once. Explicit refreshes and connection
+   * tests write their own results directly: the user asked for those, so the
+   * window does not hold them back.
+   */
   const remember = (key: string, discovery: McpDiscovery, config: McpEntryConfig, epoch: number): void => {
+    if (catalog.freshForAutoRefresh(config)) return
     catalog.remember(config, discovery, key, Date.now(), epoch)
   }
 
@@ -1777,6 +1789,15 @@ export function registerMcpTools(
         await pool.release(connection, claimId)
         throw new Error(`the connection to "${serverName}" is already closed`)
       }
+      // The registration may have been disposed while the server was starting
+      // (a loading-mode switch, a search toggle, a plugin reload). Its claim
+      // belongs to nobody now: release it here, exactly as the exits below do,
+      // and start nothing else — a registration that is gone must not write the
+      // catalogue, register tools or leave the process claimed.
+      if (disposed) {
+        await pool.release(connection, claimId)
+        throw new Error(`MCP server "${serverName}" is no longer loaded for this session`)
+      }
       // A load that found the server asleep started it again: the sessions
       // still on the sleeping connection are moved to this one first, whether
       // or not this load goes on to keep a view.
@@ -1844,6 +1865,10 @@ export function registerMcpTools(
       if (carrier === 'native') {
         try {
           const adapter = await resolveAdapter()
+          // The adapter is the one thing a load waits on before it registers:
+          // a registration disposed in that wait publishes nothing, and the
+          // catch below releases the claim it would have kept.
+          if (disposed) throw new Error(`MCP server "${serverName}" is no longer loaded for this session`)
           view.definitions = swapNativeTools(
             registry,
             new Map(),

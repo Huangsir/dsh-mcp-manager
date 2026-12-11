@@ -235,6 +235,12 @@ export interface ReadMcpToolsCacheRequest {
 export interface ReadMcpToolsCacheResult {
   /** Whether the catalogue holds a recording for this exact spec and config. */
   readonly cached: boolean
+  /**
+   * Whether the recording is inside the automatic-refresh window: a save whose
+   * row it already describes may then skip reading the server again. Judged on
+   * the host's clock; a record the server declared expired is never recent.
+   */
+  readonly recent: boolean
   /** Published tools, in the server's own order; empty when nothing was recorded. */
   readonly tools: readonly McpToolRow[]
   /** When the recording was taken, in epoch milliseconds; absent when not cached. */

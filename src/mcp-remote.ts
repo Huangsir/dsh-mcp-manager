@@ -538,9 +538,12 @@ export class McpManager extends TypertRemoteService {
       throw new RemoteError('mcp/invalid', reason, { reason }, { cause })
     }
     const entry = this.catalog.peek(config)
-    if (entry === undefined) return { cached: false, tools: [] }
+    if (entry === undefined) return { cached: false, recent: false, tools: [] }
     return {
       cached: true,
+      // Judged on the host's clock, never the page's: a save skips its own read
+      // only for a record the automatic refresh would leave alone anyway.
+      recent: this.catalog.freshForAutoRefresh(config),
       fetchedAt: entry.fetchedAt,
       truncated: entry.truncated,
       tools: toolRows(entry.tools),

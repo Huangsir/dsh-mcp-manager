@@ -225,6 +225,8 @@ describe('the editor read of a recorded listing', () => {
     )
     const cache = await manager(catalog).readMcpToolsCache({ spec: { type: 'stdio', command: 'do-not-run' }, serverName: 'local' })
     expect(cache.cached).toBe(true)
+    // Written a moment ago, so a save would leave it alone.
+    expect(cache.recent).toBe(true)
     expect(cache.truncated).toBe(true)
     expect(cache.fetchedAt).toBeGreaterThan(0)
     expect(cache.tools.map(tool => [tool.name, tool.description])).toEqual([['saved', 'A tool']])
@@ -236,7 +238,7 @@ describe('the editor read of a recorded listing', () => {
     const catalog = new McpCatalog<LazyTool>()
     catalog.remember(config, { tools: [{ name: 'saved' }], truncated: false })
     const cache = await manager(catalog).readMcpToolsCache({ spec: { type: 'stdio', command: 'other' }, serverName: 'local' })
-    expect(cache).toEqual({ cached: false, tools: [] })
+    expect(cache).toEqual({ cached: false, recent: false, tools: [] })
     // The lookup binds no row key: the catalogue still reports its fallback label.
     expect(catalog.stats()[0]?.key).toBe('local:local')
     expect(sdk.clients).toHaveLength(0)

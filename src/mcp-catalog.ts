@@ -86,6 +86,14 @@ export function validCatalogRecord(value: unknown): value is StoredRecord<Catalo
 
 const MAX_CATALOG_SERVERS = 500
 
+/**
+ * How long an automatic refresh leaves one server's record alone.
+ *
+ * Explicit refreshes and connection tests are not held back by it: those are
+ * the user asking for a read, so they write whenever they run.
+ */
+export const CATALOG_AUTO_REFRESH_MS = 10 * 60_000
+
 /** Local catalogues are durable until invalidated; only server-advertised HTTP TTLs expire. */
 export class McpCatalog<T extends CatalogTool = CatalogTool> {
   private readonly records = new Map<string, StoredRecord<T>>()
@@ -159,6 +167,19 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
   expiredFor(config: McpEntryConfig, now = Date.now()): boolean {
     const entry = this.records.get(catalogIdentity(config))?.entry
     return entry !== undefined && this.expired(entry, now)
+  }
+
+  /**
+   * Whether an automatic refresh may leave one server's record alone.
+   *
+   * True when a record for this exact config is there, was written less than
+   * {@link CATALOG_AUTO_REFRESH_MS} ago, and the server has not declared it
+   * expired: an HTTP server's own TTL is answered first, so a record that
+   * expired inside the window counts as due at once. Reads change nothing.
+   */
+  freshForAutoRefresh(config: McpEntryConfig, now = Date.now()): boolean {
+    const entry = this.records.get(catalogIdentity(config))?.entry
+    return entry !== undefined && !this.expired(entry, now) && now - entry.fetchedAt < CATALOG_AUTO_REFRESH_MS
   }
 
   private expired(entry: McpCatalogEntry<T>, now: number): boolean {

@@ -836,8 +836,11 @@ export function McpSection(props: McpSectionProps): ReactNode {
     setCatalogVersion(value => value + 1)
     if (listing === undefined) return
     void (async () => {
-      const cached = await readMcpToolsCache(listing).catch(() => ({ cached: false as const, tools: [] }))
-      if (!mounted.current || cached.cached) return
+      const cached = await readMcpToolsCache(listing).catch(() => ({ cached: false as const, recent: false, tools: [] }))
+      // A save reads the server again only when the record it has is missing or
+      // older than the automatic-refresh window: one server is not fetched more
+      // than once in ten minutes by a run of saves.
+      if (!mounted.current || (cached.cached && cached.recent)) return
       try {
         await listMcpTools(listing)
         if (!mounted.current) return

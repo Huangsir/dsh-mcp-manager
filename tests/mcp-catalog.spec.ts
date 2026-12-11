@@ -147,3 +147,35 @@ describe('durable MCP catalogue', () => {
     expect(writes).toBeLessThanOrEqual(2)
   })
 })
+
+describe('automatic refresh window', () => {
+  it('leaves a record alone for ten minutes after it was written, and counts it as due after that', () => {
+    const catalog = new McpCatalog()
+    catalog.remember(local, record, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh(local, 1_000)).toBe(true)
+    expect(catalog.freshForAutoRefresh(local, 1_000 + 10 * 60_000 - 1)).toBe(true)
+    expect(catalog.freshForAutoRefresh(local, 1_000 + 10 * 60_000)).toBe(false)
+  })
+
+  it('has nothing fresh before a record is written, nor for another configuration', () => {
+    const catalog = new McpCatalog()
+    expect(catalog.freshForAutoRefresh(local, 1_000)).toBe(false)
+    catalog.remember(local, record, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh({ ...local, command: 'other' } as typeof local, 1_000)).toBe(false)
+  })
+
+  it('counts a record the server declared expired as due however recently it was written', () => {
+    const catalog = new McpCatalog()
+    catalog.remember(remote, { ...record, ttlMs: 500 }, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh(remote, 1_200)).toBe(true)
+    expect(catalog.freshForAutoRefresh(remote, 1_501)).toBe(false)
+  })
+
+  it('changes nothing a reader would see', () => {
+    const catalog = new McpCatalog()
+    catalog.remember(local, record, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh(local, 2_000)).toBe(true)
+    expect(catalog.stats(2_000)[0]?.key).toBe('row')
+    expect(catalog.peek(local, 2_000)).toBeDefined()
+  })
+})

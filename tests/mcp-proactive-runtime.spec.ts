@@ -209,6 +209,11 @@ function harness(options: {
   adapter?: boolean
   /** The auto-close policy the pool reads for a connection; omitted, nothing is stopped on its own. */
   lifecycle?: (key: PoolKey, config: McpEntryConfig) => McpLifecyclePolicy
+  /**
+   * When set, importing the harness's MCP client waits for `wait`, standing in
+   * for a slow import; `entered` reports that the wait began.
+   */
+  importGate?: { readonly wait: Promise<void>; entered?(): void }
 } = {}) {
   const servers = options.rows ?? ['alpha']
   const rootTools = toolService()
@@ -258,7 +263,14 @@ function harness(options: {
       'loader',
       {
         entries: () => entryList,
-        internal: { import: async (spec: string) => spec === MCP_CLIENT_MODULE ? mcpClientStub : {} },
+        internal: { import: async (spec: string) => {
+          if (spec !== MCP_CLIENT_MODULE) return {}
+          if (options.importGate !== undefined) {
+            options.importGate.entered?.()
+            await options.importGate.wait
+          }
+          return mcpClientStub
+        } },
       },
     ],
     ['mcpUiManager', {
@@ -1395,8 +1407,12 @@ describe('a server that slept and was started again', () => {
   const signal = (): AbortSignal => new AbortController().signal
   /** What the server publishes to the next connection that lists it: one page. */
   const publish = (tools: readonly LazyTool[]): void => { sdk.pages.set('', { tools: [...tools] }) }
-  /** Let the quiet period of every idle connection pass: the pool stops them, and they sleep. */
-  const sleep = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(60_000) }
+  /**
+   * Let the quiet period of every idle connection pass: the pool stops them,
+   * and they sleep. The automatic-refresh window closes with it, so the listing
+   * the next restart reads is due to be written down again.
+   */
+  const sleep = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(60_000 + 10 * 60_000) }
   /**
    * Let what is already in flight settle. Advancing a fake clock by nothing
    * waits a turn of the real event loop, which drains the microtasks the pool
@@ -1794,6 +1810,57 @@ describe('a server that slept and was started again', () => {
     expect(sdk.clients).toHaveLength(2)
     expect(sdk.clients[1]?.calls).toEqual([])
     expect(sdk.clients[1]?.closed).toBe(1)
+  })
+
+  it('does not catalogue or register a load the plugin was disposed of while its server was starting', async () => {
+    const h = harness({ lifecycle: () => idle })
+    publish([YAPI, CONSUL])
+    const who = h.agent('agent-1')
+    const hold = gate()
+    const load = h.run('mcp_load', { server: 'alpha' }, who)
+    await h.waitForAcquire(1)
+    await drain()
+    // Disposal does not wait for the server a load is starting.
+    await h.registration.dispose()
+    hold.open()
+
+    await expect(load).rejects.toThrow(/no longer loaded/)
+    // A registration that no longer exists writes nothing down, registers
+    // nothing in the session, and does not leave its process claimed.
+    expect(h.catalog.size).toBe(0)
+    expect(h.names(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.closed).toBe(1)
+  })
+
+  it('registers nothing when the plugin is disposed of while the tool adapter is still being imported', async () => {
+    let openImport!: () => void
+    let enteredImport!: () => void
+    const reached = new Promise<void>((resolve) => { enteredImport = resolve })
+    const h = harness({
+      lifecycle: () => idle,
+      importGate: {
+        wait: new Promise<void>((resolve) => { openImport = resolve }),
+        entered: () => { enteredImport() },
+      },
+    })
+    publish([YAPI, CONSUL])
+    const who = h.agent('agent-1')
+    const load = h.run('mcp_load', { server: 'alpha' }, who)
+    // The connection is up by the time the adapter is asked for, and its
+    // listing already recorded. Dropping that record, without a new
+    // generation, makes any write after this point visible.
+    await reached
+    expect(h.catalog.size).toBe(1)
+    h.catalog.invalidate('global:alpha')
+    await h.registration.dispose()
+    openImport()
+
+    await expect(load).rejects.toThrow(/no longer loaded/)
+    expect(h.catalog.size).toBe(0)
+    expect(h.names(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.closed).toBe(1)
   })
 
   it('stops the server a call was starting when the same session unloads in the same turn', async () => {

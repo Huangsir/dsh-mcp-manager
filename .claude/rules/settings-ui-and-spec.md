@@ -164,8 +164,8 @@ paths:
     `args` / `cwd` / `env` 的字段边界不会撞;`env` / `headers` 按键排序;省略空字段、键序不同、`http` / `sse` /
     `streamable-http` 互换都不算变化),才带 `listing`,原样保存不带。读不到原配置(含 `command` / `url` 为空的未配置行)
     时没有基线,视为变了。`McpSection.finishEditor` **同步**关窗、弹保存提示、重读名册并递增 `catalogVersion`,然后才在
-    后台读:先 `readMcpToolsCache`(读缓存本身失败按「没有记录」算),命中(含 0 个工具)或页面已卸载就结束;没命中才
-    `listMcpTools`。保存与关窗不等它。**读到不额外提示**:重读名册(这一行的工具数)并再递增 `catalogVersion`,隐藏但
+    后台读:先 `readMcpToolsCache`(读缓存本身失败按「没有记录」算),命中且**在自动刷新窗口内**(`cached && recent`,含
+    0 个工具;`recent` 由宿主判定十分钟与服务器 TTL,不看浏览器时钟)或页面已卸载就结束;没命中或已过窗口才 `listMcpTools`。保存与关窗不等它。**读到不额外提示**:重读名册(这一行的工具数)并再递增 `catalogVersion`,隐藏但
     仍挂载的 `McpOptimizeSection` 据此重读 `catalogState()` 的两个总数(所以它多了一个可选的 `catalogVersion` 属性)。
     失败弹 `mcp.notice.toolsFailed`,原因经 `src/client/failure-reason.ts` 的 `failureReason` **优先取 Remote 错误的
     `.reason`**(与编辑器里探测失败的文案共用这一个函数;`McpSection` 其它操作用的 `failureText` 不动),并且**只提示
