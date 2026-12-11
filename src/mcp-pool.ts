@@ -161,11 +161,18 @@ export interface McpConnectionPool {
    * The live connection for one row and config, opened on first use.
    * A row whose config changed since its connection was opened gets a fresh
    * connection; the previous one keeps serving the sessions still holding it.
+   *
+   * When `claimId` is supplied, the claim is recorded atomically inside the
+   * pool's serialized entry step (or merged when an in-flight open completes)
+   * so there is no window where a concurrent release of an older claim can
+   * mis-close the connection; if the resulting connection is already closed,
+   * the claim is released and this call rejects just like `claim`.
    * @param key - the row identity and its current config identity.
    * @param config - the row's resolved connection config.
+   * @param claimId - optional claim token to record atomically on acquisition.
    * @returns the connection every session of this row shares.
    */
-  acquire(key: PoolKey, config: McpEntryConfig): Promise<PooledConnection>
+  acquire(key: PoolKey, config: McpEntryConfig, claimId?: string): Promise<PooledConnection>
   /**
    * Record one holder's claim on one connection.
    * @param key - the row identity and its current config identity.
@@ -232,7 +239,15 @@ export interface McpConnectionPool {
 /** Entries by row and config identity, plus their in-flight opening. */
 interface Pending {
   readonly connection?: PooledConnection
-  readonly opening?: Promise<PooledConnection>
+  opening?: Promise<PooledConnection>
+  /** Claims carried forward from a dormant connection being reopened. */
+  readonly carried?: Set<string>
+  /** The dormant connection replaced by this opening, restored if opening fails. */
+  readonly previous?: PooledConnection
+  /** Atomic claim tokens queued while this opening is in flight. */
+  readonly pendingClaims?: Set<string>
+  /** Set when the last carried claim was released while reopening was in flight. */
+  reclaim?: boolean
 }
 
 /** What one connection has done since it opened, which its policy decides on. */
@@ -363,8 +378,51 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
     }, Math.max(0, quietMs))
   }
 
+  /**
+   * Release one claim and close the connection when it was the last.
+   *
+   * When the last claim of a dormant connection is released while a reopen is
+   * in flight for that same claim set, this marks the pending entry for
+   * synchronous reclamation on open completion and returns immediately (never
+   * awaiting `opening`, avoiding deadlocks).
+   */
+  const releaseClaim = (connection: PooledConnection, claimId: string): Promise<void> => enqueue(async () => {
+    const held = connection.claims.delete(claimId)
+    if (!held || connection.claims.size > 0) return
+    // A claim may outlive the connection it was made on: a session's handle
+    // still names a connection this pool stopped on purpose, while the claim
+    // moved on to the one that replaced it (or is reopening for it). They share
+    // one claim set, and the entry says whether a reopen or live connection owns it.
+    const slot = activity.get(connection)?.slot
+    const entry = slot === undefined ? undefined : entries.get(slot)
+    if (entry?.opening !== undefined && entry.carried === connection.claims) {
+      entry.reclaim = true
+      return
+    }
+    // Only redirect to the slot's live connection when it shares the same
+    // claim set; releasing a lost connection must never close an unrelated replacement.
+    const running = entry?.connection !== undefined && entry.connection.claims === connection.claims
+      ? entry.connection
+      : connection
+    if (running.closed) {
+      // Nothing runs for this claim any more — the transport was lost, or the
+      // server was stopped and nobody has needed it since — so only the
+      // bookkeeping is left to drop.
+      await close(running)
+      return
+    }
+    const runningState = activity.get(running)
+    if (runningState !== undefined && runningState.inFlight > 0) {
+      // A call is still on the connection. It is not cut short; the
+      // connection stops as soon as it completes.
+      runningState.unclaimed = true
+      return
+    }
+    await close(running)
+  })
+
   return {
-    acquire: async (key, config) => {
+    acquire: async (key, config, claimId) => {
       const id = keyOf(key)
       // Only the bookkeeping is serialized. A server that is slow to start must
       // not hold every other row's load behind it, so the open itself is
@@ -372,14 +430,10 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
       // share that same promise instead of starting a second process.
       const decided = await enqueue(async (): Promise<
         | { readonly kind: 'ready'; readonly connection: PooledConnection }
-        | {
-          readonly kind: 'opening'
-          readonly opening: Promise<PooledConnection>
-          readonly carried: ReadonlySet<string> | undefined
-          readonly previous: PooledConnection | undefined
-        }
+        | { readonly kind: 'opening'; readonly opening: Promise<PooledConnection> }
       > => {
-        const existing = entries.get(id)?.connection
+        const current = entries.get(id)
+        const existing = current?.connection
         // The claims of a connection this pool stopped on purpose belong to the
         // row's sessions, not to that one transport: the connection that
         // replaces it takes them over, so a later release still stops the server.
@@ -390,13 +444,43 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
           // A connection that ended on its own is never handed out again: the
           // load that finds it opens a fresh process rather than failing every
           // call on a transport that is already gone.
-          if (!existing.closed) return { kind: 'ready', connection: existing }
+          if (!existing.closed) {
+            if (claimId !== undefined) {
+              existing.claims.add(claimId)
+              const state = activity.get(existing)
+              if (state !== undefined) state.unclaimed = false
+            }
+            return { kind: 'ready', connection: existing }
+          }
           entries.delete(id)
         }
-        const pending = entries.get(id)?.opening
-        if (pending !== undefined) return { kind: 'opening', opening: pending, carried, previous: existing }
-        const opening = (async (): Promise<PooledConnection> => {
+        if (current?.opening !== undefined) {
+          if (claimId !== undefined) current.pendingClaims?.add(claimId)
+          return { kind: 'opening', opening: current.opening }
+        }
+        const pendingClaims = new Set<string>()
+        if (claimId !== undefined) pendingClaims.add(claimId)
+        const entry: Pending = {
+          ...carried === undefined || existing === undefined ? {} : { carried, previous: existing },
+          pendingClaims,
+          reclaim: false,
+        }
+        let opening!: Promise<PooledConnection>
+        opening = (async (): Promise<PooledConnection> => {
           const { client, tools, truncated, ttlMs } = await opener.open(config)
+          // Synchronous handoff (never `await enqueue` here, which would
+          // deadlock with a `retire` holding `serial` while awaiting `opening`).
+          // Check `stale` BEFORE touching `carried` so a retired open never
+          // mutates an old dormant claim set while its own `close()` awaits.
+          const stale = entries.get(id)?.opening !== opening
+          const claims = stale
+            ? new Set<string>()
+            : entry.carried !== undefined && entry.carried.size > 0
+              ? entry.carried
+              : new Set<string>()
+          if (!stale) {
+            for (const pendingId of pendingClaims) claims.add(pendingId)
+          }
           let closed = false
           let lost = false
           let disposed = false
@@ -412,8 +496,8 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
             closed = true
             lost = byLoss
             if (!byLoss) return
-            for (const [entryId, entry] of entries) {
-              if (entry.connection === connection) entries.delete(entryId)
+            for (const [entryId, slotEntry] of entries) {
+              if (slotEntry.connection === connection) entries.delete(entryId)
             }
             opener.warn(`mcp-manager: the connection to "${connection.serverName}" ended; the next load starts it again`)
             opener.onConnectionLost(connection)
@@ -425,7 +509,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
             tools,
             truncated,
             ...ttlMs === undefined ? {} : { ttlMs },
-            claims: carried ?? new Set<string>(),
+            claims,
             get closed() { return closed },
             get lost() { return lost },
             dispose: async () => {
@@ -438,6 +522,11 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
               await client.close()
             },
           }
+          if (stale || (entry.reclaim && claims.size === 0)) {
+            if (!stale) entries.delete(id)
+            await close(connection)
+            return connection
+          }
           watch(connection, end)
           activity.set(connection, {
             slot: id, key, config, inFlight: 0, lastActiveAt: Date.now(), idleTimer: undefined, unclaimed: false,
@@ -446,30 +535,42 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
           settle(connection)
           return connection
         })()
-        entries.set(id, { opening })
-        return { kind: 'opening', opening, carried, previous: existing }
+        entry.opening = opening
+        entries.set(id, entry)
+        return { kind: 'opening', opening }
       })
-      if (decided.kind === 'ready') return decided.connection
-      const { opening, carried, previous } = decided
-      try {
-        return await opening
-      } catch (error) {
-        await enqueue(async () => {
-          // Whoever started this open is the one that registered it; a later
-          // attempt has already replaced the entry and is left alone.
-          if (entries.get(id)?.opening !== opening) return
-          // The claims of a connection this pool stopped on purpose belong to the
-          // row's sessions. A restart that fails must not lose them, or the
-          // connection a later restart opens could never be closed by the
-          // releases those sessions still owe.
-          if (carried !== undefined && carried.size > 0 && previous !== undefined) {
-            entries.set(id, { connection: previous })
-          } else {
-            entries.delete(id)
-          }
-        })
-        throw error
+      let connection: PooledConnection
+      if (decided.kind === 'ready') {
+        connection = decided.connection
+      } else {
+        try {
+          connection = await decided.opening
+        } catch (error) {
+          await enqueue(async () => {
+            // Whoever started this open is the one that registered it; a later
+            // attempt has already replaced the entry and is left alone. Reading
+            // `carried`/`previous` from the live entry makes rollback independent
+            // of which concurrent waiter enters this catch first.
+            const current = entries.get(id)
+            if (current?.opening !== decided.opening) return
+            // The claims of a connection this pool stopped on purpose belong to the
+            // row's sessions. A restart that fails must not lose them, or the
+            // connection a later restart opens could never be closed by the
+            // releases those sessions still owe.
+            if (current.carried !== undefined && current.carried.size > 0 && current.previous !== undefined) {
+              entries.set(id, { connection: current.previous })
+            } else {
+              entries.delete(id)
+            }
+          })
+          throw error
+        }
       }
+      if (claimId !== undefined && connection.closed) {
+        await releaseClaim(connection, claimId)
+        throw new Error(`the connection to "${connection.serverName}" is already closed`)
+      }
+      return connection
     },
 
     claim: (key, connection, claimId) => {
@@ -488,31 +589,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
       if (state !== undefined) state.unclaimed = false
     },
 
-    release: (connection, claimId) => enqueue(async () => {
-      const held = connection.claims.delete(claimId)
-      if (!held || connection.claims.size > 0) return
-      // A claim may outlive the connection it was made on: a session's handle
-      // still names a connection this pool stopped on purpose, while the claim
-      // moved on to the one that replaced it. They share one claim set, and the
-      // entry says which connection is running for them.
-      const slot = activity.get(connection)?.slot
-      const running = slot === undefined ? connection : entries.get(slot)?.connection ?? connection
-      if (running.closed) {
-        // Nothing runs for this claim any more — the transport was lost, or the
-        // server was stopped and nobody has needed it since — so only the
-        // bookkeeping is left to drop.
-        await close(running)
-        return
-      }
-      const runningState = activity.get(running)
-      if (runningState !== undefined && runningState.inFlight > 0) {
-        // A call is still on the connection. It is not cut short; the
-        // connection stops as soon as it completes.
-        runningState.unclaimed = true
-        return
-      }
-      await close(running)
-    }),
+    release: releaseClaim,
 
     callTool: async (connection, request, signal) => {
       const state = activity.get(connection)

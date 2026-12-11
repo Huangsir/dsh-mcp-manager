@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.ts'
-import type { ConnectionOpener, PoolKey } from '../src/mcp-pool.ts'
+import type { ConnectionOpener, PoolKey, PooledConnection } from '../src/mcp-pool.ts'
 import type { LazyClient } from '../src/mcp-carrier.ts'
 import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
 
@@ -678,6 +678,252 @@ describe('stdio auto-close', () => {
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(120_000)
     expect(io.closes).toBe(1)
+  })
+
+  const wrap5 = async (p: Promise<PooledConnection>): Promise<PooledConnection> => {
+    let v = await p
+    for (let i = 0; i < 4; i += 1) v = await Promise.resolve(v)
+    return v
+  }
+
+  /** Hold the next `io.open` call until the returned release callback is invoked. */
+  const gateOpen = (io: ReturnType<typeof reclaimable>): (() => void) => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const original = io.open.bind(io)
+    io.open = async () => {
+      io.open = original
+      await wait
+      return original()
+    }
+    return release
+  }
+
+  it('reclaims a reopening connection synchronously when its last claim is released mid-open, even under keep-alive', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const first = await pool.acquire(identity, stdio())
+    pool.claim(identity, first, 'session-a')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(io.closes).toBe(1)
+
+    io.policy = { mode: 'keep-alive', idleTimeoutSec: 60 }
+    const releaseOpen = gateOpen(io)
+    const reopened = pool.acquire(identity, stdio())
+    // Releasing the last claim while reopening must not deadlock on `opening`.
+    await pool.release(first, 'session-a')
+    releaseOpen()
+    const fresh = await reopened
+
+    expect(fresh.closed).toBe(true)
+    expect(io.closes).toBe(2)
+    expect(pool.listingOf(identity)).toBeUndefined()
+  })
+
+  it('never mis-closes a concurrent atomic-claim acquire across 5 async wrappers under all three release orders and ready unclaimed state', async () => {
+    // Order A: new acquire(..., 'session-b') queued before release('session-a')
+    {
+      const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+      const pool = createMcpConnectionPool(io)
+      const first = await pool.acquire(identity, stdio(), 'session-a')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(io.closes).toBe(1)
+
+      io.policy = { mode: 'keep-alive', idleTimeoutSec: 60 }
+      const releaseOpen = gateOpen(io)
+      const p1 = pool.acquire(identity, stdio())
+      const p2 = wrap5(pool.acquire(identity, stdio(), 'session-b'))
+      await pool.release(first, 'session-a')
+      releaseOpen()
+
+      const fresh = await p2
+      await p1
+      expect(fresh.closed).toBe(false)
+      expect(io.closes).toBe(1)
+      expect(fresh.claims).toEqual(new Set(['session-b']))
+      expect(first.claims.size).toBe(0)
+      expect(pool.listingOf(identity)).toBeDefined()
+      await pool.release(fresh, 'session-b')
+      expect(fresh.closed).toBe(true)
+      expect(io.closes).toBe(2)
+    }
+
+    // Order B: release('session-a') completes before acquire(..., 'session-b') while openGate is still closed
+    {
+      const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+      const pool = createMcpConnectionPool(io)
+      const first = await pool.acquire(identity, stdio(), 'session-a')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(io.closes).toBe(1)
+
+      io.policy = { mode: 'keep-alive', idleTimeoutSec: 60 }
+      const releaseOpen = gateOpen(io)
+      const p1 = pool.acquire(identity, stdio())
+      await pool.release(first, 'session-a')
+      const p2 = wrap5(pool.acquire(identity, stdio(), 'session-b'))
+      await vi.advanceTimersByTimeAsync(0)
+      releaseOpen()
+
+      const fresh = await p2
+      await p1
+      expect(fresh.closed).toBe(false)
+      expect(io.closes).toBe(1)
+      expect(fresh.claims).toEqual(new Set(['session-b']))
+      expect(first.claims.size).toBe(0)
+      expect(pool.listingOf(identity)).toBeDefined()
+      await pool.release(fresh, 'session-b')
+      expect(fresh.closed).toBe(true)
+      expect(io.closes).toBe(2)
+    }
+
+    // Order C: opening just publishes ready while p2 is still inside wrap5 and session-a immediately releases
+    {
+      const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+      const pool = createMcpConnectionPool(io)
+      const first = await pool.acquire(identity, stdio(), 'session-a')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(io.closes).toBe(1)
+
+      io.policy = { mode: 'keep-alive', idleTimeoutSec: 60 }
+      const releaseOpen = gateOpen(io)
+      const p1 = pool.acquire(identity, stdio())
+      const p2 = wrap5(pool.acquire(identity, stdio(), 'session-b'))
+      await vi.advanceTimersByTimeAsync(0)
+      releaseOpen()
+      await p1
+      await pool.release(first, 'session-a')
+
+      const fresh = await p2
+      expect(fresh.closed).toBe(false)
+      expect(io.closes).toBe(1)
+      expect(fresh.claims).toEqual(new Set(['session-b']))
+      expect(fresh.claims).toBe(first.claims)
+      expect(pool.listingOf(identity)).toBeDefined()
+      await pool.release(fresh, 'session-b')
+      expect(fresh.closed).toBe(true)
+      expect(io.closes).toBe(2)
+    }
+
+    // Ready + inFlight > 0 + unclaimed: atomic acquire clears unclaimed so finishing the call does not close it
+    {
+      const io = reclaimable({ mode: 'keep-alive', idleTimeoutSec: 60 })
+      const pool = createMcpConnectionPool(io)
+      const first = await pool.acquire(identity, stdio(), 'session-a')
+      const releaseCall = gate(io)
+      const call = pool.callTool(first, { name: 'work', arguments: {} })
+      await pool.release(first, 'session-a')
+      expect(io.closes).toBe(0)
+      const reused = await pool.acquire(identity, stdio(), 'session-b')
+      expect(reused).toBe(first)
+      releaseCall()
+      await call
+      await vi.advanceTimersByTimeAsync(1)
+      expect(reused.closed).toBe(false)
+      expect(io.closes).toBe(0)
+      expect(reused.claims).toEqual(new Set(['session-b']))
+      await pool.release(reused, 'session-b')
+      expect(reused.closed).toBe(true)
+      expect(io.closes).toBe(1)
+    }
+  })
+
+  it('does not pollute carried claims or lose the dormant entry when a reopening open() fails', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const first = await pool.acquire(identity, stdio(), 'session-a')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(io.closes).toBe(1)
+
+    let failOpen!: (error: Error) => void
+    const failingOpen = new Promise<never>((_resolve, reject) => { failOpen = reject })
+    const original = io.open.bind(io)
+    io.open = async () => {
+      io.open = original
+      return failingOpen
+    }
+    const p1 = pool.acquire(identity, stdio())
+    const p2 = pool.acquire(identity, stdio(), 'session-b')
+    await vi.advanceTimersByTimeAsync(0)
+    const r1 = expect(p1).rejects.toThrow('spawn failed')
+    const r2 = expect(p2).rejects.toThrow('spawn failed')
+    failOpen(new Error('spawn failed'))
+    await Promise.all([r1, r2])
+
+    expect(first.claims).toEqual(new Set(['session-a']))
+    const next = await pool.acquire(identity, stdio())
+    expect(next.claims).toEqual(new Set(['session-a']))
+    await pool.release(next, 'session-a')
+    expect(next.closed).toBe(true)
+  })
+
+  it('isolates releasing a lost connection from an unrelated new opening', async () => {
+    const io = reclaimable({ mode: 'keep-alive', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const first = await pool.acquire(identity, stdio(), 'session-a')
+    first.client.onclose?.()
+    expect(first.lost).toBe(true)
+
+    const releaseOpen = gateOpen(io)
+    const opening = pool.acquire(identity, stdio(), 'session-b')
+    await pool.release(first, 'session-a')
+    releaseOpen()
+    const fresh = await opening
+
+    expect(fresh.closed).toBe(false)
+    expect(io.closes).toBe(1)
+    expect(fresh.claims).toEqual(new Set(['session-b']))
+    await pool.release(fresh, 'session-b')
+    expect(fresh.closed).toBe(true)
+    expect(io.closes).toBe(2)
+  })
+
+  it('handles retire during opening without deadlock, keeps old claims unpolluted during blocked close, and rejects atomic acquire', async () => {
+    const io = reclaimable({ mode: 'idle', idleTimeoutSec: 60 })
+    const pool = createMcpConnectionPool(io)
+    const first = await pool.acquire(identity, stdio(), 'session-a')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(io.closes).toBe(1)
+
+    let releaseOpen!: () => void
+    const openWait = new Promise<void>(resolve => { releaseOpen = resolve })
+    let releaseClose!: () => void
+    const closeWait = new Promise<void>(resolve => { releaseClose = resolve })
+    const original = io.open.bind(io)
+    io.open = async () => {
+      io.open = original
+      await openWait
+      const opened = await original()
+      const originalClose = opened.client.close
+      opened.client.close = async () => {
+        await closeWait
+        await originalClose()
+      }
+      return opened
+    }
+
+    const p1 = pool.acquire(identity, stdio())
+    const p2 = pool.acquire(identity, stdio(), 'session-b')
+    await vi.advanceTimersByTimeAsync(0)
+    const retiring = pool.retire(identity)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Advance opening past openGate so it suspends inside close(connection) at closeGate.
+    releaseOpen()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // While stale close is still blocked, old dormant claims must not be polluted by session-b.
+    expect(first.claims).toEqual(new Set(['session-a']))
+    // Enqueue release behind retire (do NOT await before releasing closeGate).
+    const releasing = pool.release(first, 'session-a')
+    const p2Rejection = expect(p2).rejects.toThrow(/already closed/)
+
+    releaseClose()
+    await retiring
+    await releasing
+    await p2Rejection
+    expect((await p1).closed).toBe(true)
+    expect(first.claims.size).toBe(0)
+    expect(io.closes).toBe(2)
   })
 })
 
