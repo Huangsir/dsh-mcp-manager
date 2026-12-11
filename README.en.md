@@ -71,8 +71,8 @@ The setting is **Proactive registration**, in the **Tool search** group of the M
 Worth knowing:
 
 - It applies only in **Dynamic insert**, and the settings page shows the row only under that mode
-- A server has to be in the cache already (loaded, searched with indexing on, probed in its row editor, or reached by **Refresh**); picking never connects to a server
-- Tools are registered from the cached definitions first. If the server changed a tool and the cache has not followed, a call made on the old definition may fail (and is refused when the tool was withdrawn); once connected, the plugin checks the registrations against what the server lists now, so the session works from the current definitions afterwards, with no reload needed
+- A server has to be in the cache already (loaded, read automatically after its settings were saved, searched with indexing on, probed in its row editor, or reached by **Refresh**); picking never connects to a server
+- Tools are registered from the cached definitions first. If the server changed a tool and the cache has not followed, a call made on the old definition may fail (and is refused when the tool was withdrawn); once connected, the plugin checks the registrations against what the server lists now, so the session works from the current definitions afterwards, with no reload needed. The same check runs each time the plugin starts the server again; see [Tool catalogue cache](#tool-catalogue-cache)
 - There is no relevance threshold: a tool that shares any word with the recent conversation is picked, so an occasional useless one takes one of the per-step places
 - A row's tool filter still applies: a tool its rules hide is never picked, and neither is a destructive tool while **Hide tools declared destructive** is on
 - **Hints only** delivers the hint as runtime context, and the hint text is never itself treated as a cue. If the harness is set to leave out optional runtime context, the hint is left out with it
@@ -104,6 +104,16 @@ The index records each term's frequency in the tool text and the text length for
 
 `mcp_search` ranks candidate tools from all servers together from highest to lowest relevance; ties keep their original order.
 
+## Tool catalogue cache
+
+Proactive registration and `mcp_search` read the cached tool catalogue only; they never connect to a server to look up tools. The catalogue is filled from these places:
+
+- **Read automatically after saving**: when a server is added, or its name or connection settings are changed in the editor, the plugin reads the tool list once in the background after the save and stores it in the catalogue. Neither the save nor the closing of the editor waits for it. If the catalogue already holds a record for the same settings (including an empty list of 0 tools), nothing is read. On success the tool count on that roster row and the catalogue summary in the **Settings** tab are updated, with no extra notice; only a failure is shown, as "Saved, but the tool list could not be read: …", and only for the latest save. If the original settings could not be read when the editor opened, the row counts as changed
+- **Refreshed for that one server whenever the plugin starts it**: when the plugin starts an on-demand server (including a restart after an idle close), it updates that server's catalogue record from the list it already read at start-up, with no extra connection. Every session that has the server loaded is checked against what the server lists now: a tool the server no longer publishes is withdrawn, one it now describes differently is registered again from its current definition (from the next step on), and a session that loaded the whole server also gains newly added tools. If the start-up fails, the catalogue and the registered tools stay as they were, and that call fails as usual
+- **Other sources**: a `mcp_load`, a search with indexing on, a probe in the row editor, or **Refresh**
+
+Under **Load all** the read after saving happens the same way. Servers that dsh itself starts in that mode are not the plugin's to manage, so they are not refreshed at start-up.
+
 ## Stdio MCP server auto-close
 
 Available only in **Dynamic insert** and **Lazy** modes.
@@ -114,7 +124,7 @@ Available only in **Dynamic insert** and **Lazy** modes.
 | After each call | Closes immediately after each call finishes and restarts on the next call |
 | Keep running | Does not close automatically; stops only when the last session stops using it |
 
-Individual servers can override the default setting in their editor. Once closed, the next call restarts the server, so that call will be slightly slower.
+Individual servers can override the default setting in their editor. Once closed, the next call restarts the server, so that call will be slightly slower. On that restart the plugin refreshes the catalogue from what the server lists now and checks every session that has it loaded (see [Tool catalogue cache](#tool-catalogue-cache)).
 
 ## FAQ
 

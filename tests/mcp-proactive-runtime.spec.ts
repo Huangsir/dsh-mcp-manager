@@ -5,8 +5,9 @@ import { McpCatalog } from '../src/mcp-catalog.ts'
 import { mcpEntryConfig, type McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_CLIENT_MODULE } from '../src/mcp-authoring.ts'
 import { ExternalMcpRegistry, type ExternalMcpDefinition } from '../src/external-mcp.ts'
+import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
 import type { ProactiveMessage } from '../src/mcp-proactive.ts'
-import { createMcpConnectionPool, type PooledConnection } from '../src/mcp-pool.ts'
+import { createMcpConnectionPool, type PooledConnection, type PoolKey } from '../src/mcp-pool.ts'
 import { connectLazy, registerMcpTools, type McpToolRegistration } from '../src/lazy-mcp.ts'
 import { mcpRowKey } from '../src/mcp-gate.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
@@ -23,11 +24,17 @@ const sdk = vi.hoisted(() => ({
   clients: [] as {
     closed: number
     calls: { name: string; arguments: Record<string, unknown> }[]
+    onclose?: () => void
+    fallbackNotificationHandler?: (notification: { method?: string }) => Promise<void>
     callTool(request: { name: string; arguments: Record<string, unknown> }): Promise<unknown>
     close(): Promise<void>
   }[],
   /** When set, `connect` fails with this message, standing in for an unreachable server. */
   connectError: undefined as string | undefined,
+  /** When set, `connect` waits for this before it answers, standing in for a slow server. */
+  connectGate: undefined as Promise<void> | undefined,
+  /** When set, every `listTools` fails with this message, standing in for a server that connects but cannot list. */
+  listError: undefined as string | undefined,
   /** When set, every `callTool` fails with this message, standing in for an upstream error. */
   callError: undefined as string | undefined,
 }))
@@ -36,14 +43,18 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
   Client: class {
     closed = 0
     calls: { name: string; arguments: Record<string, unknown> }[] = []
+    onclose?: () => void
+    fallbackNotificationHandler?: (notification: { method?: string }) => Promise<void>
 
     constructor() { sdk.clients.push(this as never) }
 
     async connect(): Promise<void> {
+      if (sdk.connectGate !== undefined) await sdk.connectGate
       if (sdk.connectError !== undefined) throw new Error(sdk.connectError)
     }
 
     async listTools(params?: { cursor?: string }) {
+      if (sdk.listError !== undefined) throw new Error(sdk.listError)
       return sdk.pages.get(params?.cursor ?? '') ?? { tools: [] }
     }
 
@@ -196,6 +207,8 @@ function harness(options: {
   startup?: boolean
   /** Whether this harness can build native tool definitions at all. */
   adapter?: boolean
+  /** The auto-close policy the pool reads for a connection; omitted, nothing is stopped on its own. */
+  lifecycle?: (key: PoolKey, config: McpEntryConfig) => McpLifecyclePolicy
 } = {}) {
   const servers = options.rows ?? ['alpha']
   const rootTools = toolService()
@@ -303,6 +316,7 @@ function harness(options: {
     : undefined
   const pool = createMcpConnectionPool({
     open: config => connectLazy(config),
+    lifecycle: options.lifecycle,
     onToolsChanged: connection => { changed(connection) },
     onConnectionLost: connection => { lost(connection) },
     warn: () => {},
@@ -310,12 +324,21 @@ function harness(options: {
   /** How many times the plugin asked the pool for a connection, and the last one it got. */
   let acquires = 0
   let lastConnection: PooledConnection | undefined
+  /** Waiters for the plugin having asked for a connection so many times, and the count each one waits for. */
+  const acquireWaiters: { readonly count: number; readonly resolve: () => void }[] = []
   const counted = new Proxy(pool, {
     get(target, property, receiver) {
       if (property === 'acquire') {
         return async (...args: Parameters<typeof pool.acquire>) => {
           acquires += 1
-          lastConnection = await target.acquire(...args)
+          // Asked for before the waiters hear of it: by the time this returns,
+          // the pool has already queued the request, whatever the gate in front
+          // of the server does next.
+          const pending = target.acquire(...args)
+          for (let index = acquireWaiters.length - 1; index >= 0; index -= 1) {
+            if (acquires >= acquireWaiters[index]!.count) acquireWaiters.splice(index, 1)[0]!.resolve()
+          }
+          lastConnection = await pending
           return lastConnection
         }
       }
@@ -449,6 +472,17 @@ function harness(options: {
     connection: (): PooledConnection | undefined => lastConnection,
     /** Announce a new tool list for a live connection, as the pool does after re-listing it. */
     toolsChanged: (connection: PooledConnection): void => { changed(connection) },
+    /** Report a transport that ended on its own, as the pool does when a server dies. */
+    connectionLost: (connection: PooledConnection): void => { lost(connection) },
+    /**
+     * Resolve once the plugin has asked the pool for a connection `count`
+     * times, so a test can tell a request has reached the pool without
+     * guessing how many turns something else took to get there.
+     */
+    waitForAcquire: async (count: number): Promise<void> => {
+      if (acquires >= count) return
+      await new Promise<void>((resolve) => { acquireWaiters.push({ count, resolve }) })
+    },
     /** Have the session's registry refuse one name from now on, as a conflict would. */
     refuse: (name: string): void => { refused.add(name) },
     /** Let the session's registry take that name again. */
@@ -490,6 +524,8 @@ beforeEach(() => {
   sdk.pages.clear()
   sdk.clients.length = 0
   sdk.connectError = undefined
+  sdk.connectGate = undefined
+  sdk.listError = undefined
   sdk.callError = undefined
   refused.clear()
 })
@@ -1346,5 +1382,628 @@ describe('mcp_load: widening a narrowed server back to the whole of it', () => {
     h.toolsChanged(connection!)
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+  })
+})
+
+describe('a server that slept and was started again', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  /** A server is stopped once it has sat unused this long. */
+  const idle: McpLifecyclePolicy = { mode: 'idle', idleTimeoutSec: 60 }
+  const alwaysRunning: McpLifecyclePolicy = { mode: 'keep-alive', idleTimeoutSec: 0 }
+  const signal = (): AbortSignal => new AbortController().signal
+  /** What the server publishes to the next connection that lists it: one page. */
+  const publish = (tools: readonly LazyTool[]): void => { sdk.pages.set('', { tools: [...tools] }) }
+  /** Let the quiet period of every idle connection pass: the pool stops them, and they sleep. */
+  const sleep = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(60_000) }
+  /**
+   * Let what is already in flight settle. Advancing a fake clock by nothing
+   * waits a turn of the real event loop, which drains the microtasks the pool
+   * queues its bookkeeping on; a bare `setTimeout(0)` would never fire here.
+   */
+  const drain = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(0) }
+  /** Hold the next connection back until `open` is called: the server is slow to start. */
+  const gate = (): { open(): void } => {
+    let open!: () => void
+    sdk.connectGate = new Promise<void>((resolve) => { open = resolve })
+    return { open }
+  }
+  /** A harness whose server sleeps after a minute, until the test asks it to keep running. */
+  const sleeping = (): { h: ReturnType<typeof harness>; keepRunning: () => void } => {
+    let policy = idle
+    const h = harness({ lifecycle: () => policy })
+    return { h, keepRunning: () => { policy = alwaysRunning } }
+  }
+  /** The YApi tool as the server describes it after an upgrade. */
+  const liveYapi: LazyTool = { ...YAPI, description: 'live wording' }
+  const EXTRA_NAME = 'mcp__alpha__extra_tool'
+  const EXTRA: LazyTool = { name: 'extra_tool', description: 'Do one extra thing' }
+  const bothNames = [CONSUL_NAME, YAPI_NAME].sort()
+  const called = (name: string): unknown => ({ content: [{ type: 'text', text: `called ${name}` }] })
+
+  /** Two sessions that each took the whole of `alpha` on one connection, then let it sleep. */
+  const dormantPair = async (): Promise<{
+    h: ReturnType<typeof harness>
+    first: FakeAgent
+    second: FakeAgent
+    consul: NativeDefinition
+  }> => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    const second = h.agent('agent-2')
+    await h.run('mcp_load', { server: 'alpha' }, first)
+    await h.run('mcp_load', { server: 'alpha' }, second)
+    const consul = h.native(first, CONSUL_NAME)
+    await sleep()
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.closed).toBe(1)
+    // Upgraded while it was down: one tool described differently, one added.
+    publish([liveYapi, CONSUL, EXTRA])
+    return { h, first, second, consul }
+  }
+
+  /** Both sessions are on the server that runs now, with what it publishes now, and hear what it says afterwards. */
+  const expectFollowed = async (
+    h: ReturnType<typeof harness>,
+    first: FakeAgent,
+    second: FakeAgent,
+    consul: NativeDefinition,
+  ): Promise<void> => {
+    // A tool the server describes the same way keeps its registration.
+    expect(h.native(first, CONSUL_NAME)).toBe(consul)
+    expect(h.native(first, YAPI_NAME).description).toBe('live wording')
+    // A session that took the whole server takes what was added too.
+    expect(h.names(first)).toEqual([CONSUL_NAME, EXTRA_NAME, YAPI_NAME].sort())
+    expect(h.names(second)).toEqual([CONSUL_NAME, EXTRA_NAME, YAPI_NAME].sort())
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([liveYapi, CONSUL, EXTRA])
+    // Both reach the server on the connection that is running now.
+    expect(await h.native(first, EXTRA_NAME).call({}, { signal: signal() })).toEqual(called('extra_tool'))
+    expect(await h.native(second, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+
+    // What the running server announces afterwards reaches both sessions.
+    publish([CONSUL])
+    await sdk.clients[1]?.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
+    await drain()
+    expect(h.names(first)).toEqual([CONSUL_NAME])
+    expect(h.names(second)).toEqual([CONSUL_NAME])
+    // So does the server dying.
+    sdk.clients[1]?.onclose?.()
+    expect(h.names(first)).toEqual([])
+    expect(h.names(second)).toEqual([])
+  }
+
+  it('refreshes the catalogue and the sessions still on the server from the listing the restart already read', async () => {
+    const next: LazyTool[] = [liveYapi, CONSUL]
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, first)
+    const consul = h.native(first, CONSUL_NAME)
+    // A step that began before the server slept holds the definitions it saw.
+    const earlier = h.step(first)
+    await sleep()
+    expect(sdk.clients[0]?.closed).toBe(1)
+    publish(next)
+
+    // Another session's load is what starts the sleeping server again: one
+    // connection, one listing, and nothing asked of the server a second time.
+    expect(await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-2'))).toMatchObject({ total: 2, loaded: 2 })
+    expect(sdk.clients).toHaveLength(2)
+    expect(h.acquires()).toBe(2)
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual(next)
+
+    // The first session was told nothing, and holds the same two tools all the same.
+    expect(h.names(first)).toEqual(bothNames)
+    expect(earlier.resolve(CONSUL_NAME)).toBe(consul)
+    // The tool the server now describes differently is a new registration, so
+    // the step that began before it cannot be found by that step again ...
+    expect(earlier.resolve(YAPI_NAME)).toBeUndefined()
+    expect(h.native(first, YAPI_NAME).description).toBe('live wording')
+    // ... and is called by the next step as it is now.
+    expect(await h.step(first).call(YAPI_NAME)).toEqual(called('yapi_get_interface'))
+  })
+
+  it('refuses the call that woke a server which no longer offers its tool, and sends nothing upstream', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    publish([CONSUL])
+
+    await expect(h.native(who, YAPI_NAME).call({}, { signal: signal() })).rejects.toThrow(/no longer/)
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([CONSUL])
+    // What the server still offers is called on the connection just started.
+    expect(await h.native(who, CONSUL_NAME).call({}, { signal: signal() })).toEqual(called('consul_list'))
+  })
+
+  it('gives a session that took the whole of an empty server its tools once another session has started it again', async () => {
+    const h = harness({ lifecycle: () => idle })
+    publish([])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    expect(await h.run('mcp_load', { server: 'alpha' }, first)).toMatchObject({ total: 0, loaded: 0 })
+    expect(h.names(first)).toEqual([])
+    await sleep()
+    expect(sdk.clients[0]?.closed).toBe(1)
+    publish([YAPI, CONSUL])
+
+    // The first session holds nothing it could call, so nothing of its own
+    // could have been what started the server.
+    expect(await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-2'))).toMatchObject({ total: 2, loaded: 2 })
+    expect(sdk.clients).toHaveLength(2)
+    expect(h.names(first)).toEqual(bothNames)
+    expect(await h.native(first, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+  })
+
+  it('restores a session whose whole view was emptied by an earlier restart, once the server has tools again', async () => {
+    const h = harness({ lifecycle: () => idle })
+    publish([YAPI])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, first)
+    expect(h.names(first)).toEqual([YAPI_NAME])
+
+    // The server comes back with nothing, started by the session's own call.
+    await sleep()
+    publish([])
+    await expect(h.native(first, YAPI_NAME).call({}, { signal: signal() })).rejects.toThrow(/no longer/)
+    expect(h.names(first)).toEqual([])
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([])
+
+    // It sleeps empty, then has tools again. A second session's registered
+    // tools are what start it this time.
+    await sleep()
+    expect(sdk.clients[1]?.closed).toBe(1)
+    h.seed('alpha', [YAPI], undefined, [YAPI, CONSUL])
+    const second = h.agent('agent-2')
+    h.claim(second, YAPI_CUE)
+    expect(h.names(second)).toEqual([YAPI_NAME])
+    expect(await h.native(second, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+
+    expect(sdk.clients).toHaveLength(3)
+    expect(h.names(first)).toEqual(bothNames)
+    expect(await h.native(first, CONSUL_NAME).call({}, { signal: signal() })).toEqual(called('consul_list'))
+  })
+
+  it('moves every session on the sleeping server to the one a call starts', async () => {
+    const { h, first, second, consul } = await dormantPair()
+    // The first session's own call is what starts the server again.
+    expect(await h.native(first, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(sdk.clients).toHaveLength(2)
+    await expectFollowed(h, first, second, consul)
+  })
+
+  it('moves every session on the sleeping server to the one a registered tool\u2019s first call starts', async () => {
+    const { h, first, second, consul } = await dormantPair()
+    // A third session holds the catalogue's idea of the server and no connection.
+    const third = h.agent('agent-3')
+    h.claim(third, YAPI_CUE)
+    expect(h.names(third)).toEqual([YAPI_NAME])
+    expect(h.acquires()).toBe(2)
+    expect(await h.native(third, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(sdk.clients).toHaveLength(2)
+    await expectFollowed(h, first, second, consul)
+  })
+
+  it('moves every session on the sleeping server to the one a new session\u2019s load starts', async () => {
+    const { h, first, second, consul } = await dormantPair()
+    expect(await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-3'))).toMatchObject({ total: 3, loaded: 3 })
+    expect(sdk.clients).toHaveLength(2)
+    await expectFollowed(h, first, second, consul)
+  })
+
+  it('adds what the server started publishing to a session that took the whole of it, and only to that session', async () => {
+    const h = harness({ lifecycle: () => idle })
+    publish([YAPI])
+    await h.registration.refresh()
+    const whole = h.agent('agent-1')
+    const part = h.agent('agent-2')
+    await h.run('mcp_load', { server: 'alpha' }, whole)
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'yapi_get_interface' }, part))
+      .toMatchObject({ total: 1, loaded: 1, hidden: 0 })
+    await sleep()
+    publish([YAPI, CONSUL])
+
+    expect(await h.native(whole, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(h.names(whole)).toEqual(bothNames)
+    // The narrowed session still has exactly the one tool it asked for. The
+    // other is hidden to it, and its next load says so ...
+    expect(h.names(part)).toEqual([YAPI_NAME])
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'yapi_get_interface' }, part))
+      .toMatchObject({ total: 1, loaded: 1, hidden: 1 })
+    // ... until it asks for that one by name, on the connection already running.
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, part))
+      .toMatchObject({ total: 1, loaded: 2, hidden: 0 })
+    expect(h.names(part)).toEqual(bothNames)
+    expect(sdk.clients).toHaveLength(2)
+  })
+
+  it('runs the call that woke the server on the definition its step saw when the changed tool cannot be registered again', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    h.refuse(YAPI_NAME)
+    publish([liveYapi, CONSUL])
+
+    expect(await h.native(who, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(h.warns().some(message => message.includes('could not follow the listing of "alpha"'))).toBe(true)
+    // From now on the tool is gone. A load that does not widen the session
+    // reports what is hidden, counted from the server's list as it is now.
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'consul_list' }, who))
+      .toMatchObject({ total: 1, loaded: 1, hidden: 1 })
+  })
+
+  /**
+   * Two calls of one session wake its sleeping server together, behind a gate
+   * on the connection. The server now describes one tool differently and the
+   * registry refuses to register it again, so whichever call returns first
+   * withdraws that tool from the session before the other is judged.
+   */
+  const concurrentWake = async (order: readonly [string, string]): Promise<void> => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    const consul = h.native(who, CONSUL_NAME)
+    await sleep()
+    h.refuse(YAPI_NAME)
+    publish([liveYapi, CONSUL])
+    const hold = gate()
+    const calls = order.map(name => h.native(who, name).call({}, { signal: signal() }))
+    await h.waitForAcquire(3)
+    await drain()
+    hold.open()
+
+    // Each call is judged by what was asked before the restart, not by what
+    // the other call's return left the session holding.
+    expect(await Promise.all(calls)).toEqual(order.map(name => called(name === CONSUL_NAME ? 'consul_list' : 'yapi_get_interface')))
+    // One connection was started for both, and the tool that did not change kept its registration.
+    expect(sdk.clients).toHaveLength(2)
+    expect(h.native(who, CONSUL_NAME)).toBe(consul)
+    expect(h.names(who)).toEqual([CONSUL_NAME])
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([liveYapi, CONSUL])
+  }
+
+  it('lets calls that wake one server together each run by what was asked before the restart', async () => {
+    // The unchanged tool returns first and withdraws the changed one.
+    await concurrentWake([CONSUL_NAME, YAPI_NAME])
+  })
+
+  it('lets calls that wake one server together each run by what was asked before the restart, the other way round', async () => {
+    // The changed tool returns first, then the unchanged one.
+    await concurrentWake([YAPI_NAME, CONSUL_NAME])
+  })
+
+  it('does not write a discovery back to a catalogue that was cleared while the server was starting', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, BOTH_CUE)
+    const hold = gate()
+    const call = h.native(who, YAPI_NAME).call({}, { signal: signal() })
+    await h.waitForAcquire(1)
+    await drain()
+    expect(h.catalog.size).toBe(1)
+    h.catalog.clear()
+    hold.open()
+
+    expect(await call).toEqual(called('yapi_get_interface'))
+    expect(h.catalog.size).toBe(0)
+    expect(h.names(who)).toEqual(bothNames)
+  })
+
+  it('does not write the restarted server\u2019s listing back to a catalogue that was cleared while it was starting', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    publish([liveYapi, CONSUL])
+    const hold = gate()
+    const call = h.native(who, YAPI_NAME).call({}, { signal: signal() })
+    await h.waitForAcquire(2)
+    await drain()
+    h.catalog.clear()
+    hold.open()
+
+    expect(await call).toEqual(called('yapi_get_interface'))
+    // The catalogue stays empty; the session itself moved with the server.
+    expect(h.catalog.size).toBe(0)
+    expect(h.names(who)).toEqual(bothNames)
+    expect(h.native(who, YAPI_NAME).description).toBe('live wording')
+  })
+
+  it('keeps a catalogue cleared during another session\u2019s load empty, and still moves the sleeping session', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    publish([liveYapi, CONSUL])
+    const hold = gate()
+    const load = h.run('mcp_load', { server: 'alpha' }, h.agent('agent-2'))
+    await h.waitForAcquire(2)
+    await drain()
+    h.catalog.clear()
+    hold.open()
+
+    expect(await load).toMatchObject({ total: 2, loaded: 2 })
+    expect(h.catalog.size).toBe(0)
+    expect(h.native(who, YAPI_NAME).description).toBe('live wording')
+  })
+
+  it('stops the server that was starting for a session which unloaded meanwhile, and refuses the call', async () => {
+    const { h, keepRunning } = sleeping()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    keepRunning()
+    const hold = gate()
+    const call = h.native(who, YAPI_NAME).call({}, { signal: signal() })
+    await h.waitForAcquire(2)
+    await drain()
+    // The unload does not wait for the server that is starting.
+    expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: true, stopped: true })
+    expect(h.names(who)).toEqual([])
+    hold.open()
+
+    await expect(call).rejects.toThrow(/no longer loaded/)
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    // The process started for a session that is gone is stopped as soon as it is up.
+    expect(sdk.clients[1]?.closed).toBe(1)
+    expect(h.names(who)).toEqual([])
+  })
+
+  it('stops the server that was starting when the plugin was disposed meanwhile, and refuses the call', async () => {
+    const { h, keepRunning } = sleeping()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    keepRunning()
+    const hold = gate()
+    const call = h.native(who, YAPI_NAME).call({}, { signal: signal() })
+    await h.waitForAcquire(2)
+    await drain()
+    // Disposal does not wait for the server that is starting either.
+    await h.registration.dispose()
+    hold.open()
+
+    await expect(call).rejects.toThrow(/no longer loaded/)
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    expect(sdk.clients[1]?.closed).toBe(1)
+  })
+
+  it('stops the server a call was starting when the same session unloads in the same turn', async () => {
+    const { h, keepRunning } = sleeping()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    keepRunning()
+    const hold = gate()
+    // One turn, nothing awaited between them: the call asks the pool for the
+    // server before the unload hands the session's claim back.
+    const call = h.native(who, YAPI_NAME).call({}, { signal: signal() })
+    const unload = h.run('mcp_unload', { server: 'alpha' }, who)
+    expect(await unload).toEqual({ server: 'alpha', released: true, stopped: true })
+    hold.open()
+
+    await expect(call).rejects.toThrow(/no longer loaded/)
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    expect(sdk.clients[1]?.closed).toBe(1)
+  })
+
+  it('keeps the server running for a session that loaded it while another was unloading, and refuses only that one', async () => {
+    const { h, keepRunning } = sleeping()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    const second = h.agent('agent-2')
+    await h.run('mcp_load', { server: 'alpha' }, first)
+    await sleep()
+    keepRunning()
+    const hold = gate()
+    const call = h.native(first, YAPI_NAME).call({}, { signal: signal() })
+    await h.waitForAcquire(2)
+    await drain()
+    expect(await h.run('mcp_unload', { server: 'alpha' }, first)).toEqual({ server: 'alpha', released: true, stopped: true })
+    const load = h.run('mcp_load', { server: 'alpha' }, second)
+    // The second session has asked the pool for the server, behind the same gate.
+    await h.waitForAcquire(3)
+    await drain()
+    hold.open()
+
+    await expect(call).rejects.toThrow(/no longer loaded/)
+    expect(await load).toMatchObject({ total: 2, loaded: 2 })
+    // The process was started for the second session, so it keeps running ...
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.closed).toBe(0)
+    expect(h.names(second)).toEqual(bothNames)
+    expect(await h.native(second, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    // ... until that session lets go of it too.
+    expect(await h.run('mcp_unload', { server: 'alpha' }, second)).toEqual({ server: 'alpha', released: true, stopped: true })
+    expect(sdk.clients[1]?.closed).toBe(1)
+  })
+
+  it('refuses only the session that unloaded while the server was starting for two', async () => {
+    const { h, keepRunning } = sleeping()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    const second = h.agent('agent-2')
+    await h.run('mcp_load', { server: 'alpha' }, first)
+    await h.run('mcp_load', { server: 'alpha' }, second)
+    await sleep()
+    keepRunning()
+    publish([liveYapi, CONSUL])
+    const hold = gate()
+    const call = h.native(first, YAPI_NAME).call({}, { signal: signal() })
+    await h.waitForAcquire(3)
+    await drain()
+    expect(await h.run('mcp_unload', { server: 'alpha' }, first)).toEqual({ server: 'alpha', released: true, stopped: false })
+    hold.open()
+
+    await expect(call).rejects.toThrow(/no longer loaded/)
+    // The session that still holds the server is on the connection that runs
+    // now, with what that one publishes.
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.closed).toBe(0)
+    expect(h.native(second, YAPI_NAME).description).toBe('live wording')
+    expect(await h.native(second, CONSUL_NAME).call({}, { signal: signal() })).toEqual(called('consul_list'))
+    // It is told when that connection ends, which it would not be had it been left on the one that slept.
+    sdk.clients[1]?.onclose?.()
+    expect(h.names(second)).toEqual([])
+  })
+
+  it('refuses a call through a handle whose session unloaded, without starting the server', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    // A server that went to sleep is one a call would have to start again.
+    await sleep()
+    const slept = h.native(who, YAPI_NAME)
+    // A registered tool that was never called has started nothing yet.
+    const other = h.agent('agent-2')
+    h.claim(other, YAPI_CUE)
+    const uncalled = h.native(other, YAPI_NAME)
+    expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: true, stopped: true })
+    expect(await h.run('mcp_unload', { server: 'alpha' }, other)).toEqual({ server: 'alpha', released: true, stopped: false })
+
+    const asked = h.acquires()
+    for (const stale of [slept, uncalled]) {
+      await expect(stale.call({}, { signal: signal() })).rejects.toThrow(/no longer loaded/)
+    }
+    // Neither handle asked the pool for anything, so no server was started for a session that is gone.
+    expect(h.acquires()).toBe(asked)
+    expect(sdk.clients).toHaveLength(1)
+  })
+
+  it('refuses a call through a handle left over from a disposed plugin, without starting the server', async () => {
+    const h = harness({ lifecycle: () => idle })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    await sleep()
+    const slept = h.native(who, YAPI_NAME)
+    const other = h.agent('agent-2')
+    h.claim(other, YAPI_CUE)
+    const uncalled = h.native(other, YAPI_NAME)
+    await h.registration.dispose()
+
+    const asked = h.acquires()
+    for (const stale of [slept, uncalled]) {
+      await expect(stale.call({}, { signal: signal() })).rejects.toThrow(/no longer loaded/)
+    }
+    expect(h.acquires()).toBe(asked)
+    expect(sdk.clients).toHaveLength(1)
+  })
+
+  /** Load the whole of `alpha`, let it sleep, and say what the server publishes when it next starts. */
+  const loadedAndSleeping = async (): Promise<{ h: ReturnType<typeof harness>; who: FakeAgent; consul: NativeDefinition }> => {
+    const { h } = sleeping()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    const consul = h.native(who, CONSUL_NAME)
+    await sleep()
+    publish([liveYapi, CONSUL])
+    return { h, who, consul }
+  }
+
+  it('keeps the catalogue and the registrations when the server cannot be started again, and says why', async () => {
+    const { h, who, consul } = await loadedAndSleeping()
+    sdk.connectError = 'ECONNREFUSED'
+
+    await expect(h.native(who, YAPI_NAME).call({}, { signal: signal() })).rejects.toThrow(/ECONNREFUSED/)
+    // The client that could not connect is closed, and nothing else changed.
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.closed).toBe(1)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([YAPI, CONSUL])
+    expect(h.names(who)).toEqual(bothNames)
+    expect(h.native(who, CONSUL_NAME)).toBe(consul)
+
+    // The next call starts the server again, and that time it is refreshed.
+    sdk.connectError = undefined
+    expect(await h.native(who, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(sdk.clients).toHaveLength(3)
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([liveYapi, CONSUL])
+    expect(h.native(who, YAPI_NAME).description).toBe('live wording')
+  })
+
+  it('keeps them when the server starts again but cannot list its tools', async () => {
+    const { h, who, consul } = await loadedAndSleeping()
+    sdk.listError = 'listing failed'
+
+    await expect(h.native(who, YAPI_NAME).call({}, { signal: signal() })).rejects.toThrow(/listing failed/)
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.closed).toBe(1)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([YAPI, CONSUL])
+    expect(h.names(who)).toEqual(bothNames)
+    expect(h.native(who, CONSUL_NAME)).toBe(consul)
+
+    sdk.listError = undefined
+    expect(await h.native(who, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([liveYapi, CONSUL])
+  })
+
+  it('empties the record of a server that starts again with no tool left', async () => {
+    const { h, who } = await loadedAndSleeping()
+    publish([])
+
+    await expect(h.native(who, YAPI_NAME).call({}, { signal: signal() })).rejects.toThrow(/no longer/)
+    expect(h.names(who)).toEqual([])
+    // An empty listing is a listing too: the record stays, with nothing in it.
+    expect(h.catalog.size).toBe(1)
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([])
+  })
+
+  it('refreshes only the server that was started, leaving the other rows alone', async () => {
+    const h = harness({ rows: ['alpha', 'beta'], lifecycle: () => idle })
+    publish([YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    // An earlier discovery of another server, as a search would have left it.
+    h.catalog.remember(configOf('beta'), { tools: [CONSUL], truncated: false })
+    await sleep()
+    publish([liveYapi])
+
+    expect(await h.native(who, YAPI_NAME).call({}, { signal: signal() })).toEqual(called('yapi_get_interface'))
+    expect(h.catalog.peek(configOf('alpha'))?.tools).toEqual([liveYapi])
+    expect(h.catalog.peek(configOf('beta'))?.tools).toEqual([CONSUL])
+    expect(h.catalog.size).toBe(2)
+    // Only `alpha` was ever connected: twice, for the load and the restart.
+    expect(sdk.clients).toHaveLength(2)
   })
 })

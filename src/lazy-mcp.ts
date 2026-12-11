@@ -762,6 +762,10 @@ export function registerMcpTools(
    * definitions and no connection: nothing is started until the session calls
    * one of them. Calls that arrive while the first connection is opening share
    * it, so a session claims a server once however many of its calls overlap.
+   * The server may only have been asleep — stopped by its row's own policy
+   * with the sessions' claims kept — in which case the sessions still on the
+   * sleeping connection are moved to the one that replaces it
+   * ({@link followReplacedConnection}).
    * @param view - the session's view of one row.
    * @returns the connection the view calls.
    * @throws the connection's own error when the server cannot be started, or
@@ -770,11 +774,22 @@ export function registerMcpTools(
   const ensureConnected = async (view: LoadedView): Promise<PooledConnection> => {
     if (view.connection !== undefined) return view.connection
     view.connecting ??= (async (): Promise<PooledConnection> => {
-      const live = await pool.acquire(view.poolKey, view.config)
-      // Claimed before any further work, under a token unique to this
-      // connection, for the reason a load claims before it registers.
+      // Read before the connection is asked for: a catalogue cleared while
+      // the server starts must not have this discovery written back into it.
+      const epoch = catalog.epoch
+      // Claimed inside the acquire itself, under a token unique to this
+      // connection: no release of an older claim can land between the two.
       const claimId = `${view.agentId}\u0000${(claimSerial += 1)}`
-      pool.claim(view.poolKey, live, claimId)
+      const live = await pool.acquire(view.poolKey, view.config, claimId)
+      // The pool refuses a connection that is closed by the time it answers.
+      // This covers one that closed on the way back to a slower caller.
+      if (live.closed) {
+        await pool.release(live, claimId)
+        throw new Error(`the connection to "${view.serverName}" is already closed`)
+      }
+      // Before this view is checked on: the sessions on the connection this
+      // one replaced follow the server whether or not this one is still theirs.
+      const replaced = followReplacedConnection(live, epoch)
       // The session may have unloaded the view while the server was starting.
       if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
         await pool.release(live, claimId)
@@ -782,21 +797,18 @@ export function registerMcpTools(
       }
       view.connection = live
       view.claimId = claimId
-      remember(view.rowKey, {
-        tools: live.tools,
-        truncated: live.truncated,
-        ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
-      }, view.config, catalog.epoch)
-      // The server's own listing replaces the catalogue's copy, and what the
-      // session may call is that listing under the rules and the subset its
-      // registrations were built for. Everything from here to the return is
-      // synchronous: nothing can widen or unload the view in between.
-      const cached = view.tools
-      const selection = admittedTools(live.tools, view.filter, view.admits, policyNow())
-      view.tools = selection.visible
-      view.hidden = selection.hidden
-      view.truncated = live.truncated
-      followLiveListing(view, cached, selection.admitted)
+      // A replaced connection already wrote the listing for every view that
+      // shares its claim set, this one included.
+      if (!replaced) {
+        remember(view.rowKey, {
+          tools: live.tools,
+          truncated: live.truncated,
+          ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
+        }, view.config, epoch)
+      }
+      // Everything from here to the return is synchronous: nothing can widen
+      // or unload the view in between.
+      reconcileLiveListing(view, live)
       // A view left with nothing registered stays: a later load takes the
       // server's other tools on this same connection.
       return live
@@ -825,20 +837,24 @@ export function registerMcpTools(
   }
 
   /**
-   * Bring a view's registrations in line with what its server just listed,
-   * at the connection a proactive view opens on its first call.
+   * Bring a view's registrations in line with what its server just listed.
    *
-   * Those registrations were built from the catalogue, which may be older
-   * than the server. A tool the listing no longer has, or whose new
-   * description or annotations keep it out, is withdrawn; one the server now
-   * describes differently is registered again from what it says now. A tool
-   * described the same way keeps the registration it has: a step holds the
-   * tools it saw by identity, so one replaced needlessly would not be found
-   * by the step that opened the connection. Nothing is added — the view's
-   * own subset decides. A changed tool whose new definition the registry
-   * refuses stays withdrawn, and the step that opened the connection still
-   * runs its own call on the definition it saw.
-   * @param view - the view that was just connected.
+   * A proactive view's registrations were built from the catalogue, and a
+   * loaded view's from the listing its connection read when it last started;
+   * either may be older than the server. A tool the listing no longer has, or
+   * whose new description or annotations keep it out, is withdrawn; one the
+   * server now describes differently is registered again from what it says
+   * now. A tool described the same way keeps the registration it has: a step
+   * holds the tools it saw by identity, so one replaced needlessly would not
+   * be found by the step that opened the connection. What is added is what
+   * the view admits and does not hold yet — nothing for a view that holds all
+   * it asked for, and the tools the server gained for one that took the whole
+   * of it. That is how a server that had no tool to offer, and has some now,
+   * is registered at all: its view holds nothing, so nothing of its own could
+   * have been what started it. A changed tool whose new definition the
+   * registry refuses stays withdrawn, and the step that opened the connection
+   * still runs its own call on the definition it saw.
+   * @param view - the view that was just connected, or moved to a new connection.
    * @param cached - the listing its registrations were built from.
    * @param admitted - what the live listing leaves callable for this view.
    */
@@ -848,7 +864,10 @@ export function registerMcpTools(
     admitted: readonly LazyTool[],
   ): void => {
     // A proxy view has nothing registered; without the adapter nothing can be.
-    if (view.carrier === 'proxy' || adapter === undefined || view.definitions.size === 0) return
+    if (view.carrier === 'proxy' || adapter === undefined) return
+    // Nothing held and nothing to register: a view of a server that still
+    // publishes no tool it admits.
+    if (view.definitions.size === 0 && admitted.length === 0) return
     const agent = agents.get(view.agentId)
     const registry = agent?.ctx.get('tools') as ToolRegistry | undefined
     if (agent === undefined || registry === undefined) return
@@ -885,24 +904,102 @@ export function registerMcpTools(
   }
 
   /**
+   * Bring one view's tools in line with the listing its connection read.
+   *
+   * The rule of a first connection, applied again wherever the view ends up
+   * on a connection it did not follow yet: the server's own listing replaces
+   * the catalogue's copy, and what the session may call is that listing under
+   * the rules and the subset its registrations were built for. Nothing is
+   * awaited, so nothing can widen or unload the view in between.
+   * @param view - the view that holds `live`.
+   * @param live - the connection whose listing the view follows.
+   */
+  const reconcileLiveListing = (view: LoadedView, live: PooledConnection): void => {
+    const cached = view.tools
+    const selection = admittedTools(live.tools, view.filter, view.admits, policyNow())
+    view.tools = selection.visible
+    view.hidden = selection.hidden
+    view.truncated = live.truncated
+    followLiveListing(view, cached, selection.admitted)
+  }
+
+  /**
+   * Move every session still on the connection a new one replaced to the new
+   * one, and bring each in line with what the server listed when it started.
+   *
+   * A server the pool stopped on purpose is started again by whichever call
+   * or load needs it next, and the connection that replaces it takes over its
+   * claim set. The sessions that shared the stopped connection share that set,
+   * so they are found by it — and the listing the new connection read at
+   * startup is the server's current one for all of them, whether or not it
+   * was their call that started it. The catalogue is written once for them
+   * all, under the epoch read before the connection was requested, so a
+   * catalogue cleared while the server was starting stays empty. Each view is
+   * moved before it is brought in line: a registration its registry refuses
+   * is then counted against the connection that is running, and what the
+   * server announces on that connection later on reaches the session.
+   * @param live - the connection just acquired.
+   * @param epoch - the catalogue epoch read before `live` was asked for.
+   * @returns whether a view was moved, which is also whether the catalogue
+   *   was written for the view that acquired the connection.
+   */
+  const followReplacedConnection = (live: PooledConnection, epoch: number): boolean => {
+    // A registration that is disposed, or a connection that is already
+    // closed, has nothing to say to a view or to the catalogue.
+    if (disposed || live.closed) return false
+    const replaced: LoadedView[] = []
+    for (const perAgent of views.values()) {
+      for (const holder of perAgent.values()) {
+        if (holder.connection !== undefined && holder.connection !== live && holder.connection.claims === live.claims) {
+          replaced.push(holder)
+        }
+      }
+    }
+    if (replaced.length === 0) return false
+    // One claim set belongs to one row and one connection config, so every
+    // view that shares it stands for one and the same discovery.
+    const head = replaced[0]!
+    remember(head.rowKey, {
+      tools: live.tools,
+      truncated: live.truncated,
+      ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
+    }, head.config, epoch)
+    for (const holder of replaced) {
+      holder.connection = live
+      reconcileLiveListing(holder, live)
+    }
+    return true
+  }
+
+  /**
    * Run one upstream tool call for a session's view, on a connection that is
    * running.
    *
    * The pool may have stopped the server on purpose — the row asks for a stop
    * after a quiet period or after every call — so a call on a connection the
    * view already held asks for the live one again, and starts the server again
-   * when it is down. A connection the line above has just opened is current
-   * by construction and is used as it is. Every session still naming the
-   * connection that was replaced is moved to the new one: they share one
-   * claim set, and their later release has to close the process that is
-   * running rather than one that already stopped.
+   * when it is down. A view that holds no connection yet is connected here,
+   * and the connection that just opened is current by construction. A view
+   * that already held one requests the live one with nothing awaited in
+   * between, so an unload in the same turn comes after the request: the
+   * server started for this call is then stopped again as soon as it is up,
+   * rather than left running for nobody.
+   *
+   * Whether the view holds a listing newer than this call is whether the
+   * connection was replaced. A call that started the server again, or
+   * connected the view, is judged by what the session had asked for before —
+   * as a first connection is — so it still runs on the definition its step
+   * saw, and a tool the server stopped offering is refused and never sent.
+   * That holds for calls that woke the server together: the one that returned
+   * first may already have withdrawn a tool the registry would not register
+   * again, and the others are not judged by what it left the session holding.
    * @param view - the session's live view of one row.
    * @param name - the tool's upstream name.
    * @param args - the arguments to send.
    * @param signal - the caller's cancellation signal.
    * @returns the raw MCP result.
-   * @throws when the server's own listing, read at the first connection,
-   *   no longer offers the tool to this session.
+   * @throws when the server's own listing, read at the connection, no longer
+   *   offers the tool to this session.
    */
   const callUpstream = async (
     view: LoadedView,
@@ -910,34 +1007,39 @@ export function registerMcpTools(
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> => {
+    // A handle outlives the view it was registered for: the session may have
+    // unloaded the server since, or the plugin been disposed. Such a call is
+    // refused here, before anything could start a server for nobody.
+    if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
+      throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
+    }
     const held = view.connection
-    // What the session had asked for before the connection. A first
-    // connection follows the server's listing, which withdraws a tool the
-    // registry would not register again: this call still runs on the
-    // definition its step saw, so it is judged by what was asked before.
+    // What the session had asked for before the connection. The listing a
+    // connection follows may withdraw a tool the registry would not register
+    // again: this call still runs on the definition its step saw, so it is
+    // judged by what was asked before.
     const asked = view.admits
-    const opened = await ensureConnected(view)
-    let live = opened
-    if (held !== undefined) {
+    let live: PooledConnection
+    if (held === undefined) {
+      live = await ensureConnected(view)
+    } else {
+      // Nothing is awaited from the check above to the request below.
+      const epoch = catalog.epoch
       live = await pool.acquire(view.poolKey, view.config)
-      if (live !== view.connection) {
-        // The pointer that is replaced here is captured first: `view` is one of
-        // the holders below, and moving it before the walk would leave every
-        // other session that shared the stopped connection on the dead one.
-        const previous = view.connection
-        for (const perAgent of views.values()) {
-          for (const holder of perAgent.values()) {
-            if (holder.connection === previous) holder.connection = live
-          }
-        }
-      }
+      // Every session on the connection this one replaced, this one included.
+      followReplacedConnection(live, epoch)
+    }
+    // The session may have unloaded the view while the server was starting.
+    if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
+      throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
     }
     // A registration may be older than the server: a proactive one is built
     // from the catalogue. Whether the tool is this session's to call is
-    // decided by what the view holds now, never by the name alone. A tool the
-    // server no longer lists, or that keeps out under the rules now, is in
-    // neither: it is refused on the first connection too.
-    const callable = held === undefined
+    // decided by what the view holds, never by the name alone. On a connection
+    // that was replaced the listing is newer than this call, so the view's
+    // tools are taken under what was asked at the time; on one that stayed,
+    // the session may call what it holds now.
+    const callable = live !== held
       ? view.tools.filter(tool => asked === undefined || asked(tool))
       : admittedOf(view)
     if (!callable.some(tool => tool.name === name)) {
@@ -1663,18 +1765,29 @@ export function registerMcpTools(
       // the server's listing, so what this connection already discovered is what
       // the catalogue remembers for it.
       const epoch = catalog.epoch
-      const connection = await pool.acquire(key, config)
-      // Claim before any further work, under a token unique to this load: a
+      // Claimed inside the acquire itself, under a token unique to this load: a
       // connection no claim holds can be closed under it by any release, and a
       // token-per-load keeps the count right even when one session loads the
       // same server twice in parallel. Every exit below releases this token.
       const claimId = `${agent.id}\u0000${(claimSerial += 1)}`
-      pool.claim(key, connection, claimId)
-      remember(row.key, {
-        tools: connection.tools,
-        truncated: connection.truncated,
-        ...connection.ttlMs === undefined ? {} : { ttlMs: connection.ttlMs },
-      }, config, epoch)
+      const connection = await pool.acquire(key, config, claimId)
+      // The pool refuses a connection that is closed by the time it answers.
+      // This covers one that closed on the way back to a slower caller.
+      if (connection.closed) {
+        await pool.release(connection, claimId)
+        throw new Error(`the connection to "${serverName}" is already closed`)
+      }
+      // A load that found the server asleep started it again: the sessions
+      // still on the sleeping connection are moved to this one first, whether
+      // or not this load goes on to keep a view.
+      const replaced = followReplacedConnection(connection, epoch)
+      if (!replaced) {
+        remember(row.key, {
+          tools: connection.tools,
+          truncated: connection.truncated,
+          ...connection.ttlMs === undefined ? {} : { ttlMs: connection.ttlMs },
+        }, config, epoch)
+      }
       const selection = admittedTools(connection.tools, filter, narrowing, policy)
       // A narrowing that admits nothing must not leave a view behind: an empty
       // view would answer every later call for that server with an empty tool

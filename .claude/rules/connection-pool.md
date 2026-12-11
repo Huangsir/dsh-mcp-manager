@@ -6,7 +6,7 @@ paths:
   - "src/mcp-carrier.ts"
 ---
 
-> 覆盖：宿主级常驻池的去重键、claim 引用计数、`mcp_unload` 三分支返回值、存活语义、**stdio 连接的自动关闭（空闲超时 / 即用即停 / 常驻）**、**传输层掉线的感知与恢复**与凭据纪律，以及「按需工具注册不要放 preset 作用域」的实测坑。何时读：改池、常驻/释放语义、自动关闭策略、掉线恢复、模式切换时的连接回收，或排查「重复起子进程 / 连接不释放 / 进程到期不退 / 崩溃后工具永久失效」时。
+> 覆盖：宿主级常驻池的去重键、claim 引用计数、`mcp_unload` 三分支返回值、存活语义、**stdio 连接的自动关闭（空闲超时 / 即用即停 / 常驻）**、**传输层掉线的感知与恢复**、**服务器重启后把会话与工具目录同步到新连接（D61）**与凭据纪律，以及「按需工具注册不要放 preset 作用域」的实测坑。何时读：改池、常驻/释放语义、自动关闭策略、掉线恢复、重启后的工具同步、模式切换时的连接回收，或排查「重复起子进程 / 连接不释放 / 进程到期不退 / 崩溃后工具永久失效」时。
 
 # 按需连接池(src/mcp-pool.ts)
 
@@ -17,9 +17,14 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
 
 - `mcp_load` 命中已有条目直接复用(不重连):`native` 载体在这个 agent 的 tools 上重建**这一代**注册,
   `proxy` 载体按会话保留 `tools` / `hidden` 视图。
-- claim 在 `acquire` 之后**立刻**取下,所有错误路径释放同一令牌:不存在"零 claim 窗口";`release` 只结算
+- **认领在 `acquire` 里原子完成**(2026-12-11,D61):`ensureConnected` 与 `mcp_load` 先生成 `claimId`,再调
+  `pool.acquire(key, config, claimId)`(内部接口,`src/index.ts` 与 `package.json` 都不导出)。池在自己的串行段里把它加进
+  `claims`(命中的是进行中的打开,就记进 `pendingClaims`,打开返回后的同步段再合并),所以既没有"零 claim 窗口",也没有
+  `acquire` 与 `claim` 之间的空窗。两参 `acquire` 与 `claim` 仍可用:`callUpstream` 就用两参(它已经持有 claim)。
+  所有错误路径释放同一令牌;`release` 只结算
   它真正拿过的令牌——释放一个从未 claim 的令牌什么都不关,不会砍掉别人正在装载的连接;`claim` 拒绝已关闭
-  的连接,死连接不得登记回池。
+  的连接,死连接不得登记回池;带 `claimId` 的 `acquire` 拿到已关闭的连接时先释放这个令牌再抛 `already closed`,
+  两处调用点在它返回后各留一道同样的 `closed` 检查(挡住"返回途中才关掉"的那一条)。
 - 同一会话对同一台服务器的并行 `mcp_load` 收敛为一个视图:先完成者保留,后完成者撤销自己的注册与令牌、
   对先到视图做 widen,不会互相覆盖。
 - `mcp_unload` 只释放**调用方那个视图**的 claim 令牌,结果是三个字段:`released=false`(本会话没加载过)/
@@ -62,8 +67,10 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
   定时器(`per-call` 就是静默期 0)。**计时从上一次调用结束(或打开)起算。**
 - **调用必须走 `pool.callTool(connection, request, signal)`**,不要自己拿 `connection.client.callTool`:前者维护
   `inFlight`、清掉并重排定时器、把取消信号传下去,并在串行队列**之外**执行(同一连接上的调用可以并发)。
-  调用前后连接可能已经被停掉并在池里换了一条,所以 `lazy-mcp.ts` 的 `callUpstream` **每次调用都先
-  `pool.acquire`**,拿到当前那条,再把指向旧连接的视图改指向新的;`nativeDefinitions(...)` 因此收的是调用回调
+  调用前后连接可能已经被停掉并在池里换了一条,所以 `lazy-mcp.ts` 的 `callUpstream` 对**已经持有连接的视图**每次调用
+  都先用两参 `pool.acquire` 拿当前那条(从入口的视图存活检查到请求入队之间零 `await`,同一轮的 `mcp_unload` 排在它后面),
+  再经 `followReplacedConnection` 把仍指向旧连接的**所有会话视图**改指向新的(见下面「重启后的同步」);
+  `nativeDefinitions(...)` 因此收的是调用回调
   (`invoke`),不是连接。
 - **主动关闭不夺走 claim**:定时器到点时若 `claims.size === 0` 就 `close`(移出池);否则只 `connection.dispose()`,
   **条目留着**,连接呈休眠(`closed` 为真、`lost` 为假)。下一次 `acquire` 发现条目里的连接已结束且不是丢失,就把它的
@@ -71,10 +78,22 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
   (`Activity.slot`),也不会把服务器再拉起来。这次重启**失败**时条目回退成那条休眠连接,claim 仍留在表里(D53):
   否则下次成功启用的连接拿不到这些 claim,那些会话的 `release` 永远关不掉它。这是**主动关闭**,不算 D23 的丢失:
   不警告、不撤回视图、不重试。
+- **重启进行中最后一条 claim 被释放**(会话在服务器启动期间卸载,2026-12-11,D61):`release` 只给这次打开标上
+  `reclaim` 并**立即返回**,不等打开(等就死锁);打开返回后若没有新的 `claimId` 认领,当场关闭并返回一条已关闭的连接,
+  所以常驻策略下也不会留下一个没人用的进程。并发的新 claim 无论先后都不会被误关;打开失败不污染旧的 `claims`。
+- **重启后的同步(2026-12-11,D61)**:插件经 `pool.acquire` 启动服务器的三处(`callUpstream`、`ensureConnected`、
+  `mcp_load` 新建视图)拿到连接后都调 `lazy-mcp.ts` 的 `followReplacedConnection(live, epoch)`。它按新连接继承的
+  **同一个 `claims` Set** 找出仍指向被替代旧连接的会话视图,用 `acquire` **之前**读到的 `catalog.epoch` 把启动时读到的
+  列表写进目录一次,再逐个视图**先换连接指针、后**按「首次连接」的规则校对(说法没变的保留注册、变了的替换、服务器
+  已不提供的撤掉;整台加载的补登记新增的工具,窄加载的不扩大)。不多连一次,不二次 `tools/list`;目录的 SQLite 落盘
+  仍是异步的。`followReplacedConnection` 在 `disposed` 或 `live.closed` 时直接返回,不碰任何视图或目录。连接被替换过的
+  调用(`live !== held`)按**调用前**的 `asked` 判定,不会被先返回的那笔并发调用收窄后的结果误拒。
+  已加载但休眠的视图上再 `mcp_load`(翻页、加宽)不唤醒服务器,所以不触发这次同步。
 - **策略是活的**:`ConnectionOpener.lifecycle?(key, config)` 在 `settle` 里被调,`index.ts` 把它接到
   `readSettings().lifecycle`,所以提交设置不需要重建注册;`commit()` 末尾调 `pool.reconcilePolicies()`,已打开的连接
   立刻按新策略重算(常驻 → 空闲超时,老连接也开始计时)。
-- **已定取舍**:`per-call` 下 `mcp_load` 一返回进程就停;重开沿用视图加载时的配置,不追溯;重开后不强制刷新各会话的工具集。
+- **已定取舍**:`per-call` 下 `mcp_load` 一返回进程就停;重开沿用视图加载时的配置,不追溯;重开后按「首次连接」的同一规则
+  刷新目录,并把所有还指着休眠连接的会话同步到新连接(2026-12-11 起,D61;此前是「不强制刷新各会话的工具集」)。
 - **定时器要清**:`close` 与 `dispose` 都清 `idleTimer`(`tests/mcp-pool.spec.ts` 的「leaves no timer behind」守着);
   `callTool` 开始时清、结束时重排。新增结束连接的路径时照样清,否则池销毁后还会残留一个回调。
 

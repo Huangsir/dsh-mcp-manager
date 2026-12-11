@@ -200,16 +200,22 @@ function harness(options: {
   )
   changed = connection => { registration.toolsChanged(connection) }
   lost = connection => { registration.connectionLost(connection) }
-  const exec = { agent: { id: 'agent-1', ctx: agentCtx } }
-  const run = async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> => {
+  /**
+   * Run one on-demand tool as one session. Two sessions of one harness share
+   * the pool, as sessions of one host do, which is what lets a second session
+   * be the one that starts a sleeping server again.
+   */
+  const runAs = async (agentId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> => {
     const definition = definitions.get(name)
     if (definition === undefined) throw new Error(`tool "${name}" is not registered`)
-    return await definition.execute(args, { ...exec, signal })
+    return await definition.execute(args, { agent: { id: agentId, ctx: agentCtx }, signal })
   }
+  const run = (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> =>
+    runAs('agent-1', name, args, signal)
   /** One native definition the way the harness adapter built it. */
   const native = (name: string): { call(args: Record<string, unknown>, execution: { signal: AbortSignal }): Promise<unknown> } | undefined =>
     definitions.get(name) as never
-  return { run, native, registered: () => [...definitions.keys()], catalog }
+  return { run, runAs, native, registered: () => [...definitions.keys()], catalog }
 }
 
 beforeEach(() => {
@@ -798,6 +804,68 @@ describe('stdio auto-close through the on-demand tools', () => {
     const unloaded = await h.run('mcp_unload', { server: 'alpha' })
     expect(unloaded).toEqual({ server: 'alpha', released: true, stopped: true })
     expect(sdk.clients).toHaveLength(1)
+  })
+
+  it('refreshes the catalogue and the session from the listing the restart reads', async () => {
+    setToolPages([tools('a', 'b')])
+    const h = harness({ mode: 'lazy', lifecycle: idle })
+    await h.run('mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    // Upgraded while it was down: `b` is gone and `c` is new.
+    setToolPages([tools('a', 'c')])
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'c'])
+    // The session holds what the server offers now: `b` is no longer its tool
+    // to call, so the call is refused before anything is sent, and `c` — which
+    // came in with the whole server the session took — is called.
+    await expect(h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} })).rejects.toThrow(/exposes no tool "b"/)
+    expect(sdk.clients[1]?.calls).toEqual([{ name: 'a', arguments: {} }])
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'c', arguments: {} })).toMatchObject({ text: 'called c' })
+    expect(sdk.clients).toHaveLength(2)
+  })
+
+  it('refreshes the catalogue first when the call that wakes the server asks for a tool it no longer has', async () => {
+    setToolPages([tools('a', 'b')])
+    const h = harness({ mode: 'lazy', lifecycle: idle })
+    await h.run('mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    setToolPages([tools('a', 'c')])
+    await expect(h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} })).rejects.toThrow(/no longer/)
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'c'])
+    expect(sdk.clients).toHaveLength(2)
+    expect(sdk.clients[1]?.calls).toEqual([])
+  })
+
+  it('moves a session that let the server sleep to the one another session starts', async () => {
+    setToolPages([tools('a', 'b')])
+    const h = harness({ mode: 'lazy', lifecycle: idle })
+    await h.runAs('agent-1', 'mcp_load', { server: 'alpha' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    setToolPages([tools('a', 'c')])
+    expect(await h.runAs('agent-2', 'mcp_load', { server: 'alpha' })).toMatchObject({ total: 2, loaded: 2 })
+    expect(sdk.clients).toHaveLength(2)
+    // The first session was told nothing, yet `b` is no longer its tool to
+    // call — refused before anything is sent — and `c` is.
+    await expect(h.runAs('agent-1', 'mcp_call', { server: 'alpha', tool: 'b', arguments: {} }))
+      .rejects.toThrow(/exposes no tool "b"/)
+    expect(sdk.clients[1]?.calls).toEqual([])
+    expect(await h.runAs('agent-1', 'mcp_call', { server: 'alpha', tool: 'c', arguments: {} })).toMatchObject({ text: 'called c' })
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'c'])
+  })
+
+  it('does not start a sleeping server for a load on a view the session already holds', async () => {
+    setToolPages([tools('a', 'b')])
+    const h = harness({ mode: 'lazy', lifecycle: idle, policy: { pageSize: 1 } })
+    const first = await h.run('mcp_load', { server: 'alpha' })
+    expect(first.nextCursor).toBeDefined()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sdk.clients[0]?.closed).toBe(1)
+    // Turning a page, and asking for the whole server, read what the session already holds.
+    const next = await h.run('mcp_load', { server: 'alpha', cursor: first.nextCursor })
+    expect(next.tools.map(tool => tool.name)).toEqual(['b'])
+    await h.run('mcp_load', { server: 'alpha' })
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.closed).toBe(1)
   })
 })
 

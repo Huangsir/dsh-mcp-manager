@@ -138,7 +138,8 @@ paths:
    同样到不了。两种情况都照常连接与列举,行渲染成不可点的 `.toolRowStatic`(没有勾选框、没有「全选/全不选」、没有计数),
    提示句分别是 `mcp.form.toolsGlobal` / `mcp.form.toolsEager`,保存不写规则。**不要**用禁用的勾选框表达只读。
    **名册每行显示工具数**(`data-mcp-tools`,与服务器名同一行):数字只来自 Host 已有的记录 —— 会话为同一行、
-   同一配置打开过的连接(`pool.listingOf`)或工具目录(`catalog.peek`),**读名册绝不为凑数字去连服务器**;
+   同一配置打开过的连接(`pool.listingOf`)或工具目录(`catalog.peek`),**读名册绝不为凑数字去连服务器**
+   (保存后的后台读取另算,见第 14 条);
    没有记录时显示「工具数未读取」(不显示成 0),没读完的显示「{n}+ 个工具」,悬停说明(`mcp.row.tools.hint`)
    讲数字从哪来。
 12. **JSON 文档的校验结果是字段自己的,不是表单的**(2026-10-16 第六轮,见 D31):`JSON 配置` 读不出来（不能解析，
@@ -158,6 +159,19 @@ paths:
    「工具检索」「加载与列出」「工具注解与安全」三组)和 `McpEditor`;`describes = shownMode !== 'eager'` 传给
    `McpRow`。**边界**:因权限用不了的(没有可写 Include 时的「全局」选项、整页不可用)仍置灰并给原因,见第 5 条 ——
    那是「暂时没权限」,不是「这一档用不上」。
+14. **保存后在后台读一次工具列表**(2026-12-11,见 D61)。`McpEditor` 只在**这一行的全部写入成功后**调 `onSaved(listing?)`:
+    新增保存,或编辑后「名称 + 规范化连接配置」与打开窗口时不同(`normalizedConnectionKey`,按**嵌套数组**比较,
+    `args` / `cwd` / `env` 的字段边界不会撞;`env` / `headers` 按键排序;省略空字段、键序不同、`http` / `sse` /
+    `streamable-http` 互换都不算变化),才带 `listing`,原样保存不带。读不到原配置(含 `command` / `url` 为空的未配置行)
+    时没有基线,视为变了。`McpSection.finishEditor` **同步**关窗、弹保存提示、重读名册并递增 `catalogVersion`,然后才在
+    后台读:先 `readMcpToolsCache`(读缓存本身失败按「没有记录」算),命中(含 0 个工具)或页面已卸载就结束;没命中才
+    `listMcpTools`。保存与关窗不等它。**读到不额外提示**:重读名册(这一行的工具数)并再递增 `catalogVersion`,隐藏但
+    仍挂载的 `McpOptimizeSection` 据此重读 `catalogState()` 的两个总数(所以它多了一个可选的 `catalogVersion` 属性)。
+    失败弹 `mcp.notice.toolsFailed`,原因经 `src/client/failure-reason.ts` 的 `failureReason` **优先取 Remote 错误的
+    `.reason`**(与编辑器里探测失败的文案共用这一个函数;`McpSection` 其它操作用的 `failureText` 不动),并且**只提示
+    最近一次保存的那一回**:之后又保存了别的行(`saveListingRun` 变了)或页面已卸载,晚到的**失败**不再提示;成功只是
+    重读名册与目录汇总,读的是当时的现状,照常做。**不要**把读取挪进保存请求里等它返回(保存会变慢),**不要**改成每次
+    保存都读(已有有效记录就跳过是用户确认的),**不要**为此把 `McpOptimizeSection` 在隐藏时卸载。「全部加载」下同样执行。
 
 ### 界面规范与状态反馈(src/client/McpSection.module.css、src/client/config-issues.ts)
 

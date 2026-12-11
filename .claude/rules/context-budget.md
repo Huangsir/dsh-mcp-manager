@@ -79,6 +79,7 @@ what they do without loading a server, and call \`mcp_load\` …`。
   也会冒出两个同名勾选框。目录记录不再按 2000 个工具校验(存储的 32 MiB 字节上限保留)。
 - **全部工具目录进 SQLite**：stdio 与 HTTP/SSE 统一以工具公开定义 + SHA-256配置摘要存入宿主 home/cache 下 profile 隔离的 catalog.sqlite（摘要只含该行声明的配置，**不含宿主 `process.env` / `process.cwd()`**，否则重启换环境就会长出同名重复记录）。不读旧JSON、不双写、不保留云端memory-only流程。探测成功须 await flush；配置声明单独保存，失败探测不挡保存。
 - **新鲜度只有服务器声明**：删除catalogTtlMs设置、默认值、范围、控件和文案。本地stdio不按时间过期；HTTP有ttlMs时按该值过期、下一次检索限并发重新发现（即使searchIndex关闭）；HTTP无TTL长期保留。显式refreshCatalog 对**每一行**重新发现：本地 stdio 也刷，进程只为这一次列举而起、读完即关（D55；此前「刷新不启动本地进程」的承诺已取消）。通知list_changed依旧invalidate对应数据库记录；clear全部目录并await flush，epoch+DB generation防旧发现回写。
+- **记录什么时候写（2026-12-11，D61）**：四个来源——① **保存配置后**，页面在后台先 `readMcpToolsCache`，同一配置已有记录（含 0 个工具）就跳过，没有才 `listMcpTools` 连一次、读完断开（保存与关窗不等它，详见 `settings-ui-and-spec.md` 第 14 条）；② **插件启动或重启某台服务器时**（`callUpstream` / `ensureConnected` / `mcp_load` 三处经 `pool.acquire`），`followReplacedConnection` 复用 `connectLazy` 启动时已读的列表更新内存目录，不额外连接、不二次列举，SQLite 落盘仍由 `persist()` 异步完成；③ 检索的冷发现；④ 设置页的「刷新」与工具页签。**运行时的写入在 `await pool.acquire` 之前读 `epoch`**（`McpCatalog.remember` 对不上代次就丢弃），所以等待期间被 `clear()` 的目录不会让旧发现写回。连接或列举失败时内存与磁盘都保持原样；读到空列表时记录保留、工具清空；列表读到了但 SQLite 写失败时内存已更新、`flush` 才报错，磁盘留着旧文件（本次不加事务）。
 - **`searchIndex` 只控制尚无目录的冷发现**（3并发、8秒预算）；关闭时仍允许刷新已知过期HTTP，未知服务器以pending返回。缓存必须先按当前允许行与连接摘要检索，不能从数据库恢复凭据或调用授权。
 - **收窄到空的加载不建立 mount。** `query` 没命中时返回空结果并关掉连接;`tool` 给的名字不存在时直接报错。
   否则会话会挂着一个空 mount,之后连"加载整台"都只能看到空列表(要 `mcp_unload` 才能恢复)。
