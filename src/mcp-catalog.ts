@@ -170,6 +170,24 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
   }
 
   /**
+   * Point one row key at the record of one exact config, without touching it.
+   *
+   * A record written by the settings page's listing, or restored from disk, has
+   * no row key of its own. An automatic refresh that leaves such a record alone
+   * must still bind the row: `invalidate` for a server that changed or died
+   * finds the record by that binding, and a record nothing points at would
+   * outlive the server it describes. Nothing is written and `fetchedAt` keeps
+   * its value; a record that is not there binds nothing.
+   */
+  bind(key: string, config: McpEntryConfig): void {
+    if (this.closed) return
+    const identity = catalogIdentity(config)
+    if (!this.records.has(identity)) return
+    this.bindings.set(key, identity)
+    this.trim()
+  }
+
+  /**
    * Whether an automatic refresh may leave one server's record alone.
    *
    * True when a record for this exact config is there, was written less than

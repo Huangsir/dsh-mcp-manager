@@ -218,6 +218,11 @@ function harness(options: {
   return { run, runAs, native, registered: () => [...definitions.keys()], catalog }
 }
 
+/** The connection config a row named `alpha` resolves to in this fake composition. */
+const alphaConfig: McpEntryConfig = {
+  transport: 'stdio', serverName: 'alpha', command: 'run-alpha', args: [], env: {}, cwd: '',
+}
+
 beforeEach(() => {
   sdk.pages.clear()
   sdk.clients.length = 0
@@ -906,6 +911,20 @@ describe('tools/list_changed', () => {
     expect(h.catalog.size).toBe(0)
   })
 
+  it('invalidates a recent record that no load has bound to its row yet', async () => {
+    setToolPages([tools('a')])
+    // What the settings page's own listing (or a restored catalogue) wrote: the
+    // record is there, but no row key points at it.
+    const h = harness({})
+    h.catalog.remember(alphaConfig, { tools: [{ name: 'old' }], truncated: false })
+    await h.run('mcp_load', { server: 'alpha' })
+    // Inside the automatic-refresh window the load leaves the record alone ...
+    expect(h.catalog.size).toBe(1)
+    await sdk.clients[0]?.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
+    // ... and the binding it did make is what lets the change clear it.
+    expect(h.catalog.size).toBe(0)
+  })
+
   it('ignores a notification it does not own', async () => {
     setToolPages([tools('a')])
     const h = harness({})
@@ -916,6 +935,16 @@ describe('tools/list_changed', () => {
 })
 
 describe('a connection whose transport ends on its own', () => {
+  it('clears a recent record that no load has bound, when the transport ends', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'dynamic' })
+    h.catalog.remember(alphaConfig, { tools: [{ name: 'old' }], truncated: false })
+    await h.run('mcp_load', { server: 'alpha' })
+    expect(h.catalog.size).toBe(1)
+    sdk.clients[0]?.onclose?.()
+    expect(h.catalog.size).toBe(0)
+  })
+
   it('withdraws the dead tools and starts a fresh process on the next load', async () => {
     setToolPages([tools('a')])
     const h = harness({ mode: 'dynamic' })

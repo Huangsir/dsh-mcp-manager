@@ -89,7 +89,7 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
   仍是异步的。`followReplacedConnection` 在 `disposed` 或 `live.closed` 时直接返回,不碰任何视图或目录。连接被替换过的
   调用(`live !== held`)按**调用前**的 `asked` 判定,不会被先返回的那笔并发调用收窄后的结果误拒。
   已加载但休眠的视图上再 `mcp_load`(翻页、加宽)不唤醒服务器,所以不触发这次同步。这次写目录受**自动刷新上限**约束:
-  同一台服务器十分钟内已经写过就跳过(见 `context-budget.md` 的「记录什么时候写」与 D61),会话照常同步到新连接。
+  同一台服务器十分钟内已经写过就跳过(见 `context-budget.md` 的「记录什么时候写」与 D61),跳过时仍把 rowKey 绑到那条记录,会话照常同步到新连接。
 - **策略是活的**:`ConnectionOpener.lifecycle?(key, config)` 在 `settle` 里被调,`index.ts` 把它接到
   `readSettings().lifecycle`,所以提交设置不需要重建注册;`commit()` 末尾调 `pool.reconcilePolicies()`,已打开的连接
   立刻按新策略重算(常驻 → 空闲超时,老连接也开始计时)。

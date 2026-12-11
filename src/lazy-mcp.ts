@@ -1353,7 +1353,14 @@ export function registerMcpTools(
    * window does not hold them back.
    */
   const remember = (key: string, discovery: McpDiscovery, config: McpEntryConfig, epoch: number): void => {
-    if (catalog.freshForAutoRefresh(config)) return
+    if (catalog.freshForAutoRefresh(config)) {
+      // The record stays as it is, but this row still has to point at it: a
+      // record the settings page wrote, or one restored from disk, carries no
+      // row key, and `invalidate` for a server that changed or died finds it by
+      // that binding alone.
+      catalog.bind(key, config)
+      return
+    }
     catalog.remember(config, discovery, key, Date.now(), epoch)
   }
 
