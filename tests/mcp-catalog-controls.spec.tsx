@@ -202,6 +202,45 @@ describe('MCP database catalogue controls', () => {
     expect(container.textContent).not.toContain(summary(2, 7))
   })
 
+  it('re-reads catalogue totals when catalogVersion increments, without interrupting an active refresh or clear', async () => {
+    const catalogState = vi.fn()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({ entries: [localEntry, remoteEntry, { ...localEntry, key: 'local:extra', tools: 5 }], total: 3 })
+    const face = await mount(props({ catalogState, catalogVersion: 0 } as Partial<McpOptimizeSectionProps>))
+    expect(container.textContent).toContain(summary(2, 7))
+    expect(catalogState).toHaveBeenCalledTimes(1)
+
+    await act(async () => { root!.render(<McpOptimizeSection {...face} {...{ catalogVersion: 1 }} />) })
+    expect(catalogState).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain(summary(3, 12))
+
+    const pendingRefresh = deferred<RefreshMcpCatalogResult>()
+    const refreshCatalog = vi.fn(() => pendingRefresh.promise)
+    const refreshFace = { ...face, refreshCatalog, catalogVersion: 1 } as McpOptimizeSectionProps
+    await act(async () => { root!.render(<McpOptimizeSection {...refreshFace} />) })
+    await act(async () => { button(refreshLabel()).click() })
+    expect(refreshCatalog).toHaveBeenCalledTimes(1)
+    const readsDuringRefresh = catalogState.mock.calls.length
+    await act(async () => { root!.render(<McpOptimizeSection {...refreshFace} {...{ catalogVersion: 2 }} />) })
+    expect(catalogState).toHaveBeenCalledTimes(readsDuringRefresh)
+    catalogState.mockResolvedValueOnce({ entries: [localEntry], total: 1 })
+    await act(async () => { pendingRefresh.resolve({ refreshed: 1, failed: [] }) })
+    expect(container.textContent).toContain(summary(1, 3))
+
+    const pendingClear = deferred<{ cleared: number }>()
+    const clearCatalog = vi.fn(() => pendingClear.promise)
+    const clearFace = { ...refreshFace, clearCatalog, catalogVersion: 2 } as McpOptimizeSectionProps
+    await act(async () => { root!.render(<McpOptimizeSection {...clearFace} />) })
+    await act(async () => { button(clearLabel()).click() })
+    expect(clearCatalog).toHaveBeenCalledTimes(1)
+    const readsDuringClear = catalogState.mock.calls.length
+    await act(async () => { root!.render(<McpOptimizeSection {...clearFace} {...{ catalogVersion: 3 }} />) })
+    expect(catalogState).toHaveBeenCalledTimes(readsDuringClear)
+    catalogState.mockResolvedValueOnce({ entries: [], total: 0 })
+    await act(async () => { pendingClear.resolve({ cleared: 1 }) })
+    expect(container.textContent).toContain(summary(0, 0))
+  })
+
   it('a row says only that it is saving, and that a save failed: never that one was saved', async () => {
     const setOptimize = vi.fn(async (_field: string, _value: unknown): Promise<void> => {})
     const first = deferred<void>()

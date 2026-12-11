@@ -14,7 +14,7 @@ import type {
   ReadMcpToolsCacheResult,
 } from '../types.ts'
 import { admits, parseMcpToolFilter } from '../mcp-tool-filter.ts'
-import { mcpEntryConfig } from '../mcp-config.ts'
+import { mcpEntryConfig, type McpEntryConfig } from '../mcp-config.ts'
 import { isBlockingConfigIssue, diagnoseMcpSpec } from '../mcp-diagnostics.ts'
 import { flattenSpec, parseSpecText, serverNameFromSpec } from '../mcp-spec.ts'
 import type { McpLifecyclePolicy } from '../mcp-lifecycle.ts'
@@ -25,6 +25,7 @@ import {
   type CredentialKind,
 } from './credential-fields.ts'
 import { formatMcpConfigIssues } from './config-issues.ts'
+import { failureReason } from './failure-reason.ts'
 import { McpLifecycleControl } from './McpLifecycleControl.tsx'
 import { McpTargetSelect, initialTarget } from './McpTargetSelect.tsx'
 import { MCP_READ_ONLY_REASON, type McpSectionKey } from './locales.ts'
@@ -126,8 +127,12 @@ interface McpEditorProps {
    * only after the row, its description, its tool rules, and its auto-close
    * policy all resolved, so a later write that fails keeps the dialog open with
    * its error instead of reporting a save that hid it.
+   *
+   * Passes a listing target when the row is new or its normalized connection
+   * configuration changed (or could not be read on open), so the section can
+   * fetch its tools asynchronously after closing the modal.
    */
-  readonly onSaved: () => void
+  readonly onSaved: (listing?: ListMcpToolsRequest) => void
 }
 
 /**
@@ -160,26 +165,38 @@ function specJson(describe: DescribeMcpResult | undefined): string {
 }
 
 /**
+ * Canonical in-memory comparison key for a normalized connection config.
+ *
+ * Uses nested arrays rather than flat concatenation so field boundaries
+ * (such as `args` vs `cwd`) cannot collide, and sorts `env`/`headers` entries
+ * by key so key order differences are ignored. Kept strictly in memory and
+ * never logged.
+ */
+function normalizedConnectionKey(config: McpEntryConfig): string {
+  if (config.transport === 'stdio') {
+    return JSON.stringify([
+      'stdio',
+      config.serverName,
+      config.command,
+      config.args,
+      config.cwd,
+      Object.entries(config.env).sort(([a], [b]) => a.localeCompare(b)),
+    ])
+  }
+  return JSON.stringify([
+    'streamable-http',
+    config.serverName,
+    config.url,
+    Object.entries(config.headers).sort(([a], [b]) => a.localeCompare(b)),
+  ])
+}
+
+/**
  * Whether two auto-close policies say the same thing, two absent ones included.
  * @param a - one policy, or undefined for "follow the default".
  * @param b - the other policy, or undefined for "follow the default".
  * @returns whether a save would store nothing new.
  */
-/**
- * The most specific thing a failed Remote call knows.
- *
- * A Host failure carries a generic message plus, when it has one, the reason
- * that actually says what happened (`spawn uvx ENOENT`, a refused connection).
- * The page's own sentence frames it; this picks the reason over the message.
- * @param cause - whatever the call rejected with.
- * @returns the reason when the Host sent one, else the message.
- */
-function failureReason(cause: unknown): string {
-  const reason = (cause as { reason?: unknown } | null | undefined)?.reason
-  if (typeof reason === 'string' && reason !== '') return reason
-  return cause instanceof Error ? cause.message : String(cause)
-}
-
 function sameLifecycle(a: McpLifecyclePolicy | undefined, b: McpLifecyclePolicy | undefined): boolean {
   return a === b || (a !== undefined && b !== undefined && a.mode === b.mode && a.idleTimeoutSec === b.idleTimeoutSec)
 }
@@ -343,6 +360,12 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
    * describes the row.
    */
   const listedFor = useRef<string | null>(null)
+  /**
+   * Normalized connection identity read when editing an existing row. Null in
+   * add mode or whenever the stored row could not be read or parsed on open,
+   * so saving treats the connection as changed and triggers a background read.
+   */
+  const openedKey = useRef<string | null>(null)
   /**
    * Which tool listing is the one on screen. A response that answers an older
    * request — the user moved to another row while one was in flight — must not
@@ -679,6 +702,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
     setToolsSource(null)
     setToolsTruncated(false)
     listedFor.current = null
+    openedKey.current = null
     // A listing still in flight belongs to whatever the dialog showed before
     // this open; retiring the run keeps its answer from landing here.
     toolsRun.current += 1
@@ -719,6 +743,13 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
         (described) => {
           if (!current) return
           const text = specJson(described)
+          const initialName = (described.serverName || server.serverName).trim()
+          try {
+            const parsed = parseSpecText(text, '')
+            openedKey.current = normalizedConnectionKey(mcpEntryConfig(parsed.spec, initialName))
+          } catch {
+            openedKey.current = null
+          }
           jsonBox.current = text
           setJson(text)
           // The credentials pane records the document it opened with, so a save
@@ -760,7 +791,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
       // roster read, which marks the row "not configured" and keeps it from
       // starting; blocking the save would make such a row impossible to author
       // from a browser even when the variable is set on the Host.
-      mcpEntryConfig(spec, serverName)
+      const entryConfig = mcpEntryConfig(spec, serverName)
       const configIssue = diagnoseMcpSpec(spec, {})
       const blocking = configIssue.filter(isBlockingConfigIssue)
       if (blocking.length > 0) throw new Error(formatMcpConfigIssues(blocking, t))
@@ -813,7 +844,11 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
         await onUpdateLifecycle(key, lifecycleChoice)
       }
       // Everything the save wrote went through; only now does the dialog close.
-      onSaved()
+      if (mode === 'add' || openedKey.current === null || normalizedConnectionKey(entryConfig) !== openedKey.current) {
+        onSaved({ spec, serverName })
+      } else {
+        onSaved()
+      }
     } catch (cause) {
       // Everything this catch reports is about the connection spec, so the pane
       // that holds the JSON box comes back into view: the message sits next to

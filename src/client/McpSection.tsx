@@ -24,10 +24,11 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboard
 import { Button, IconChevronDownOutlineRegular, Menu, SegmentedControl, SegmentedTabs, StateDot, Switch, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AddMcpRequest, DescribeMcpRequest, DescribeMcpResult, EditMcpRequest, McpRowReadOnly } from '../types.ts'
+import type { AddMcpRequest, DescribeMcpRequest, DescribeMcpResult, EditMcpRequest, ListMcpToolsRequest, McpRowReadOnly } from '../types.ts'
 import { parseMcpLifecycle } from '../mcp-lifecycle.ts'
 import { toolRuleEntries } from '../mcp-tool-filter.ts'
 import { formatMcpConfigIssues } from './config-issues.ts'
+import { failureReason } from './failure-reason.ts'
 import { McpEditor, type McpEditorMode, type McpEditorRequest, type McpEditorTab } from './McpEditor.tsx'
 import { McpLifecycleSection } from './McpLifecycleSection.tsx'
 import { McpOptimizeSection } from './McpOptimizeSection.tsx'
@@ -509,6 +510,16 @@ export function McpSection(props: McpSectionProps): ReactNode {
   const tabsId = useId()
   const [mcpView, setMcpView] = useState<McpView>({ status: 'loading' })
   const [mcpRequest, setMcpRequest] = useState(0)
+  /** Bumped after saves and background tool listings so the mounted Settings tab refreshes catalogue totals. */
+  const [catalogVersion, setCatalogVersion] = useState(0)
+  /** Mount guard so background post-save listings never update state or call listMcpTools after unmount. */
+  const mounted = useRef(true)
+  /** Token for the latest save; earlier saves' late failures are dropped while their successes still refresh counts. */
+  const saveListingRun = useRef(0)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [editor, setEditor] = useState<{ mode: McpEditorMode; server: McpServer | undefined; open: boolean }>({
     mode: 'add', server: undefined, open: false,
   })
@@ -811,12 +822,32 @@ export function McpSection(props: McpSectionProps): ReactNode {
     }
   }
 
-  /** Close the editor out after the save's every write resolved. */
-  const finishEditor = (): void => {
+  /**
+   * Close the editor out after the save's every write resolved, and if the
+   * connection is new or changed, read its tool listing in the background when
+   * no valid cache already exists.
+   */
+  const finishEditor = (listing?: ListMcpToolsRequest): void => {
     const mode = editor.mode
+    const run = ++saveListingRun.current
     setEditor({ mode, server: undefined, open: false })
     reportNotice(mode === 'add' ? t('mcp.notice.added') : t('mcp.notice.saved'))
     refreshMcps()
+    setCatalogVersion(value => value + 1)
+    if (listing === undefined) return
+    void (async () => {
+      const cached = await readMcpToolsCache(listing).catch(() => ({ cached: false as const, tools: [] }))
+      if (!mounted.current || cached.cached) return
+      try {
+        await listMcpTools(listing)
+        if (!mounted.current) return
+        refreshMcps()
+        setCatalogVersion(value => value + 1)
+      } catch (cause: unknown) {
+        if (!mounted.current || saveListingRun.current !== run) return
+        reportRefusal(t('mcp.notice.toolsFailed').replace('{reason}', failureReason(cause)))
+      }
+    })()
   }
 
   /**
@@ -1080,7 +1111,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
             once the page as that mode leaves it (a setting that cannot be used
             there is not shown). */}
         <McpLifecycleSection {...props} loading={shownMode} />
-        <McpOptimizeSection {...props} loading={shownMode} onCatalogChanged={refreshMcps} />
+        <McpOptimizeSection {...props} loading={shownMode} catalogVersion={catalogVersion} onCatalogChanged={refreshMcps} />
       </div>
       <McpEditor
         open={editor.open}

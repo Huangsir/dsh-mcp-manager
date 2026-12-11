@@ -53,6 +53,11 @@ export type McpOptimizeSectionProps =
      * just replaced.
      */
     readonly onCatalogChanged?: () => void
+    /**
+     * Incremented by the parent section after saving a server or finishing a
+     * background tool listing, so this mounted tab re-reads the catalogue totals.
+     */
+    readonly catalogVersion?: number
   }
 
 /** Localized `t` bound to this section's dictionary namespace. */
@@ -297,7 +302,7 @@ function ProactiveRow({ label, desc, value, disabled, state, onWrite, t }: {
 
 /** The MCP context-budget panel body. */
 export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
-  const { useMcpSettings, setOptimize, catalogState, refreshCatalog, clearCatalog, onCatalogChanged, t } = props
+  const { useMcpSettings, setOptimize, catalogState, refreshCatalog, clearCatalog, onCatalogChanged, catalogVersion, t } = props
   const state = useMcpSettings(snapshot => snapshot)
   // Under 全部加载 the Host mounts every server itself and none of the
   // on-demand tools exist, so no policy row here reaches a request. Such rows
@@ -369,7 +374,7 @@ export function McpOptimizeSection(props: McpOptimizeSectionProps): ReactNode {
       },
     )
     return () => { current = false }
-  }, [catalogState, t])
+  }, [catalogState, catalogVersion, t])
 
   const rowState = (field: string): RowState => rowStates[field] ?? 'idle'
   const rowProps = { disabled, t, onWrite: write }

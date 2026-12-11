@@ -61,7 +61,7 @@ function props(): EditorProps {
     globalWritable: true, globalCreatable: false, onEnableGlobal: vi.fn(async () => 'ready' as const),
     descriptionInitial: '', onUpdateDescription: vi.fn(async () => {}),
     toolRulesInitial: [], onUpdateTools: vi.fn(async () => {}), t,
-    onClose: vi.fn(), onSubmit: vi.fn(),
+    onClose: vi.fn(), onSubmit: vi.fn(), onSaved: vi.fn(),
     lifecycleDefault: MCP_LIFECYCLE_DEFAULTS, lifecycleOverride: undefined, loading: 'dynamic',
     onUpdateLifecycle: vi.fn(async () => {}),
   }
@@ -476,5 +476,203 @@ describe('where a new row starts: the global plane', () => {
     await mount({ presets: vi.fn(async () => presets), globalWritable: false, globalCreatable: false })
     expect(current.onEnableGlobal).not.toHaveBeenCalled()
     expect(scope().value).toBe('standard')
+  })
+})
+
+describe('post-save tool listing handoff', () => {
+  it('passes the saved spec and serverName to onSaved when adding a server', async () => {
+    await mount()
+    await configure(localSpec, 'fixture')
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: localSpec, serverName: 'fixture' })
+  })
+
+  it('calls onSaved with no listing when editing without changing the connection or only changing description', async () => {
+    await mount({ mode: 'edit', server: storedRow('preset'), descriptionInitial: 'before' })
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith()
+
+    vi.mocked(current.onSaved).mockClear()
+    await enter(t('mcp.form.description'), 'after')
+    await click(t('mcp.form.save'))
+    expect(current.onUpdateDescription).toHaveBeenCalledWith('preset:assistant:fixture', 'after')
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith()
+  })
+
+  it('treats omitted default fields, reordered env/headers keys, and http/sse aliases as unchanged', async () => {
+    const describedStdio: McpSpec = { type: 'stdio', command: 'node', args: [], env: { A: '1', B: '2' }, cwd: '' }
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: describedStdio, serverName: 'fixture', disabled: false,
+      })),
+    })
+    await enter(t('mcp.form.json'), JSON.stringify({ type: 'stdio', command: 'node', env: { B: '2', A: '1' } }))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith()
+
+    const describedHttp: McpSpec = { type: 'streamable-http', url: 'https://mcp.example.test/api', headers: { X: '1', Y: '2' } }
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: describedHttp, serverName: 'fixture', disabled: false,
+      })),
+    })
+    await enter(t('mcp.form.json'), JSON.stringify({ type: 'http', url: 'https://mcp.example.test/api', headers: { Y: '2', X: '1' } }))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith()
+
+    const describedEmptyHeaders: McpSpec = { type: 'streamable-http', url: 'https://mcp.example.test/api', headers: {} }
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: describedEmptyHeaders, serverName: 'fixture', disabled: false,
+      })),
+    })
+    await enter(t('mcp.form.json'), JSON.stringify({ type: 'sse', url: 'https://mcp.example.test/api' }))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith()
+  })
+
+  it('passes a listing when command, url, credential tab value, or serverName changes', async () => {
+    // command change
+    await mount({ mode: 'edit', server: storedRow('global') })
+    const nextCmd: McpSpec = { type: 'stdio', command: 'bun', args: ['fixture.mjs'] }
+    await enter(t('mcp.form.json'), JSON.stringify(nextCmd))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: nextCmd, serverName: 'fixture' })
+
+    // url change
+    const initialHttp: McpSpec = { type: 'streamable-http', url: 'https://old.example.test/mcp' }
+    const nextHttp: McpSpec = { type: 'streamable-http', url: 'https://new.example.test/mcp' }
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: initialHttp, serverName: 'fixture', disabled: false,
+      })),
+    })
+    await enter(t('mcp.form.json'), JSON.stringify(nextHttp))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: nextHttp, serverName: 'fixture' })
+
+    // credential edit via credentials tab
+    const withToken: McpSpec = { type: 'stdio', command: 'node', args: ['fixture.mjs'], env: { API_KEY: 'old' } }
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: withToken, serverName: 'fixture', disabled: false,
+      })),
+    })
+    await click(t('mcp.credential.tab'))
+    await enter('API_KEY', 'new-secret')
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledWith({
+      spec: { ...withToken, env: { API_KEY: 'new-secret' } },
+      serverName: 'fixture',
+    })
+
+    // serverName change
+    await mount({ mode: 'edit', server: storedRow('global') })
+    await enter(t('mcp.form.serverName'), 'renamed')
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: localSpec, serverName: 'renamed' })
+  })
+
+  it('detects field boundary changes between args and cwd', async () => {
+    const original: McpSpec = { type: 'stdio', command: 'node', args: ['/tmp'], cwd: '' }
+    const shifted: McpSpec = { type: 'stdio', command: 'node', args: [], cwd: '/tmp' }
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: original, serverName: 'fixture', disabled: false,
+      })),
+    })
+    await enter(t('mcp.form.json'), JSON.stringify(shifted))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: shifted, serverName: 'fixture' })
+  })
+
+  it.each([
+    ['stdio with empty command', { type: 'stdio', command: '' } as McpSpec, localSpec],
+    ['http with empty url', { type: 'streamable-http', url: '' } as McpSpec, { type: 'streamable-http', url: 'https://mcp.example.test/api' } as McpSpec],
+  ])('finishes loading an unconfigured row (%s) without stalling and triggers listing once completed', async (_label, broken, completed) => {
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'global' as const }, entryId: 'fixture', spec: broken, serverName: 'fixture', disabled: false,
+      })),
+    })
+    expect(container.textContent).not.toContain(t('mcp.loading'))
+    await enter(t('mcp.form.json'), JSON.stringify(completed))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: completed, serverName: 'fixture' })
+  })
+
+  it('triggers listing on save when describeMcp rejected on open', async () => {
+    await mount({
+      mode: 'edit',
+      server: storedRow('global'),
+      describeMcp: vi.fn(async () => { throw new Error('unreadable row') }),
+    })
+    expect(container.textContent).not.toContain(t('mcp.loading'))
+    await enter(t('mcp.form.json'), JSON.stringify(localSpec))
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).toHaveBeenCalledWith({ spec: localSpec, serverName: 'fixture' })
+  })
+
+  it('does not call onSaved when onSubmit or any follow-up write rejects', async () => {
+    await mount({ onSubmit: vi.fn(async () => { throw new Error('row refused') }) })
+    await configure(localSpec, 'fixture')
+    await click(t('mcp.form.save'))
+    expect(current.onSaved).not.toHaveBeenCalled()
+
+    await mount({ onUpdateDescription: vi.fn(async () => { throw new Error('desc refused') }) })
+    await configure(localSpec, 'fixture')
+    await enter(t('mcp.form.description'), 'new description')
+    await click(t('mcp.form.save'))
+    expect(current.onSubmit).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).not.toHaveBeenCalled()
+
+    await mount({
+      mode: 'edit',
+      server: storedRow('preset'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false,
+      })),
+      onUpdateTools: vi.fn(async () => { throw new Error('tools refused') }),
+    })
+    await click(t('mcp.form.tabTools'))
+    await click(t('mcp.form.save'))
+    expect(current.onSubmit).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).not.toHaveBeenCalled()
+
+    await mount({
+      mode: 'edit',
+      server: storedRow('preset'),
+      describeMcp: vi.fn(async () => ({
+        target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false,
+      })),
+      onUpdateLifecycle: vi.fn(async () => { throw new Error('lifecycle refused') }),
+    })
+    await click(t('opt.lifecycle.keepAlive'))
+    await click(t('mcp.form.save'))
+    expect(current.onSubmit).toHaveBeenCalledTimes(1)
+    expect(current.onSaved).not.toHaveBeenCalled()
   })
 })
