@@ -98,12 +98,15 @@ function setToolPages(chunks: LazyTool[][], ttlMs?: number): void {
  *   shares one across every registration generation.
  * @param options.lifecycle - the auto-close policy the pool reads for a
  *   connection; omitted, every server keeps running as before.
+ * @param options.descriptions - the row descriptions the settings hold, by
+ *   settings key; omitted, no row has one.
  */
 function harness(options: {
   rows?: readonly RowSpec[]
   mode?: 'dynamic' | 'lazy'
   policy?: Record<string, unknown>
   filters?: Record<string, unknown>
+  descriptions?: Record<string, string>
   catalog?: McpCatalog<LazyTool>
   http?: boolean
   lifecycle?: (key: PoolKey, config: McpEntryConfig) => McpLifecyclePolicy
@@ -191,7 +194,7 @@ function harness(options: {
         const value = options.filters?.[key]
         return value === undefined ? NO_TOOL_FILTER : parseMcpToolFilter(value)
       },
-      descriptionFor: () => undefined,
+      descriptionFor: key => options.descriptions?.[key],
       optimize: () => parseMcpOptimizeFlags(options.policy ?? {}),
     },
     pool,
@@ -604,6 +607,35 @@ describe('mcp_search', () => {
     setToolPages([tools('a')])
     expect(harness({}).registered()).toContain('mcp_search')
     expect(harness({ policy: { search: false } }).registered()).not.toContain('mcp_search')
+  })
+
+  it('lets a row description lift a tool the query alone does not find', async () => {
+    setToolPages([[
+      { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
+      { name: 'mysql_kill', description: '终止指定 MySQL 实例上正在运行的查询' },
+    ]])
+    const query = '帮我看看测试环境的表结构'
+    const descriptions = { 'global:alpha': '访问生产和测试环境中的 MySQL 数据库' }
+    const search = harness({ mode: 'dynamic', descriptions })
+    await search.run('mcp_load', { server: 'alpha' })
+    const result = await search.run('mcp_search', { query })
+    expect(result.hits.map(hit => hit.tool)).toContain('mysql_query')
+    // The load names its server, so it reads no description: a load by the
+    // same words takes in no tool, where the search found one.
+    const load = harness({ mode: 'dynamic', descriptions })
+    const loaded = await load.run('mcp_load', { server: 'alpha', query })
+    expect(loaded.tools).toEqual([])
+    expect(load.registered().filter(name => name.startsWith('mcp__alpha__'))).toEqual([])
+  })
+
+  it('keeps searching by the description when the search names its server', async () => {
+    setToolPages([[
+      { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
+    ]])
+    const h = harness({ rows: [{ serverName: 'alpha' }, { serverName: 'beta' }], descriptions: { 'global:alpha': '访问生产和测试环境中的 MySQL 数据库' } })
+    await h.run('mcp_load', { server: 'alpha' })
+    const result = await h.run('mcp_search', { query: '测试环境的表结构', server: 'alpha' })
+    expect(result.hits.map(hit => hit.tool)).toContain('mysql_query')
   })
 
   it('answers from what a load catalogued and names the servers it could not see', async () => {

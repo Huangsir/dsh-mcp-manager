@@ -16,7 +16,7 @@
 import type { LazyTool } from './mcp-carrier.ts'
 import type { McpEntryConfig } from './mcp-config.ts'
 import { applyAnnotationPolicy, type McpOptimizeFlags, type PolicyTool } from './mcp-optimize.ts'
-import { matchTools } from './mcp-search.ts'
+import { matchServerTools, type ServerToolGroup } from './mcp-search.ts'
 import { filterMcpTools, type McpToolFilter } from './mcp-tool-filter.ts'
 import { mcpToolPublicName } from './mcp-tool-name.ts'
 
@@ -54,6 +54,8 @@ export interface ProactiveServerCandidate {
   readonly config: McpEntryConfig
   readonly tools: readonly LazyTool[]
   readonly filter: McpToolFilter
+  /** The row description, which may lift this row's tools; absent when none. */
+  readonly description?: string
 }
 
 /** A cached tool a cue matched, together with the row it comes from. */
@@ -161,8 +163,9 @@ export function extractProactiveQuery(
  *
  * Every server is narrowed by its own rules and by the annotation policy
  * before the match, a tool name two servers share keeps its first server's
- * copy, and the policy's page size caps the result. No score threshold is
- * applied: the match ranks, it does not decide relevance.
+ * copy, and the policy's page size caps the result. A row description lifts
+ * its own tools (`matchServerTools`). No score threshold is applied: the
+ * match ranks, it does not decide relevance.
  * @param query - the recent conversation text.
  * @param servers - the servers this session may load, in priority order.
  * @param policy - the resolved policy.
@@ -174,16 +177,16 @@ export function selectProactiveTools(
   policy: McpOptimizeFlags,
 ): readonly ProactiveToolMatch[] {
   if (query.trim() === '') return []
-  const candidates: ProactiveToolMatch[] = []
   const seen = new Set<string>()
-  for (const server of servers) {
+  const groups: ServerToolGroup<ProactiveToolMatch>[] = servers.map(server => {
     const byRules = filterMcpTools(server.tools, server.filter).visible
     const visible = applyAnnotationPolicy(byRules, policy).visible
+    const tools: ProactiveToolMatch[] = []
     for (const tool of visible) {
       const publicName = mcpToolPublicName(server.serverName, tool.name)
       if (seen.has(publicName)) continue
       seen.add(publicName)
-      candidates.push({
+      tools.push({
         name: tool.name,
         ...(tool.title === undefined ? {} : { title: tool.title }),
         ...(tool.description === undefined ? {} : { description: tool.description }),
@@ -196,8 +199,9 @@ export function selectProactiveTools(
         tool,
       })
     }
-  }
-  return matchTools(candidates, query).slice(0, policy.pageSize)
+    return { tools, ...(server.description === undefined ? {} : { description: server.description }) }
+  })
+  return matchServerTools(groups, query).slice(0, policy.pageSize)
 }
 
 /**

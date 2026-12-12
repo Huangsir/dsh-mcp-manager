@@ -92,7 +92,7 @@ import {
   paginateTools,
   type McpOptimizeFlags,
 } from './mcp-optimize.ts'
-import { matchTools, toolMatchesQuery } from './mcp-search.ts'
+import { matchServerTools, matchTools, toolMatchesQuery, type ServerToolGroup } from './mcp-search.ts'
 import {
   carrierFor,
   addNativeTools,
@@ -648,6 +648,12 @@ export function registerMcpTools(
   external: ExternalMcpRegistry | undefined,
   catalog: McpCatalog<LazyTool>,
 ): McpToolRegistration {
+  /**
+   * One row's description as the user wrote it: the composition's own text
+   * when it carries one, the setting otherwise.
+   */
+  const descriptionOf = (row: McpRow): string | undefined =>
+    row.externalDescription ?? readers.descriptionFor(row.key)
   const tools = ctx.get('tools') as ToolRegistry | undefined
   if (tools === undefined || mode === 'eager') {
     return { dispose: async () => {}, refresh: async () => {}, toolsChanged: () => {}, connectionLost: () => {} }
@@ -1214,7 +1220,7 @@ export function registerMcpTools(
         : row.externalConfig === undefined ? 1_000_000 : 2_000_000
       return priority(a) - priority(b)
     }).map(row => {
-      const description = row.externalDescription ?? readers.descriptionFor(row.key)
+      const description = descriptionOf(row)
       return { name: row.serverName, ...(description === undefined ? {} : { description }) }
     }), onDemandMode, searchEnabled),
   })
@@ -1496,12 +1502,14 @@ export function registerMcpTools(
       const config = preparedConfigs.get(row.key)
       const entry = config === undefined ? undefined : catalog.peek(config)
       if (config === undefined || entry === undefined) continue
+      const description = descriptionOf(row)
       candidates.push({
         rowKey: row.key,
         serverName: row.serverName,
         config,
         tools: entry.tools,
         filter: readers.filterFor(row.key),
+        ...(description === undefined ? {} : { description }),
       })
     }
     const matches = selectProactiveTools(query, candidates, policy)
@@ -1600,10 +1608,11 @@ export function registerMcpTools(
       server: { type: 'string', required: true, description: 'The MCP server name to start, as listed in your system prompt.' },
       query: {
         type: 'string',
-        description: 'Only add tools that match this text, by the same matching `mcp_search` uses: a tool is added '
-          + 'when a word of the text occurs in its name, title, or description. An English word matches by its '
+        description: 'Only add tools that match this text: a tool is added '
+          + 'when a word of the text occurs in its own name, title, or description. An English word matches by its '
           + 'stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
-          + 'consecutive characters. '
+          + 'consecutive characters. The server\'s own description does not count here, so a tool that '
+          + '`mcp_search` found through it must be named in `tool` instead. '
           + 'Leave it out to add every tool the server is allowed to expose.',
       },
       tool: {
@@ -1921,7 +1930,9 @@ export function registerMcpTools(
     description:
       'Find MCP tools by what they do, across every server this session may load, without adding them to the '
       + 'session. Returns matching server/tool names with a one-line description; load the ones you need with '
-      + '`mcp_load`, which reports their argument schemas. Answers from tools already discovered; servers the '
+      + '`mcp_load({ server, tool })`, which reports their argument schemas. A hit that a server\'s own '
+      + 'description lifted may not answer to the same words in `mcp_load`\'s `query`: name it in `tool`. '
+      + 'Answers from tools already discovered; servers the '
       + 'Host has not catalogued are reported as not indexed.',
     parameters: {
       query: {
@@ -2083,9 +2094,10 @@ export function registerMcpTools(
       }
 
       // Every server's tools are ranked together, so the best match comes first
-      // whatever server holds it. Two equally relevant tools keep the order of
-      // the rows, and of the tools inside each row.
-      const admitted: (LazyTool & { readonly server: string })[] = []
+      // whatever server holds it. A row description lifts that row's own
+      // tools. Two equally relevant tools keep the order of the rows, and of
+      // the tools inside each row.
+      const groups: ServerToolGroup<LazyTool & { readonly server: string }>[] = []
       const pending: string[] = []
       let indexed = 0
       for (const row of rows) {
@@ -2096,11 +2108,11 @@ export function registerMcpTools(
         }
         indexed += 1
         const byRules = filterMcpTools(entry.tools, readers.filterFor(row.key)).visible
-        for (const tool of applyAnnotationPolicy(byRules, policy).visible) {
-          admitted.push({ ...tool, server: row.serverName })
-        }
+        const tools = applyAnnotationPolicy(byRules, policy).visible.map(tool => ({ ...tool, server: row.serverName }))
+        const description = descriptionOf(row)
+        groups.push({ tools, ...(description === undefined ? {} : { description }) })
       }
-      const hits: SearchHit[] = matchTools(admitted, query).map(tool => ({
+      const hits: SearchHit[] = matchServerTools(groups, query).map(tool => ({
         server: tool.server,
         tool: tool.name,
         ...tool.title === undefined ? {} : { title: tool.title },
@@ -2400,8 +2412,7 @@ function admittedOf(view: LoadedView): readonly LazyTool[] {
 }
 
 /** The annotation tokens a listing prints, as an optional result field. */
-function annotationTokens(tool: LazyTool, policy: McpOptimizeFlags): { readonly annotations?: string[] } {
-  const tokens = [...annotationSummary(tool, policy)]
+function annotationTokens(tool: LazyTool, policy: McpOptimizeFlags): { readonly annotations?: string[] } {  const tokens = [...annotationSummary(tool, policy)]
   return tokens.length === 0 ? {} : { annotations: tokens }
 }
 

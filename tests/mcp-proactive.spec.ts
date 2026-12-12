@@ -26,8 +26,9 @@ const makeServer = (
   serverName: string,
   tools: readonly LazyTool[],
   filter: McpToolFilter = NO_TOOL_FILTER,
+  description?: string,
 ): ProactiveServerCandidate =>
-  ({ rowKey, serverName, config: {} as McpEntryConfig, tools, filter })
+  ({ rowKey, serverName, config: {} as McpEntryConfig, tools, filter, ...(description === undefined ? {} : { description }) })
 
 const yapiServer = makeServer('global:yapi', 'yapi', [
   { name: 'yapi_get_interface', description: 'Get YApi interface definition by id' },
@@ -125,6 +126,23 @@ describe('selectProactiveTools', () => {
     // when the matching improves.
     const cnHits = selectProactiveTools('今天帮我看下项目进度', [yapi, other], MCP_OPTIMIZE_DEFAULTS)
     expect(cnHits.map(m => m.tool.name)).toContain('create_note')
+  })
+
+  it('lifts a tool by its row description when the cue only hits the description', () => {
+    const assets = makeServer('global:assets', 'assets', [
+      { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
+      { name: 'mysql_kill', description: '终止指定 MySQL 实例上正在运行的查询' },
+    ], NO_TOOL_FILTER, '访问生产和测试环境中的 MySQL 数据库')
+    const matches = selectProactiveTools('帮我看看测试环境的表结构', [assets], MCP_OPTIMIZE_DEFAULTS)
+    expect(matches.map(m => m.tool.name)).toContain('mysql_query')
+  })
+
+  it('reads a hidden tool neither for lifting nor for its name, so a rule keeps its tools out of the expansion', () => {
+    const assets = makeServer('global:assets', 'assets', [
+      { name: 'secret_sql_dump', description: 'Hidden by rule' },
+      { name: 'mysql_kill', description: '终止查询' },
+    ], parseMcpToolFilter(['!secret_sql_dump']), '测试环境的 MySQL 数据库')
+    expect(selectProactiveTools('看看测试环境的表', [assets], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
   })
 
   it('runs local selection over 309 tools synchronously and caps at pageSize', () => {
