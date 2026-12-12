@@ -2121,48 +2121,15 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 
 ## 2026-12-11 工具目录的两处自动刷新（D61）
 
-- 内容：设计见 `docs/superpowers/specs/2026-12-10-catalog-refresh-design.md`，计划见 `docs/superpowers/plans/2026-12-10-catalog-refresh.md`，分三步提交。
-  1. `12b0642`：保存配置后，页面在后台读一次工具列表。新增，或编辑改了名称 / 连接配置（含打开时读不到原配置）才读；同一配置已有记录（含 0 个工具）就跳过。读到只更新名册这一行的工具数和「设置」页签的目录汇总，读不到才提示，并且只提示最近一次保存的那一回。
-  2. `e813283`：连接池支持在取连接的同一串行步骤里认领（不再有 `acquire` 与 `claim` 之间的空窗），重启进行中最后一条认领被释放时当场回收新连接。
-  3. 本次提交：插件启动或重启某台服务器时（调用、首次连接、`mcp_load` 三处），用启动时读到的列表刷新这一台的目录，并按「首次连接」的规则把所有还指着休眠连接的会话同步过去。
-
-  规则与被否决的做法见 `design-decisions.md` 的 D61。
+- 内容：保存配置后，页面在后台读一次工具列表（新增，或改了名称 / 连接配置才读，同一配置十分钟内已有记录就跳过）；服务器被插件启动或重启时，用启动时读到的列表刷新这一台的目录，并把所有加载着它的会话同步过去；自动刷新每台服务器十分钟内最多一次；`mcp_load` 等待期注册被销毁时不再写目录、不再注册工具，认领恰好释放一次。设计见 `docs/superpowers/specs/2026-12-10-catalog-refresh-design.md`，规则与被否决的做法见 [design-decisions.md](design-decisions.md) 的 D61。涉及提交 `12b0642`、`e813283`、`7b140d0`、`dfcfa12`、`193bedf`。
 - 怎么验的：全部是 vitest 夹具，服务器由替身充当，没有连过真实服务器。
-  - 第 1 步：`tests/mcp-connection-probe.spec.tsx`（29 → 38 项）的「post-save tool listing handoff」——新增、原样编辑、省略默认字段 / 键序不同 / `http` 与 `sse` 别名、`command` / `url` / 凭据 / 服务器名变了、`args` 与 `cwd` 的字段边界、未配置的行、打开时 `describeMcp` 失败、后续写入失败时不交接；`tests/mcp-tool-count.spec.tsx`（3 → 11 项）的「async tool listing after saving a server」——不等读取就关窗、命中缓存就跳过（含空列表）、读缓存失败改为直接读、Remote 的 `.reason` 中英两种、连续保存只留最近一次的提示、卸载后丢弃、「全部加载」下照常执行；`tests/mcp-catalog-controls.spec.tsx`（20 → 21 项）——目录版本号变了就重读两个总数，不打断进行中的刷新或清空。
-  - 第 2 步：`tests/mcp-pool.spec.ts`（37 → 42 项）——认领与取连接之间没有空窗、重启进行中最后一条认领被释放时当场回收（常驻策略下也一样）、5 层异步包装下三种释放顺序都不会误关、重启失败不污染旧的认领、丢失的连接与无关的新连接互不影响、`retire` 不死锁。
-  - 第 3 步：`tests/mcp-proactive-runtime.spec.ts`（43 → 68 项）新增「a server that slept and was started again」25 项——重启后目录与各会话按新列表刷新；唤醒的那次调用要的工具已不存在时报错且不发上游；整台加载的会话补上新增的工具、窄加载的不扩大；起初 0 个工具或上次被清空的会话，由别的会话唤醒后恢复；三条唤醒路径（调用、已注册工具的首次调用、新会话的 `mcp_load`）都把休眠连接上的会话搬过去；并发唤醒的调用各自按调用前的范围判定；目录在服务器启动期间被清空时不写回；等待期会话卸载或插件销毁时服务器随即停下、调用被拒；旧句柄不拉起服务器；启动失败、列举失败时目录与注册保持原样；只刷新被启动的那一台。`tests/mcp-load.spec.ts`（51 → 55 项）在代理载体下补 4 项（刷新、已不提供的工具、跨会话搬移、已加载的休眠视图上再 `mcp_load` 不唤醒服务器）。
-- 先红后绿（第 3 步）：29 项新测试先在没有实现的代码上跑过——28 项失败、95 项通过，失败原因都是缺这个功能（重启后目录和会话还是旧的列表、等待期被卸载时报的是 `already closed`、清空目录后旧发现被写回、旧句柄把服务器拉起来）。实现完成后 123 项全过。其间有三处断言写得比计划细，按现有行为改正后又拿掉实现实跑，三处仍然失败：① 代理载体下的两处用例原以为已同步过的会话调一个被撤的工具会报「不再提供」，实际先被 `mcp_call` 自己的检查拦下，报的是 `exposes no tool … in this session`（分支之前就有的提示），改为断言这条提示，仍断言没有向上游发送；② 一处用整台 `mcp_load` 读「调不了的工具个数」，而整台加载会再试一次之前被拒的注册并报错（现有行为），改为带 `tool` 的、不扩大范围的加载。
-- 读数沿革：第 1 步之后 `pnpm test` **43 文件 / 574 项通过**，第 2 步之后 **43 文件 / 579 项通过**（第 3 步开工前的基线）。
-- 结果（第 3 步提交的状态上）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 608 项通过**（3.48 秒）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 通过，产物 `lib/index.mjs` SHA-256 `20f61fd75bfe418af28d7c055fd3d8b56ee68eb28dcedc22d55294e76ea709bc`（291537 字节），`lib/client.js` SHA-256 `b3fee5d7dbd4bc785b460aa6bdfba352ebf148ba054bf4d7407c7b2c03096614`（247971 字节，第 2、3 步没动浏览器包）。文档全部写完后把这四条命令在最终状态上又跑了一遍，结果相同（仍是 43 文件 / 608 项、退出码都是 0），两个产物逐字节不变。
+  - 保存后的读取与提示：`tests/mcp-connection-probe.spec.tsx` 的「post-save tool listing handoff」、`tests/mcp-tool-count.spec.tsx` 的「async tool listing after saving a server」、`tests/mcp-catalog-controls.spec.tsx`（目录版本号变了就重读）。
+  - 连接池的认领与回收：`tests/mcp-pool.spec.ts`（认领与取连接之间没有空窗、重启中最后一条认领释放时当场回收、多种释放顺序不误关、`retire` 不死锁）。
+  - 启动 / 重启后的同步：`tests/mcp-proactive-runtime.spec.ts` 的「a server that slept and was started again」、`tests/mcp-load.spec.ts`（含十分钟窗口内跳过写入后 `list_changed` 与断连仍能清掉旧目录的两项）。
+  - 新行为都是先在没有实现的代码上失败、实现后通过。
+- 结果（最终状态）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 618 项通过**；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0，产物与提交的 `lib/` 逐字节相同：`lib/index.mjs` SHA-256 `115a9de9e89945c58877757f9c4a44292e5b45a59bf5f73b53a58286f823784c`（293790 字节），`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`（248009 字节）。
 - 没有做的：
   - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
-  - 没有在真实 Harness 实例里跑过这三步（没装进任何实例）：保存后的后台读取和服务器重启后的同步都只有组件测试与夹具测试作证，没有对着真实 MCP 服务器或真实浏览器看过。
-  - 重启那一组用的是假时钟：空闲关闭靠推进假计时器触发，「同一轮里卸载」靠排空微任务模拟，不是真实宿主里的时序。
-  - 没有专门测的情形：列表读到了但 SQLite 写入失败（沿用现状，内存已更新、磁盘留旧文件，没有加事务）；「全部加载」下由宿主自己启动的服务器（插件不持有那条连接，不刷新）。
-
-## 2026-12-11 Neon 代码审查后的修复（D61 补充）
-
-- 内容：Neon 的独立代码审查结论是「修复后可交付，无严重问题」，要求修一项重要问题、改两处文档；随后用户又追加一条规则（自动刷新每台服务器十分钟内最多一次）。本次共三件事：
-  1. **重要问题**：`mcp_load` 新建视图的路径上，`await pool.acquire` 与 `await resolveAdapter()` 期间若发生注册销毁（切换加载模式、开关 `search`、重载插件），已销毁的注册仍会写目录、向存活会话注册僵尸工具，并把自己的认领留在池里（新实例管不到那条认领，进程一直挂着）。现在两处各查一次 `disposed`：第一处在写目录之前（释放这次 load 的认领、抛「不再为该会话加载」），第二处在注册之前（由已有的 `catch` 释放同一认领）；两处之后到发布视图之间没有 `await`，所以释放恰好一次。
-  2. **自动刷新上限**：每台服务器（同一连接配置）的目录记录十分钟内最多由自动刷新写一次，三处自动写入都走同一个 `remember` 辅助函数、判定只有一份 `McpCatalog.freshForAutoRefresh`；服务器自己声明过期（HTTP 的 TTL）的记录优先刷新；显式的「刷新」「测试连接」「清空缓存」不受限。页面保存后的读取改为 `cached && recent` 才跳过，`ReadMcpToolsCacheResult` 新增布尔字段 `recent`（宿主判定，不受浏览器时钟影响；`src/types.ts` 加字段，`src/client/index.ts` 直接从 `../types.ts` 取类型，无需另改）。
-  3. **文档两处客观错误**：`.claude/rules/testing-and-measurements.md` 里 `tests/mcp-proactive-runtime.spec.tsx` 改为 `.spec.ts`；设计稿第 3 行的状态不再写「功能代码与测试尚未实现」，改为已在 `feat/catalog-refresh` 实现、已按审查意见修复、待复核，结果见本节，未在真实宿主或浏览器实测。
-- 先红后绿（第 1 项）：`pnpm vitest run tests/mcp-proactive-runtime.spec.ts -t "disposed of while"` → **2 项失败 / 68 跳过**，两项都是「promise resolved … instead of rejecting」（加载居然成功）；实现后同命令 2 项通过，两个 spec 文件 125 项全过。
-- 先红后绿（第 2 项）：`pnpm vitest run tests/mcp-catalog.spec.ts tests/mcp-load.spec.ts tests/mcp-tool-count.spec.tsx` → **6 失败 / 77 通过**：4 项 `catalog.freshForAutoRefresh is not a function`；即用即停用例的第二笔调用又把目录写了一次（`expected 1796974612523 to be 1796974612522`）；页面用例在 `recent: false` 时没有重新读取（`expected "spy" to be called with arguments`）。实现后这 4 个 spec 文件 **153 项全过**。
-- 为让旧的断言仍然成立而改的夹具（意图不变，只把「记录已过窗口」造出来）：`tests/mcp-load.spec.ts` 三处「重启后目录与会话一起更新」的用例在休眠后又推进 600 秒；`tests/mcp-proactive-runtime.spec.ts` 重启组的 `sleep()` 由 60 秒改为 60 秒 + 10 分钟（注释写明同时关闭自动刷新窗口），12 项断言目录内容的用例因此仍观察得到那次写入；`tests/mcp-probe.spec.ts` 的缓存读取用例补上 `recent: true` 断言，未命中形状补 `recent: false`。
-- 结果（提交这一版的状态上）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 616 项通过**（608 + 8 项新测试，连跑两轮 3.2–3.7 秒）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，构建前后逐字节相同：`lib/index.mjs` SHA-256 `a3fcf5599338ecf140be586b81493ce9214af552227922fbf64d75051ab690b3`（293033 字节），`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`（248009 字节）。
-- 没有做的：`pnpm run test:harness` 未跑（默认宿主 checkout `../../deepseek-harness` 不存在）；三项改动都没有在真实 Harness 实例或真实浏览器里跑过；十分钟窗口的用例用假时钟或注入的 `now`，没有真实等待。
-
-## 2026-12-11 Neon 定向复核后的绑定修复（D61 补充二）
-
-- 内容：Neon 定向复核 `dfcfa12`，结论是「销毁检查闭合、十分钟规则主逻辑对」，但查出一处真回归：十分钟窗口内 `remember` 辅助函数直接返回，跳过了 `catalog.remember` 顺带做的 rowKey 绑定；而保存后的 `listMcpTools` 与宿主重启后的 `restore` 写记录时不带 rowKey。于是保存后十分钟内 `mcp_load` 启动这台服务器 → 目录里没有绑定 → 服务器随后 `tools/list_changed` 或进程断连时，`onToolsChanged` / `onConnectionLost` 调的 `catalog.invalidate(rowKey)` 查不到记录就返回，旧目录清不掉，`mcp_search` 与主动注册继续看到旧工具，重连后（仍在窗口内）也不会重写。修法：`McpCatalog.bind(key, config)` 只写绑定，不写盘、不动 `fetchedAt`，记录不存在就什么都不做；`remember` 命中窗口时先调它、再返回。没有新增定时器或 Remote。
-- 先红后绿：`pnpm vitest run tests/mcp-load.spec.ts -t "no load has bound"` → **2 失败 / 56 跳过**，两项都是 `expected 1 to be +0`（`list_changed` 与断连都没能清掉那条记录）；实现后同命令 2 项通过，该文件 **58 项全过**（56 + 2）。两条新用例都是先造出「目录里有记录、但没有 rowKey 绑定」，十分钟内 `mcp_load` 连上，再分别触发 `notifications/tools/list_changed` 与传输结束。
-- 文档：D61 里自动刷新的路径按实际写清（运行时三处走 `registerMcpTools` 的 `remember` 辅助函数；页面保存那一次不走它，是先看 `readMcpToolsCache` 回来的 `recent` 再决定要不要 `listMcpTools`），并记下跳过写入时补的绑定；设计稿状态与上一节里「通过 Neon 代码审查」的说法改为**已按审查意见修复、待复核**（下一节复核通过后设计稿已改为「可交付」）。
-- 结果（提交这一版的状态上）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 618 项通过**（616 + 2 项新测试，连跑两轮 3.3–3.5 秒）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，构建前后逐字节相同：`lib/index.mjs` SHA-256 `115a9de9e89945c58877757f9c4a44292e5b45a59bf5f73b53a58286f823784c`（293790 字节），`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`（248009 字节，浏览器半边本次未改）。
-- 没有做的：`pnpm run test:harness` 未跑（默认宿主 checkout `../../deepseek-harness` 不存在）；没有在真实 Harness 实例或真实浏览器里跑过。
-
-## 2026-12-11 Neon 定向复核通过（D61 收尾）
-
-- 内容：Neon 对整支分支做独立代码审查（两轮），又对两次修复各做一次定向复核；最后一次是对 `193bedf`（绑定修复）的复核，结论为**可交付**：绑定的含义与写入时机、`tools/list_changed` 与断连时的失效链路、是否引入新问题、文档描述是否与实际一致，四项全部关闭；改动范围只有 `src/mcp-catalog.ts`、`src/lazy-mcp.ts` 里那处调用、两个测试文件与文档，没有超出本次功能的改动。复核者自己跑过 `pnpm vitest run tests/mcp-load.spec.ts tests/mcp-catalog.spec.ts`，**73 项通过**。
-- 结果（`193bedf` 这一版的状态上，另由我本人独立复跑一次）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 618 项通过**；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，产物与提交中的 `lib/` 逐字节相同（`lib/index.mjs` SHA-256 `115a9de9e89945c58877757f9c4a44292e5b45a59bf5f73b53a58286f823784c`，293790 字节；`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`，248009 字节）；工作区干净。
-- 未采纳的两处小意见（都只关系文字，不影响行为）：目录提示语 `opt.group.catalog.hint` 没提「自动刷新十分钟一次」；额外一句措辞把本次审查的一项重要问题写成了「两处」。想清楚后有需要再改。
-- 仍未做的（与前面的记录一致）：`pnpm run test:harness` 未跑（默认宿主 checkout 不存在）；保存后后台读取、重启后同步、十分钟窗口这三项都没有在真实 Harness 实例或真实浏览器里跑过；列表读到但 SQLite 写入失败的情形沿用现状（内存已更新、磁盘留旧文件，没有加事务）。分支没有推送，也没有合入 `master` 或发版。
+  - 没有在真实 Harness 实例、真实浏览器或真实 MCP 服务器上跑过，只有夹具和组件测试作证。
+  - 十分钟窗口与重启时序用假时钟或注入的 `now`，没有真实等待。
+  - 列表读到但 SQLite 写入失败沿用现状（内存已更新、磁盘留旧文件，没有加事务）；「全部加载」下由宿主自己启动的服务器不刷新。
