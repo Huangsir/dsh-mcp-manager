@@ -21,6 +21,11 @@
  *   carry, a word in the name is worth more than one in the description, and
  *   a short text is worth more than a long one carrying the same word. The
  *   ranking is lexical and offline: no embedding, no network.
+ * - **A row description can lift its own tools (`matchServerTools`).** When the
+ *   query words a server row's description, the English words of that
+ *   description that the query itself does not carry, and that occur in a
+ *   visible tool's name, are scored as a half-weight expansion for that row's
+ *   tools only. `mcp_load(query)` reads no description: its server is named.
  *
  * This module is host-only. `mcp-optimize.ts` also feeds the browser bundle
  * (`MCP_OPTIMIZE_DEFAULTS`), so the search lives apart to keep its word lists
@@ -279,17 +284,36 @@ export function matchTools<T extends PolicyTool>(tools: readonly T[], query: str
   })
   const scored: { readonly tool: T; readonly index: number; readonly score: number }[] = []
   indexed.forEach(({ tool, entry }, index) => {
-    let score = 0
-    for (const { token, weight } of weighed) {
-      const occurrences = frequency(entry, token)
-      if (occurrences === 0) continue
-      score += weight * occurrences * (BM25_K1 + 1)
-        / (occurrences + BM25_K1 * (1 - BM25_B + BM25_B * entry.length / averageLength))
-    }
+    const score = scoreTokens(entry, weighed, averageLength)
     if (score > 0) scored.push({ tool, index, score })
   })
   scored.sort((left, right) => right.score - left.score || left.index - right.index)
   return scored.map(entry => entry.tool)
+}
+
+/**
+ * The BM25 score of one indexed text under weighted query tokens.
+ *
+ * BM25 adds up over the tokens, so a tool's query score and its expansion
+ * score can be taken separately on the same index and summed.
+ * @param entry - the indexed text.
+ * @param weighed - each token with how rare it is among the candidates.
+ * @param averageLength - the candidates' field-weighted average length.
+ * @returns the sum over the tokens the text carries, 0 when it carries none.
+ */
+function scoreTokens(
+  entry: ToolIndex,
+  weighed: readonly { readonly token: Token; readonly weight: number }[],
+  averageLength: number,
+): number {
+  let score = 0
+  for (const { token, weight } of weighed) {
+    const occurrences = frequency(entry, token)
+    if (occurrences === 0) continue
+    score += weight * occurrences * (BM25_K1 + 1)
+      / (occurrences + BM25_K1 * (1 - BM25_B + BM25_B * entry.length / averageLength))
+  }
+  return score
 }
 
 /**
@@ -306,4 +330,102 @@ export function toolMatchesQuery(tool: PolicyTool, query: string): boolean {
   if (tokens.length === 0) return false
   const indexed = indexTool(tool)
   return tokens.some(token => frequency(indexed, token) > 0)
+}
+
+/**
+ * One server row's visible tools, with the description its row carries.
+ */
+export interface ServerToolGroup<T extends PolicyTool> {
+  /** The row description as the user wrote it; absent when the row has none. */
+  readonly description?: string
+  /** The tools the row's rules and the annotation policy leave visible. */
+  readonly tools: readonly T[]
+}
+
+/** How much of its BM25 score a description word adds to a tool. */
+const DESCRIPTION_EXPANSION_WEIGHT = 0.5
+
+/** Letters and digits as one word, with no case split: `MySQL` stays `mysql`. */
+const UNSPLIT_WORD: RegExp = /[^\s\p{P}\p{S}\p{Script=Han}]+/gu
+
+/**
+ * The words a tool's name can be matched by: its identifier words, and each
+ * run of letters and digits as the user may have spelled it in a sentence.
+ * @param tool - the candidate tool.
+ * @returns the name's tokens, each distinct spelling once.
+ */
+function nameTokens(tool: PolicyTool): readonly Token[] {
+  const distinct = new Map<string, Token>()
+  for (const token of tokenize(tool.name)) distinct.set(token.text, token)
+  const spaced = tool.name.normalize('NFKC').toLowerCase()
+  for (const match of spaced.matchAll(UNSPLIT_WORD)) {
+    const word = match[0]
+    if (!STOP_WORDS.has(word) && !distinct.has(word)) distinct.set(word, { text: word, stem: stemmer(word) })
+  }
+  return [...distinct.values()]
+}
+
+/**
+ * Rank the tools of several server rows, letting a row description lift its
+ * own tools.
+ *
+ * Without a description that counts, this is {@link matchTools} over the same
+ * tools in the same order. A row whose description carries a query word is
+ * selected, and the English words of that description become an expansion
+ * when the query itself matches none of them and one of the row's visible
+ * tools carries the word: each tool then scores its query score plus
+ * {@link DESCRIPTION_EXPANSION_WEIGHT} times its expansion score, both taken
+ * on one index of every candidate so the two share their scale. An expansion
+ * never reaches another row, and the server's name is never read.
+ * @param groups - one entry per row, its visible tools in order.
+ * @param query - the model's query; blank keeps every tool.
+ * @returns the matching tools, most relevant first.
+ */
+export function matchServerTools<T extends PolicyTool>(
+  groups: readonly ServerToolGroup<T>[],
+  query: string,
+): readonly T[] {
+  const flat: { readonly tool: T; readonly group: number }[] = []
+  groups.forEach((group, index) => {
+    for (const tool of group.tools) flat.push({ tool, group: index })
+  })
+  if (isBlank(query)) return flat.map(entry => entry.tool)
+  const tokens = queryTokens(query)
+  if (tokens.length === 0 || flat.length === 0) return []
+  const indexed = flat.map(({ tool }) => indexTool(tool))
+  const averageLength = indexed.reduce((sum, entry) => sum + entry.length, 0) / indexed.length
+  if (averageLength === 0) return []
+  /** How rare one token is among every candidate. */
+  const weigh = (token: Token): number => {
+    const carriers = indexed.filter(entry => frequency(entry, token) > 0).length
+    return Math.log(1 + (indexed.length - carriers + 0.5) / (carriers + 0.5))
+  }
+  const weighings = tokens.map(token => ({ token, weight: weigh(token) }))
+  /** Each row's expansion words with their weight, empty for a row without one. */
+  const expansions: { readonly token: Token; readonly weight: number }[][] = groups.map(() => [])
+  const scored = indexed.map(entry => scoreTokens(entry, weighings, averageLength))
+  groups.forEach((group, index) => {
+    if (group.description === undefined || group.tools.length === 0) return
+    if (!queryTokens(group.description).some(token => tokens.some(query => tokenMatches(query, token)))) return
+    const names = group.tools.flatMap(tool => nameTokens(tool))
+    const texts = group.tools.map(tool => indexTool(tool))
+    const words = new Map<string, Token>()
+    for (const token of queryTokens(group.description)) {
+      if (!/[a-z]/.test(token.text)) continue
+      if (tokens.some(query => tokenMatches(query, token))) continue
+      // A word the row's own tools carry counts, by its name or by its text:
+      // `MySQL` is cut to `sql`, which only a tool's description may hold.
+      if (!names.some(name => tokenMatches(token, name)) && !texts.some(entry => frequency(entry, token) > 0)) continue
+      words.set(token.text, token)
+    }
+    expansions[index] = [...words.values()].map(token => ({ token, weight: weigh(token) }))
+  })
+  const total = scored.map((score, position) => {
+    const expansion = scoreTokens(indexed[position]!, expansions[flat[position]!.group]!, averageLength)
+    return { score: score + DESCRIPTION_EXPANSION_WEIGHT * expansion, position }
+  })
+  return total
+    .filter(entry => entry.score > 0)
+    .sort((left, right) => right.score - left.score || left.position - right.position)
+    .map(entry => flat[entry.position]!.tool)
 }

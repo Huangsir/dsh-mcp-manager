@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchTools, toolMatchesQuery } from '../src/mcp-search.ts'
+import { matchServerTools, matchTools, toolMatchesQuery, type ServerToolGroup } from '../src/mcp-search.ts'
 import type { PolicyTool } from '../src/mcp-optimize.ts'
 
 const tool = (name: string, extra: Partial<PolicyTool> = {}): PolicyTool => ({ name, ...extra })
@@ -175,5 +175,56 @@ describe('matchTools', () => {
     expect(toolMatchesQuery(tool('get_issue', { description: 'Fetch one' }), 'fetch')).toBe(true)
     expect(toolMatchesQuery(tool('get_issue'), 'fetch')).toBe(false)
     expect(toolMatchesQuery(tool('get_issue'), '')).toBe(true)
+  })
+})
+
+describe('matchServerTools', () => {
+  const group = (description: string | undefined, tools: PolicyTool[]): ServerToolGroup<PolicyTool> =>
+    ({ ...(description === undefined ? {} : { description }), tools })
+
+  it('lifts the tool whose name a description word matches, when the query only hits the description', () => {
+    const groups = [
+      group('访问生产和测试环境中的 MySQL、ClickHouse 数据库及数据表。', [
+        tool('mysql_query', { description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' }),
+        tool('clickhouse_query', { description: '查询指定 ClickHouse 实例的信息，确认列结构' }),
+        tool('mysql_kill', { description: '终止指定 MySQL 实例上正在运行的查询' }),
+      ]),
+      group(undefined, [tool('yapi_get_project', { description: '查看 YApi 项目详情：环境域名表' })]),
+    ]
+    const query = '帮我看看现在测试环境的表结构里，opr的测试环境，关于qianchuan，有哪些表'
+    expect(matchServerTools(groups, query).map(entry => entry.name)).toContain('mysql_query')
+    expect(matchTools(groups.flatMap(entry => entry.tools), query).map(entry => entry.name)).not.toContain('mysql_query')
+  })
+
+  it('keeps the result identical to matchTools when no description lifts a tool', () => {
+    const tools = [tool('get_issue', { description: 'Fetch one' }), tool('put_issue', { description: 'Store one' })]
+    for (const groups of [[group(undefined, tools)], [group('全是中文，没有英文词', tools)], [group('获取 issue', tools)]]) {
+      expect(matchServerTools(groups, 'issue').map(entry => entry.name)).toEqual(matchTools(tools, 'issue').map(entry => entry.name))
+    }
+  })
+
+  it('gives the expansion only to the row whose description was hit, never across rows', () => {
+    const groups = [
+      group('测试环境的 MySQL 数据库', [tool('mysql_query', { description: 'Run read-only SQL' })]),
+      group(undefined, [tool('mysql_kill', { description: '终止查询' })]),
+    ]
+    const names = matchServerTools(groups, '测试环境有哪些表').map(entry => entry.name)
+    expect(names).toEqual(['mysql_query'])
+  })
+
+  it('reads the words a tool name is cut into either way, so MySQL and mysql_query meet', () => {
+    const groups = [group('MySQL 用于测试环境', [tool('mysql_query', { description: 'Run read-only SQL' })])]
+    expect(matchServerTools(groups, '看看测试环境的表').map(entry => entry.name)).toEqual(['mysql_query'])
+  })
+
+  it('keeps blank and stop-word-only queries as matchTools reads them', () => {
+    const groups = [group('MySQL', [tool('mysql_query', { description: 'Run SQL' }), tool('other')])]
+    expect(matchServerTools(groups, '   ').map(entry => entry.name)).toEqual(['mysql_query', 'other'])
+    expect(matchServerTools(groups, 'the')).toEqual([])
+  })
+
+  it('skips a row whose visible tools are all filtered out', () => {
+    const groups = [group('测试环境的 MySQL', []), group(undefined, [tool('mysql_query', { description: 'Run SQL' })])]
+    expect(matchServerTools(groups, '看看测试环境的表')).toEqual([])
   })
 })
