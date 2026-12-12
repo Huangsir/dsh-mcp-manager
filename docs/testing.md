@@ -2133,3 +2133,17 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
   - 没有在真实 Harness 实例、真实浏览器或真实 MCP 服务器上跑过，只有夹具和组件测试作证。
   - 十分钟窗口与重启时序用假时钟或注入的 `now`，没有真实等待。
   - 列表读到但 SQLite 写入失败沿用现状（内存已更新、磁盘留旧文件，没有加事务）；「全部加载」下由宿主自己启动的服务器不刷新。
+
+## 2026-12-12 检索时让行描述带出关键词（D62，1.14.0）
+
+- 内容：`mcp_search`（带不带 `server` 参数）与主动注册在多台服务器之间挑工具时，原句命中某行描述后，从该行描述提取「含英文字母、原句词未匹配、且按现有切词与匹配规则匹配本行至少一个可见工具名称」的英文词作扩展词，以 0.5 权重与原句得分在同一份全量候选索引上累加，且不跨行；`mcp_load({ server, query })` 不读行描述。版本号 1.13.0 → 1.14.0。设计见 `docs/superpowers/specs/2026-12-12-server-description-search-design.md`，规则与被否决做法见 [design-decisions.md](design-decisions.md) 的 D62。
+- 怎么验的：全部是 vitest 单测与运行时夹具（服务器由替身充当），另在本地已缓存的 394 工具目录快照上对用户提供的单条 bad case 做离线对照。
+  - 纯搜索逻辑：`tests/mcp-search.spec.ts`（`matchServerTools`：描述带出工具、仅出现在工具描述而不在工具名的英文词不入选、无描述或描述未提词时与 `matchTools` 逐项一致、非拉丁词与原句已命中词不重复扩展、单行与多行扩展互不串台、0.5 权重低于直接命中、空白与纯停用词查询、空工具行跳过）。
+  - 主动注册挑选与运行时接线：`tests/mcp-proactive.spec.ts`（按行描述提起工具、被规则隐藏的工具既不提词也不参与、同名行各自独立且去重为空的行不生效）、`tests/mcp-proactive-runtime.spec.ts`（用户消息触发时按 `descriptionFor` 同步提起且零连接、外部服务器 `externalDescription` 覆盖设置描述）。
+  - `mcp_search` 与 `mcp_load` 隔离：`tests/mcp-load.spec.ts`（`mcp_search` 按行描述提起而 `mcp_load({ server, query })` 仍为空、带 `server` 参数照常生效、过滤规则与 `hideDestructive` 隐藏工具不参与提词、`mcp_load` 的 `query` 说明按 `search` 开关区分）。
+  - 实库单条 bad case 离线对照（只读读取本地目录快照，17 台服务器 / 394 个工具，查询「帮我看看现在测试环境的表结构里，opr的测试环境，关于qianchuan，有哪些表」，给 `youmi-assetsmgr` 加行描述）：改动前 3 条命中、`clickhouse_query` 第 3、`mysql_query` 搜不到；改动后 11 条命中、`clickhouse_query` 第 1、`mysql_query` 第 8（规范化描述与用户原句描述结果一致）。
+- 结果（最终状态）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 636 项通过**；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0（重跑逐字节一致）：`lib/index.mjs` SHA-256 `9b48b9b7d1a0fa2d06c402ba917db1c76960388de14baf42fe4c0a02c6664087`（299165 字节），`lib/client.js` SHA-256 `f9bc82aaf6b13654dab352e1159ef7939c18a1850889d82ee39fb890e606dd85`（248009 字节，与 1.13.0 / D61 逐字节一致）。
+- 没有做的：
+  - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
+  - 没有在真实 Harness 实例或真实浏览器中安装运行。
+  - 只用用户给的一条 bad case 验证过，没有覆盖其它查询句子或其它服务器描述；主动注册在多轮长对话（最多 6 条消息 / 3000 字）下的误选表现未实测。

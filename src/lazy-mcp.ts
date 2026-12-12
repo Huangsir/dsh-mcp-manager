@@ -2415,7 +2415,8 @@ function admittedOf(view: LoadedView): readonly LazyTool[] {
 }
 
 /** The annotation tokens a listing prints, as an optional result field. */
-function annotationTokens(tool: LazyTool, policy: McpOptimizeFlags): { readonly annotations?: string[] } {  const tokens = [...annotationSummary(tool, policy)]
+function annotationTokens(tool: LazyTool, policy: McpOptimizeFlags): { readonly annotations?: string[] } {
+  const tokens = [...annotationSummary(tool, policy)]
   return tokens.length === 0 ? {} : { annotations: tokens }
 }
 

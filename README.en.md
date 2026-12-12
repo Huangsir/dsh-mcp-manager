@@ -48,7 +48,7 @@ With on-demand loading the model does not start out knowing any tools—only whi
 
 - A line is the server name plus one sentence of description from that row in the settings page, truncated at **80 characters**
 - The whole section is capped at **900 characters**; past that, the remaining servers keep only their names
-- The description feeds this section only, never search: `mcp_search` indexes each tool's own name, title, and description
+- The description also participates in `mcp_search` and proactive registration (see [Server row descriptions](#server-row-descriptions)); `mcp_load(query)` does not read it
 
 ### Proactive registration
 
@@ -79,7 +79,7 @@ Worth knowing:
 
 ## Search mode
 
-Tool search uses local **BM25 lexical search**—no vectors or embeddings. It indexes each tool's name, title, and description, but not its arguments. `mcp_search` and `mcp_load(query)` share the same matcher.
+Tool search uses local **BM25 lexical search**—no vectors or embeddings. It indexes each tool's name, title, and description, but not its arguments. `mcp_search`, proactive registration, and `mcp_load(query)` share the same tokeniser and matching rules, except the first two also read each server row's description.
 
 ### Indexing
 
@@ -103,6 +103,16 @@ The index records each term's frequency in the tool text and the text length for
 **BM25** combines the scores of all matched terms: rarer words among the tools being searched count more (inverse document frequency, IDF); higher term frequency increases the score with diminishing returns (term-frequency saturation); and length normalisation prevents longer descriptions from winning simply by containing more words. Field weights for name, title, and description are **4 : 2 : 1**.
 
 `mcp_search` ranks candidate tools from all servers together from highest to lowest relevance; ties keep their original order.
+
+### Server row descriptions
+
+When `mcp_search` or proactive registration picks across servers, it also reads the description configured on each server row:
+
+1. A row is selected if any token of its description matches the query (the server name itself is not read, and rows with no visible tools are skipped).
+2. From a selected row's description, English words that the query itself does not match—and that match at least one visible tool name in that row under the rules above—become expansion terms (Chinese tokens are not extracted).
+3. Each tool in that row scores its query BM25 score plus **0.5×** its expansion BM25 score on the same index over all candidate tools; expansion terms never cross into another row.
+
+When no row description applies or yields an expansion term, results are identical to plain tool search. `mcp_load(query)` **does not** read row descriptions because its server is already named; load a tool found via a row description with `mcp_load({ server, tool })`.
 
 ## Tool catalogue cache
 

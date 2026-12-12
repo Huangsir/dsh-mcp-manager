@@ -227,6 +227,23 @@ describe('matchServerTools', () => {
     }
   })
 
+  it('does not expand on non-Latin description tokens or words the query already matched', () => {
+    // Pure digits and Chinese words are never extracted even when they match a tool name.
+    const nonLatin = [
+      group('测试环境 2025 专用表', [tool('report_2025'), tool('专用_工具')]),
+    ]
+    expect(matchServerTools(nonLatin, '测试环境')).toEqual([])
+
+    // A word already matched by the query must not be counted a second time as
+    // an expansion; otherwise the second row's equal-scoring tool would overtake
+    // the first row's tool.
+    const alreadyMatched = [
+      group(undefined, [tool('get_issue')]),
+      group('获取 issue', [tool('put_issue')]),
+    ]
+    expect(matchServerTools(alreadyMatched, 'issue').map(entry => entry.name)).toEqual(['get_issue', 'put_issue'])
+  })
+
   it('gives the expansion only to the row whose description was hit, never across rows', () => {
     const groups = [
       group('测试环境的 MySQL 数据库', [
