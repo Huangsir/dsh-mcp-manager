@@ -218,7 +218,9 @@ function harness(options: {
   /** One native definition the way the harness adapter built it. */
   const native = (name: string): { call(args: Record<string, unknown>, execution: { signal: AbortSignal }): Promise<unknown> } | undefined =>
     definitions.get(name) as never
-  return { run, runAs, native, registered: () => [...definitions.keys()], catalog }
+  /** One registered tool definition as the model sees its schema and wording. */
+  const definition = (name: string): Record<string, any> | undefined => definitions.get(name) as never
+  return { run, runAs, native, definition, registered: () => [...definitions.keys()], catalog }
 }
 
 /** The connection config a row named `alpha` resolves to in this fake composition. */
@@ -611,6 +613,7 @@ describe('mcp_search', () => {
 
   it('lets a row description lift a tool the query alone does not find', async () => {
     setToolPages([[
+      { name: 'archery_check_workflow_sql', description: '上线前 SQL 预检查' },
       { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
       { name: 'mysql_kill', description: '终止指定 MySQL 实例上正在运行的查询' },
     ]])
@@ -619,7 +622,7 @@ describe('mcp_search', () => {
     const search = harness({ mode: 'dynamic', descriptions })
     await search.run('mcp_load', { server: 'alpha' })
     const result = await search.run('mcp_search', { query })
-    expect(result.hits.map(hit => hit.tool)).toContain('mysql_query')
+    expect(result.hits.map(hit => hit.tool)).toEqual(['archery_check_workflow_sql', 'mysql_query', 'mysql_kill'])
     // The load names its server, so it reads no description: a load by the
     // same words takes in no tool, where the search found one.
     const load = harness({ mode: 'dynamic', descriptions })
@@ -630,12 +633,45 @@ describe('mcp_search', () => {
 
   it('keeps searching by the description when the search names its server', async () => {
     setToolPages([[
+      { name: 'archery_check_workflow_sql', description: '上线前 SQL 预检查' },
       { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
     ]])
     const h = harness({ rows: [{ serverName: 'alpha' }, { serverName: 'beta' }], descriptions: { 'global:alpha': '访问生产和测试环境中的 MySQL 数据库' } })
     await h.run('mcp_load', { server: 'alpha' })
     const result = await h.run('mcp_search', { query: '测试环境的表结构', server: 'alpha' })
-    expect(result.hits.map(hit => hit.tool)).toContain('mysql_query')
+    expect(result.hits.map(hit => hit.tool)).toEqual(['archery_check_workflow_sql', 'mysql_query'])
+  })
+
+  it('keeps tools hidden by row filters or hideDestructive out of row-description expansion', async () => {
+    const pages: LazyTool[][] = [[
+      { name: 'secret_sql_dump', description: 'Hidden by rule' },
+      { name: 'drop_sql_table', description: 'Drop table', annotations: { destructiveHint: true } },
+      { name: 'query_runner', description: 'Run read-only SQL' },
+    ]]
+    const descriptions = { 'global:alpha': '测试环境的 MySQL 数据库' }
+    setToolPages(pages)
+    const filtered = harness({
+      descriptions,
+      filters: { 'global:alpha': ['!secret_sql_dump'] },
+      policy: { hideDestructive: true },
+    })
+    await filtered.run('mcp_load', { server: 'alpha' })
+    expect((await filtered.run('mcp_search', { query: '看看测试环境的表' })).hits).toEqual([])
+
+    setToolPages(pages)
+    const open = harness({ descriptions })
+    await open.run('mcp_load', { server: 'alpha' })
+    expect((await open.run('mcp_search', { query: '看看测试环境的表' })).hits.map((hit: { tool: string }) => hit.tool))
+      .toContain('query_runner')
+  })
+
+  it('mentions mcp_search in mcp_load\'s query wording only when mcp_search is enabled', () => {
+    setToolPages([tools('a')])
+    const withSearch = harness({ policy: { search: true } }).definition('mcp_load')?.parameters?.properties?.query?.description as string
+    const withoutSearch = harness({ policy: { search: false } }).definition('mcp_load')?.parameters?.properties?.query?.description as string
+    expect(withSearch).toContain('mcp_search')
+    expect(withoutSearch).not.toContain('mcp_search')
+    expect(withoutSearch).toContain('system prompt')
   })
 
   it('answers from what a load catalogued and names the servers it could not see', async () => {

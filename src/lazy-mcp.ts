@@ -1611,8 +1611,11 @@ export function registerMcpTools(
         description: 'Only add tools that match this text: a tool is added '
           + 'when a word of the text occurs in its own name, title, or description. An English word matches by its '
           + 'stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
-          + 'consecutive characters. The server\'s own description does not count here, so a tool that '
-          + '`mcp_search` found through it must be named in `tool` instead. '
+          + 'consecutive characters. '
+          + (searchEnabled
+            ? "The server's own description does not count here, so a tool that "
+              + '`mcp_search` found through it must be named in `tool` instead. '
+            : "The server's description in your system prompt does not count here. ")
           + 'Leave it out to add every tool the server is allowed to expose.',
       },
       tool: {

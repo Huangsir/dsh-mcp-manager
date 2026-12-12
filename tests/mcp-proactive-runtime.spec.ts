@@ -188,6 +188,7 @@ function harness(options: {
   rows?: readonly string[]
   policy?: Record<string, unknown>
   filters?: Record<string, unknown>
+  descriptions?: Record<string, string>
   catalog?: McpCatalog<LazyTool>
   http?: boolean
   /** The loading mode to register under; `dynamic` when left out. */
@@ -367,7 +368,7 @@ function harness(options: {
         const value = options.filters?.[key]
         return value === undefined ? NO_TOOL_FILTER : parseMcpToolFilter(value)
       },
-      descriptionFor: () => undefined,
+      descriptionFor: key => options.descriptions?.[key],
       optimize: () => parseMcpOptimizeFlags(storedPolicy),
     },
     counted,
@@ -1015,6 +1016,54 @@ describe('proactive registration: what it may offer', () => {
     const outside = h.agent('outside')
     h.claim(outside, 'read one delta record，look up an omega entry')
     expect(h.names(outside)).toEqual(['mcp__omega__omega_lookup'])
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('lifts a catalogued tool through its row description on a user claim', async () => {
+    const h = harness({
+      descriptions: { 'global:alpha': '访问生产和测试环境中的 MySQL 数据库' },
+    })
+    h.seed('alpha', [
+      { name: 'archery_check_workflow_sql', description: '上线前 SQL 预检查' },
+      { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
+      { name: 'mysql_kill', description: '终止指定 MySQL 实例上正在运行的查询' },
+    ])
+    await h.registration.refresh()
+
+    const who = h.agent('agent-1')
+    h.claim(who, '帮我看看测试环境的表结构')
+    expect(h.names(who)).toEqual([
+      'mcp__alpha__archery_check_workflow_sql',
+      'mcp__alpha__mysql_kill',
+      'mcp__alpha__mysql_query',
+    ])
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('prefers externalDescription over a stored description for an external server in proactive registration', async () => {
+    const scopeA = {}
+    const h = harness({
+      external: true,
+      scopeOf: () => scopeA,
+      descriptions: { 'external:another-plugin:omega': '测试环境的 MySQL 数据库' },
+    })
+    await h.external!.replace('another-plugin', { scopeKey: scopeA } as unknown as Context, [
+      { serverName: 'omega', scope: 'global', description: '测试环境的 ClickHouse 数据库', config: configOf('omega') },
+    ])
+    const configOfOmega = h.external!.rows().find(row => row.serverName === 'omega')!.config
+    h.catalog.remember(configOfOmega, {
+      tools: [
+        { name: 'archery_check_workflow_sql', description: '上线前 SQL 预检查' },
+        { name: 'mysql_query', description: 'Run read-only SQL' },
+        { name: 'clickhouse_query', description: 'Run ClickHouse query' },
+      ],
+      truncated: false,
+    })
+    await h.registration.refresh()
+
+    const who = h.agent('agent-1')
+    h.claim(who, '看看测试环境的表结构')
+    expect(h.names(who)).toEqual(['mcp__omega__clickhouse_query'])
     expect(sdk.clients).toHaveLength(0)
   })
 

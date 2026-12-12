@@ -129,20 +129,45 @@ describe('selectProactiveTools', () => {
   })
 
   it('lifts a tool by its row description when the cue only hits the description', () => {
-    const assets = makeServer('global:assets', 'assets', [
+    const tools: readonly LazyTool[] = [
+      { name: 'archery_check_workflow_sql', description: '在 Archery 上对 SQL 做预检查' },
       { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
       { name: 'mysql_kill', description: '终止指定 MySQL 实例上正在运行的查询' },
-    ], NO_TOOL_FILTER, '访问生产和测试环境中的 MySQL 数据库')
-    const matches = selectProactiveTools('帮我看看测试环境的表结构', [assets], MCP_OPTIMIZE_DEFAULTS)
-    expect(matches.map(m => m.tool.name)).toContain('mysql_query')
+    ]
+    const withDesc = makeServer('global:assets', 'assets', tools, NO_TOOL_FILTER, '访问生产和测试环境中的 MySQL 数据库')
+    const withoutDesc = makeServer('global:assets', 'assets', tools)
+    const query = '帮我看看测试环境的表结构'
+    expect(selectProactiveTools(query, [withoutDesc], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
+    const names = selectProactiveTools(query, [withDesc], MCP_OPTIMIZE_DEFAULTS).map(m => m.tool.name)
+    expect(names).toEqual(['archery_check_workflow_sql', 'mysql_query', 'mysql_kill'])
   })
 
   it('reads a hidden tool neither for lifting nor for its name, so a rule keeps its tools out of the expansion', () => {
-    const assets = makeServer('global:assets', 'assets', [
+    const tools: readonly LazyTool[] = [
       { name: 'secret_sql_dump', description: 'Hidden by rule' },
-      { name: 'mysql_kill', description: '终止查询' },
-    ], parseMcpToolFilter(['!secret_sql_dump']), '测试环境的 MySQL 数据库')
-    expect(selectProactiveTools('看看测试环境的表', [assets], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
+      { name: 'query_runner', description: 'Run read-only SQL' },
+    ]
+    const filtered = makeServer('global:assets', 'assets', tools, parseMcpToolFilter(['!secret_sql_dump']), '测试环境的 MySQL 数据库')
+    const unfiltered = makeServer('global:assets', 'assets', tools, NO_TOOL_FILTER, '测试环境的 MySQL 数据库')
+    expect(selectProactiveTools('看看测试环境的表', [filtered], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
+    expect(selectProactiveTools('看看测试环境的表', [unfiltered], MCP_OPTIMIZE_DEFAULTS).map(m => m.tool.name)).toContain('query_runner')
+  })
+
+  it('keeps each same-name row to its own description and ignores one whose tools were all deduplicated away', () => {
+    const primary = makeServer('preset:svc', 'svc', [
+      { name: 'sql_runner', description: 'Run SQL' },
+    ], NO_TOOL_FILTER)
+    const shadowed = makeServer('global:svc', 'svc', [
+      { name: 'sql_runner', description: 'Shadowed duplicate' },
+    ], NO_TOOL_FILTER, '测试环境的 MySQL 数据库')
+    expect(selectProactiveTools('看看测试环境的表', [primary, shadowed], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
+
+    const withOwnTool = makeServer('global:svc', 'svc', [
+      { name: 'sql_runner', description: 'Shadowed duplicate' },
+      { name: 'clickhouse_query', description: 'Run ClickHouse query' },
+    ], NO_TOOL_FILTER, '测试环境的 ClickHouse 数据库')
+    expect(selectProactiveTools('看看测试环境的表', [primary, withOwnTool], MCP_OPTIMIZE_DEFAULTS).map(m => ({ row: m.rowKey, tool: m.tool.name })))
+      .toEqual([{ row: 'global:svc', tool: 'clickhouse_query' }])
   })
 
   it('runs local selection over 309 tools synchronously and caps at pageSize', () => {
