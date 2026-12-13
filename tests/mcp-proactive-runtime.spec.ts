@@ -117,10 +117,21 @@ interface FakeAgent {
  */
 const refused = new Set<string>()
 
+/**
+ * Which name-listing method the fake registry exposes.
+ *
+ * The Harness listed a scope with `schemas(scope)` up to `0.2.x` and renamed it
+ * `getAll(scope)` in `0.3.0`; a deployment has exactly one of them, so both
+ * shapes are exercised.
+ */
+let registryGeneration: 'schemas' | 'getAll' = 'schemas'
+
 function toolService() {
   const scopes = new Map<object, Map<string, NativeDefinition | DemandDefinition>>()
-  const facade = (owner: object) => ({
-    register(definition: NativeDefinition | DemandDefinition): () => void {
+  const listed = (owner: object): { name: string }[] =>
+    [...(scopes.get(owner)?.keys() ?? [])].map(name => ({ name }))
+  const facade = (owner: object) => {
+    const register = (definition: NativeDefinition | DemandDefinition): (() => void) => {
       if (refused.has(definition.name)) throw new Error(`the registry refused "${definition.name}"`)
       const bag = scopes.get(owner) ?? new Map<string, NativeDefinition | DemandDefinition>()
       if (bag.has(definition.name)) {
@@ -129,9 +140,11 @@ function toolService() {
       scopes.set(owner, bag)
       bag.set(definition.name, definition)
       return () => { bag.delete(definition.name) }
-    },
-    schemas: () => [...(scopes.get(owner)?.keys() ?? [])].map(name => ({ name })),
-  })
+    }
+    return registryGeneration === 'getAll'
+      ? { register, getAll: () => listed(owner) }
+      : { register, schemas: () => listed(owner) }
+  }
   return {
     facade,
     names: (owner: object): string[] => [...(scopes.get(owner)?.keys() ?? [])].sort(),
@@ -187,6 +200,11 @@ const live: { registration: McpToolRegistration }[] = []
 function harness(options: {
   rows?: readonly string[]
   policy?: Record<string, unknown>
+  /**
+   * Which name-listing method the session's tool registry exposes; the Harness
+   * renamed `schemas(scope)` to `getAll(scope)` in `0.3.0`.
+   */
+  registry?: 'schemas' | 'getAll'
   filters?: Record<string, unknown>
   descriptions?: Record<string, string>
   catalog?: McpCatalog<LazyTool>
@@ -216,6 +234,7 @@ function harness(options: {
    */
   importGate?: { readonly wait: Promise<void>; entered?(): void }
 } = {}) {
+  registryGeneration = options.registry ?? 'schemas'
   const servers = options.rows ?? ['alpha']
   const rootTools = toolService()
   const rootScope = {}
@@ -653,6 +672,30 @@ describe('proactive registration: alongside mcp_load and mcp_unload', () => {
 
   it('leaves a same-named tool another owner registered in the session alone, and registers the rest', async () => {
     const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    const foreign = h.preregister(who, YAPI_NAME)
+
+    expect(() => h.claim(who, BOTH_CUE)).not.toThrow()
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    expect(h.native(who, YAPI_NAME)).toBe(foreign)
+  })
+})
+
+describe('proactive registration: a 0.3 tool registry', () => {
+  it('registers a match when the registry lists a scope with getAll alone', async () => {
+    const h = harness({ registry: 'getAll' })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    expect(() => h.claim(who, BOTH_CUE)).not.toThrow()
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+  })
+
+  it('leaves a name another owner holds alone when only getAll can list it', async () => {
+    const h = harness({ registry: 'getAll' })
     h.seed('alpha', [YAPI, CONSUL])
     await h.registration.refresh()
     const who = h.agent('agent-1')

@@ -97,6 +97,7 @@ import {
   carrierFor,
   addNativeTools,
   nativeDefinitions,
+  registeredToolNames,
   sameToolDefinition,
   swapNativeTools,
   visibleToolName,
@@ -360,7 +361,8 @@ async function describeRow(ctx: Context, row: McpRow): Promise<McpSpec> {
 /** The tool names one server published into an agent's scope (dynamic mode). */
 function toolNamesFor(tools: ToolRegistry, agentCtx: Context, serverName: string, external?: ExternalMcpRegistry): string[] {
   const prefix = `mcp__${serverName}__`
-  return tools.schemas(external ? external.scopeOf(agentCtx) : scopeOf(agentCtx)).map(schema => schema.name).filter(name => name.startsWith(prefix))
+  return registeredToolNames(tools, external ? external.scopeOf(agentCtx) : scopeOf(agentCtx))
+    .filter(name => name.startsWith(prefix))
 }
 
 /**
@@ -1385,7 +1387,7 @@ export function registerMcpTools(
     const registry = agent.ctx.get('tools') as ToolRegistry | undefined
     if (registry === undefined) return
     const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
-    const foreign = new Set(registry.schemas(scope).map(schema => schema.name))
+    const foreign = new Set(registeredToolNames(registry, scope))
     const perAgent = viewsFor(agent.id)
     /** Each server's matches, keeping the match order inside a server. */
     const groups = new Map<string, ProactiveToolMatch[]>()

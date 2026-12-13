@@ -2170,3 +2170,15 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 没有做的：
   - 没有在 `0.3.0-rc.1` 上跑过本仓的测试套件（本仓测试跑在 Node + vitest，不加载 DSH 运行时），也没有 `pnpm run test:harness`（宿主 checkout 不存在）。
   - 1.15.0 的行为改动（系统提示只列服务器名、检索引导）仍未在真实模型上看过实际调用表现。
+
+## 2026-12-13 修 0.3 的 `getAll`：主动注册在 dsh 0.3.0-rc.1 上恢复（1.15.2）
+
+- 内容：`ToolRegistry` 的名字列举从只认 `schemas(scope)` 改为两者都认——`0.3.0` 把 `schemas(scope)` 改名为 `getAll(scope)`。新增 `registeredToolNames(registry, scope)`（`src/mcp-carrier.ts`）统一读取，`src/lazy-mcp.ts` 的两处调用（主动注册的「别的所有者已占用的名字」判断、`toolNamesFor`）都走它。版本号 1.15.1 → 1.15.2。
+- 为什么改：1.15.1 放宽 `engines.dsh` 到 0.4 后装到桌面端（dsh `0.3.0-rc.1`）实测，主动注册一次都没触发。`registry.schemas` 在 0.3 不存在，`registerProactiveMatchesSync` 里 `registry.schemas(scope)` 抛 `TypeError: registry.schemas is not a function`，异常从 `agent/inbox/claimed` 处理器里冒出去，那一轮就什么也没注册。1.15.0/1.15.1 的清单与引导文案改动本身没有问题。
+- 怎么验的：先红后绿。
+  - 红：把 `src/mcp-carrier.ts`、`src/lazy-mcp.ts` 退回 1.15.1，`pnpm vitest run tests/mcp-proactive-runtime.spec.ts -t "0.3 tool registry"` 两项失败，报 `TypeError: registry.schemas is not a function`。
+  - 绿：`tests/mcp-proactive-runtime.spec.ts` 的假 registry 现在按 `harness({ registry })` 决定暴露 `schemas`（0.2 形状）还是 `getAll`（0.3 形状）；新增「只用 `getAll` 也能注册匹配」「只用 `getAll` 时同名工具仍归原所有者」两项，恢复后通过。
+- 结果（最终状态）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 636 项通过**；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0：`lib/index.mjs` SHA-256 `39e5cedd77a333e4001b5c475a7234260db693b806c4b2f7ea8b0254af370cc7`（301224 字节），`lib/client.js` SHA-256 `cb51ab7082d3d99d877cffb74d4e692b08fafe8f39feb76d3a6c21c03abbef2c`（248316 字节，未变）。
+- 没有做的：
+  - 没有在 0.3.0-rc.1 上跑 `pnpm run test:harness`（宿主只有打包后的 `app.asar`，没有 `tsconfig.base.json` 的源码 checkout）。
+  - 只核对了主动注册这一条链路；其它 0.3 与 0.2 的 API 差异没有逐项验证。

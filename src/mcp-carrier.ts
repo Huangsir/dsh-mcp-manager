@@ -94,7 +94,31 @@ export interface LazyClient {
 /** The tool registry surface the native carrier uses. */
 export interface ToolRegistry {
   register(definition: unknown): () => void
-  schemas(scope?: unknown): readonly { readonly name: string }[]
+  /**
+   * List what one scope holds.
+   *
+   * Two generations of the Harness expose this: up to `0.2.x` as `schemas()`,
+   * from `0.3.0` as `getAll()`. Both are optional here because a deployment
+   * has exactly one of them, and reading the wrong one must not throw.
+   */
+  schemas?(scope?: unknown): readonly { readonly name: string }[]
+  getAll?(scope?: unknown): readonly { readonly name: string }[]
+}
+
+/**
+ * The names one scope already holds, whichever registry generation answers.
+ *
+ * `0.3.0` renamed `schemas(scope)` to `getAll(scope)`; a registry that offers
+ * neither is reported as holding nothing rather than throwing, because every
+ * caller of this only needs to know which names are taken.
+ * @param registry - the session-scoped tool registry.
+ * @param scope - the Agent or preset whose view to read.
+ * @returns the registered names in the order the registry lists them.
+ */
+export function registeredToolNames(registry: ToolRegistry, scope: unknown): string[] {
+  const read = registry.getAll ?? registry.schemas
+  if (read === undefined) return []
+  return read.call(registry, scope).map(entry => entry.name)
 }
 
 /** Builds one harness tool definition from one upstream tool. */
