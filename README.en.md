@@ -79,7 +79,7 @@ Worth knowing:
 
 ## Search mode
 
-Tool search uses local **BM25 lexical search**—no vectors or embeddings. It indexes each tool's name, title, and description, but not its arguments. `mcp_search`, proactive registration, and `mcp_load(query)` share the same tokeniser and matching rules, except the first two also read each server row's description.
+Tool search uses local **BM25 lexical search**—no vectors or embeddings. It indexes each tool's name, title, and description, but not its arguments. `mcp_search`, proactive registration, and `mcp_load(query)` share the same tokeniser and matching rules, except the first two also read each server row's description and trim HTTP(S) links in the query before matching.
 
 ### Indexing
 
@@ -97,6 +97,7 @@ The index records each term's frequency in the tool text and the text length for
 - **English**: equal stems match (for example, `issues` matches `issue`); prefix matching is also kept, where a query word of at least three characters matches the start of a tool word (for example, `git` matches `github`).
 - **Chinese**: fragments must be identical, so characters must be adjacent (for example, `截图` matches "抓取网页并截图", not "保存图片").
 - Any single query word matching is enough—not all terms need to match; a query containing only stop words or punctuation matches nothing.
+- **URLs (`mcp_search` and proactive registration only)**: an HTTP(S) link contributes only its hostname without the final domain label and its path; scheme, credentials, port, query parameters, and fragment are ignored (single-label hostnames and IP addresses keep their host, unparseable links fall back to raw text, and the original message text is never altered). This stops domain suffixes like `.net` or URL metadata like `page-id` from pulling in unrelated tools, at the trade-off that terms appearing only in query parameters or fragments no longer match. `mcp_load(query)` keeps raw query text.
 
 ### Ranking
 

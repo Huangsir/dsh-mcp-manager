@@ -2182,3 +2182,20 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 没有做的：
   - 没有在 0.3.0-rc.1 上跑 `pnpm run test:harness`（宿主只有打包后的 `app.asar`，没有 `tsconfig.base.json` 的源码 checkout）。
   - 只核对了主动注册这一条链路；其它 0.3 与 0.2 的 API 差异没有逐项验证。
+
+## 2026-12-13 发现阶段精简查询中的 HTTP(S) 链接（1.16.0）
+
+- 内容：在 `src/mcp-search.ts` 新增 `normalizeQueryUrls(text)`，仅在 `matchServerTools` 中对查询副本做预处理（`selectProactiveTools` 与 `mcp_search` 共用；`queryTokens`、`matchTools`、`mcp_load({ query })`、行描述与原始消息不变）。单向线性扫描每段有效 HTTP(S) 链接，仅保留主机名去掉最后一段域名后的部分（单段主机名与 IP 保留）及路径，忽略协议、凭据、端口、查询参数与片段；路径解码失败保留原 `pathname`，URL 解析失败退回原文本；同时处理 Markdown 未配对右括号紧邻正文、中文冒号与逗号直连第二条链接。决策与取舍见 [design-decisions.md](design-decisions.md) 的 D63。
+- 怎么验的（先红后绿 + 离线只读目录回放）：
+  - 初次 TDD 红灯：在 `tests/mcp-search.spec.ts` 新增 3 项、`tests/mcp-proactive.spec.ts` 新增 1 项并扩展 YApi 路径命中后，旧实现 3 项失败（42 通过），复现 `list_network_requests`、`screen_file_page`、端口与片段误命中；实现后 4 个相关测试文件 183 项通过。
+  - 独立复核后二次 TDD：针对首轮复核指出的 Markdown 右括号后正文被吞、逗号直连第二条链接、中文冒号以及路径含非法 `%` 编码触发整条 URL 回退，先在 `tests/mcp-search.spec.ts` 补 2 项回归用例观察失败（2 项失败 / 31 项通过）再修复（4 文件 185 项通过）。
+  - 复审后三次 TDD：针对复审指出的相邻 Markdown 链接递归处理 `tail` 触发 O(n²) 与栈溢出（2000 个相邻链接抛 `Maximum call stack size exceeded`），先补长串回归用例观察失败（1 项失败 / 33 项通过，耗时 3664ms），改为单向线性迭代扫描后全部 34 项总耗时 30ms 通过。
+  - Neon 复核后补齐 Minor：针对 `antigravity/gemini-4-neon` 复核提示，先在 `tests/mcp-search.spec.ts` 补裸域名紧跟英文省略号（`https://penpot.example.net...`）及凭据、尾点、IPv6 断言，复现 `.net` 仍误命中 `network`（1 项失败 / 33 项通过）；将 `.replace(/\.$/, '')` 改为 `.replace(/\.+$/, '')` 后 34 项全部通过。
+  - 离线对照（只读本地缓存，15 台服务器 / 324 个工具，仅 `youmi-assetsmgr` 在内存带行描述「生产、测试环境的数据库与表结构（mysql，clickhouse）」；原句未经预清洗直通 `extractProactiveQuery` → `selectProactiveTools`，并逐项核对 `matchServerTools` 前 10 条）：
+    - 带原型浏览链接原句：v1.15.2 产出 148 个候选，前 10 仅 2 个 Penpot 工具（`execute_code` 第 5、`penpot_api_info` 第 10，`high_level_overview` 第 18、`export_shape` 第 34）；改后仅选出 4 个且全部是 Penpot 工具（`penpot_api_info`、`high_level_overview`、`execute_code`、`export_shape`）。
+    - 无链接原句「你看看这个原型」：0 → 0，与基线一致。
+    - 数据库原句「帮我看看现在测试环境的表结构里，opr的测试环境，关于qianchuan，有哪些表」：7 → 7，命中列表与排序与基线逐项一致（`mysql_query` 仍在第 3）。
+- 结果（最终状态）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 643 项通过**；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0（重跑逐字节一致）：`lib/index.mjs` SHA-256 `6626fb65a726e6900b6a72792d7b0cd8e2f3b5b3ceeed6a923ad8297c8ab243c`（303139 字节），`lib/client.js` SHA-256 `cb51ab7082d3d99d877cffb74d4e692b08fafe8f39feb76d3a6c21c03abbef2c`（248316 字节，与 1.15.0/1.15.2 逐字节一致）；`git diff --check` 退出码 0。
+- 没有做的（未验证项）：
+  - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
+  - **真实隔离 DSH 环境中的宿主工具注入与模型实际调用未验证**：只读核查确认独立空 `DSH_HOME` 下没有可用模型凭据与 Penpot MCP 配置，且按约束不改动日常 DSH 实例、不复用日常凭据、不向第三方发送内部链接；因此插件选中后的宿主实际注入、模型首步工具选择、是否先调 `high_level_overview` 以及是否成功读取目标画板均未实测。

@@ -84,6 +84,16 @@ describe('extractProactiveQuery', () => {
 })
 
 describe('selectProactiveTools', () => {
+  it('selects all four design tools without matches from viewer parameters or the domain suffix', () => {
+    const names = ['execute_code', 'high_level_overview', 'penpot_api_info', 'export_shape']
+    const design = makeServer('design', 'design', names.map(name => ({ name, description: 'Penpot' })))
+    const other = makeServer('other', 'other', [{ name: 'list_network_requests' }, { name: 'screen_file_page' }])
+    const url = 'https://penpot.example.net/?screen=viewer&file-id=1&page-id=2&board-id=3&index=94&section=interactions'
+    const query = extractProactiveQuery([], [user('u1', `你看看这个原型 ${url}`)])
+    expect(query).toContain(url)
+    expect(selectProactiveTools(query, [design, other], MCP_OPTIMIZE_DEFAULTS).map(m => m.name).sort()).toEqual(names.sort())
+  })
+
   it('returns empty for blank or stop-word-only queries (never widens to all tools)', () => {
     expect(selectProactiveTools('   ', [yapiServer], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
     expect(selectProactiveTools('the and for', [yapiServer], MCP_OPTIMIZE_DEFAULTS)).toEqual([])
@@ -113,6 +123,7 @@ describe('selectProactiveTools', () => {
     ])
     const other = makeServer('global:notes', 'notes', [
       { name: 'create_note', description: '创建项目记录与普通笔记' },
+      { name: 'interface' },
     ])
     const yapiHits = selectProactiveTools(
       '请帮我查一下 https://yapi.example.com/project/10/interface/api/20',
@@ -120,6 +131,7 @@ describe('selectProactiveTools', () => {
       MCP_OPTIMIZE_DEFAULTS,
     )
     expect(yapiHits[0]?.tool.name).toBe('yapi_get_interface')
+    expect(yapiHits.map(m => m.name)).toContain('interface')
 
     // Snapshot of a known limitation, not the wanted behaviour: a Chinese
     // sentence without a URL matches only by shared words. Update this case

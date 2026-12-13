@@ -182,6 +182,57 @@ describe('matchServerTools', () => {
   const group = (description: string | undefined, tools: PolicyTool[]): ServerToolGroup<PolicyTool> =>
     ({ ...(description === undefined ? {} : { description }), tools })
 
+  it('ignores URL metadata in discovery while leaving explicit load queries unchanged', () => {
+    const url = 'https://penpot.example.net/?screen=viewer&file-id=1&page-id=2&board-id=3&index=94&section=interactions'
+    const tools = ['penpot_api_info', 'network_request', 'screen', 'file', 'page', 'board', 'index', 'interactions'].map(name => tool(name))
+    const query = `你看看这个原型 ${url}`
+    expect(matchServerTools([group(undefined, tools)], query)).toEqual([tools[0]])
+    expect(matchTools(tools, query)).toContain(tools[1])
+  })
+
+  it('keeps paths, surrounding prose and single-label or IP hosts across links', () => {
+    const query = '（HTTP://localhost/project?screen=viewer），表结构 https://192.0.2.55:8080/#index'
+    const tools = ['localhost', 'project', '表结构', '55', '8080', 'screen', 'index'].map(name => tool(name))
+    expect(matchServerTools([group(undefined, tools)], query).map(t => t.name).sort())
+      .toEqual(['55', 'localhost', 'project', '表结构'])
+
+    const hostTools = ['penpot', 'db8', 'api', 'alice', 'bob', 'network', '8080', 'screen', 'viewer'].map(name => tool(name))
+    const matchHost = (input: string) => matchServerTools([group(undefined, hostTools)], input).map(t => t.name).sort()
+    expect(matchHost('看看 https://penpot.example.net...')).toEqual(['penpot'])
+    expect(matchHost(`https://${['alice', 'bob'].join(':')}@penpot.example.net./`)).toEqual(['penpot'])
+    expect(matchHost('https://[2001:db8::1]:8080/api?screen=viewer')).toEqual(['api', 'db8'])
+  })
+
+  it('keeps unparseable links as text', () => {
+    const tools = [tool('viewer')]
+    expect(matchServerTools([group(undefined, tools)], 'https://[?screen=viewer')).toEqual(tools)
+  })
+
+  it('keeps adjacent prose, balanced parens in paths, and comma-separated links', () => {
+    const tools = ['penpot', 'yapi', 'interface', 'bar', '表结构', 'network', 'screen', 'viewer'].map(name => tool(name))
+    const match = (query: string) => matchServerTools([group(undefined, tools)], query).map(t => t.name).sort()
+
+    expect(match('[图](https://penpot.example.net/?screen=viewer)表结构')).toEqual(['penpot', '表结构'])
+    expect(match('[文档](https://penpot.example.net/wiki/Foo_(bar)?screen=viewer)表结构')).toEqual(['bar', 'penpot', '表结构'])
+    expect(match('https://penpot.example.net/?screen=viewer：表结构')).toEqual(['penpot', '表结构'])
+    expect(match('https://penpot.example.net/?screen=viewer（表结构）')).toEqual(['penpot', '表结构'])
+    expect(match('https://penpot.example.net/?fields=screen,viewer,https://yapi.example.org/interface')).toEqual(['interface', 'penpot', 'yapi'])
+    expect(match('[a](https://penpot.example.net/?screen=viewer)[b](https://yapi.example.org/interface)')).toEqual(['interface', 'penpot', 'yapi'])
+  })
+
+  it('keeps URL trimming when a pathname contains invalid percent-encoding', () => {
+    const tools = ['penpot', 'interface', 'network', 'screen', 'viewer', 'index', 'https'].map(name => tool(name))
+    expect(matchServerTools([group(undefined, tools)], 'https://penpot.example.net/interface/%FF?screen=viewer#index').map(t => t.name).sort())
+      .toEqual(['interface', 'penpot'])
+  })
+
+  it('handles thousands of adjacent Markdown links linearly without overflowing the call stack', () => {
+    const tools = ['penpot', '表结构', 'network', 'screen'].map(name => tool(name))
+    const query = '[a](https://penpot.example.net/?screen=viewer)'.repeat(2000) + '表结构'
+    expect(matchServerTools([group(undefined, tools)], query).map(t => t.name).sort())
+      .toEqual(['penpot', '表结构'])
+  })
+
   it('lifts a tool via a description word that matches a visible tool name in the same row', () => {
     const groups = [
       group('访问生产和测试环境中的 MySQL、ClickHouse 数据库及数据表。', [
@@ -210,7 +261,7 @@ describe('matchServerTools', () => {
     expect(matchServerTools(groups, '测试环境的表结构')).toEqual([])
   })
 
-  it('keeps the result identical to matchTools when no description lifts a tool', () => {
+  it('keeps non-URL queries identical to matchTools when no description lifts a tool', () => {
     const tools = [
       tool('fetch_record', { description: 'Fetch one issue' }),
       tool('get_issue', { description: 'Read one' }),
