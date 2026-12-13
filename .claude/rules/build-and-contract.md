@@ -29,7 +29,7 @@ paths:
 - `src/mcp-carrier.ts` —— 载体选择(`carrierFor`)与原生注册原语(`nativeDefinitions` / `swapNativeTools`)。
   纯逻辑:只 import `node:crypto` 与同仓纯模块,不碰 harness 运行时包,所以 vitest 能直接跑到。
   `src/mcp-tool-name.ts` —— 公开工具名契约,镜像 mcp-client 的 `publicToolName`。
-  `src/mcp-inventory.ts` —— 系统提示里那段按需清单的纯渲染器(预算与截断规则都在这里)。
+  `src/mcp-inventory.ts` —— 系统提示里那段按需清单的纯渲染器(只列服务器名与按需引导文案，不含描述)。
 - `src/mcp-pool.ts` —— 宿主级常驻连接池(`createMcpConnectionPool` / `connectionFingerprint`):按「行身份 + 连接配置指纹」
   去重、按每会话 claim 计数释放。纯 Map + `node:crypto`,不 import harness 包,vitest 直接跑。
 - `src/mcp-modules.ts` —— 宿主包名常量(`MCP_CLIENT_MODULE` / `AGENT_PRESET_MODULE`),gate 与组合读取共用一份拼写。

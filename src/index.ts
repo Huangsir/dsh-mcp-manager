@@ -200,9 +200,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   for (const pending of pendingEntries.splice(0)) entryInit(pending.entry)
   ctx.effect(() => () => { gate.dispose() }, 'mcp-manager: preload gate')
   // The tool registration holds these closures rather than snapshots, so a
-  // committed rule or description change applies to the next `mcp_load` and to
-  // the next inventory refresh without re-registering anything. Loaded servers
-  // keep the tools they were admitted with.
+  // committed rule or description change applies to the next `mcp_load`,
+  // `mcp_search`, and proactive match without re-registering anything. Loaded
+  // servers keep the tools they were admitted with.
   let readToolFilter: (key: string) => McpToolFilter = () => NO_TOOL_FILTER
   const readers = {
     filterFor: (key: string): McpToolFilter => readToolFilter(key),

@@ -544,8 +544,8 @@ describe('a page showing 全部加载 carries only what that mode can use', () =
     const { props } = describedRow({ loading: 'eager' })
     const { element } = await mount(props)
     const row = element.querySelector('[data-mcp-name="fixture"]')
-    // The description is the line the on-demand inventory tells the model, and
-    // 全部加载 writes none: the row shows neither the text nor the way to add it.
+    // The description feeds on-demand tool search and proactive matching, and
+    // 全部加载 runs neither: the row shows neither the text nor the way to add it.
     expect(row?.textContent).not.toContain('给模型看的一句说明')
     expect(row?.textContent).not.toContain(zh['mcp.description.add'])
     expect(row?.textContent).toContain('fixture')

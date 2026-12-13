@@ -611,8 +611,9 @@ export interface McpRowReaders {
    */
   filterFor(key: string): McpToolFilter
   /**
-   * One row's authoring description by its settings key. Read on every
-   * inventory refresh, and published to the model in that section.
+   * One row's authoring description by its settings key. Read at every
+   * `mcp_search` and proactive match (never written to the system-prompt
+   * inventory).
    */
   descriptionFor(key: string): string | undefined
   /**
@@ -1201,7 +1202,7 @@ export function registerMcpTools(
   const inventorySection = systemPrompt?.section({
     name: 'mcp-manager:on-demand',
     order: systemPrompt.getSectionOrder('MCP_SERVERS'),
-    // Row descriptions are user text, not templates: `{{...}}` stays literal.
+    // Server names are user-configured text, not templates: `{{...}}` stays literal.
     interpolate: false,
     text: context => renderMcpInventory(inventoryRows.filter(row =>
       row.presetScope !== undefined
@@ -1219,10 +1220,7 @@ export function registerMcpTools(
         ? external?.scopeDistance(row.externalScope, context.scope as object | undefined) ?? Number.MAX_SAFE_INTEGER
         : row.externalConfig === undefined ? 1_000_000 : 2_000_000
       return priority(a) - priority(b)
-    }).map(row => {
-      const description = descriptionOf(row)
-      return { name: row.serverName, ...(description === undefined ? {} : { description }) }
-    }), onDemandMode, searchEnabled),
+    }).map(row => ({ name: row.serverName })), onDemandMode, searchEnabled),
   })
   const refresh = async (): Promise<void> => {
     await gate.reconcile()
@@ -1608,14 +1606,14 @@ export function registerMcpTools(
       server: { type: 'string', required: true, description: 'The MCP server name to start, as listed in your system prompt.' },
       query: {
         type: 'string',
-        description: 'Only add tools that match this text: a tool is added '
-          + 'when a word of the text occurs in its own name, title, or description. An English word matches by its '
-          + 'stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
+        description: 'Only add tools that match this text (pass the user\'s natural-language request or keywords): '
+          + 'a tool is added when a word of the text occurs in its own name, title, or description. An English word '
+          + 'matches by its stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
           + 'consecutive characters. '
           + (searchEnabled
             ? "The server's own description does not count here, so a tool that "
               + '`mcp_search` found through it must be named in `tool` instead. '
-            : "The server's description in your system prompt does not count here. ")
+            : '')
           + 'Leave it out to add every tool the server is allowed to expose.',
       },
       tool: {
@@ -1854,8 +1852,9 @@ export function registerMcpTools(
           publishes
             ? `MCP server "${serverName}" publishes the tool "${wanted}", but this row's rules or the annotation `
               + 'policy keep it out of this session'
-            : `MCP server "${serverName}" publishes no tool "${wanted}" — use mcp_search to find the right name, `
-              + 'or call mcp_load without `tool` to list what it does publish',
+            : `MCP server "${serverName}" publishes no tool "${wanted}" — `
+              + (searchEnabled ? 'use mcp_search to find the right name, or ' : '')
+              + 'call mcp_load without `tool` to list what it does publish',
         )
       }
       const registry = agent.ctx.get('tools') as ToolRegistry | undefined
@@ -1931,20 +1930,25 @@ export function registerMcpTools(
   if (searchEnabled) register(defineTool({
     name: 'mcp_search',
     description:
-      'Find MCP tools by what they do, across every server this session may load, without adding them to the '
-      + 'session. Returns matching server/tool names with a one-line description; load the ones you need with '
-      + '`mcp_load({ server, tool })`, which reports their argument schemas. A hit that a server\'s own '
-      + 'description lifted may not answer to the same words in `mcp_load`\'s `query`: name it in `tool`. '
-      + 'Answers from tools already discovered; servers the '
-      + 'Host has not catalogued are reported as not indexed.',
+      'Call this first to discover relevant MCP tools across every server this session may load, without loading '
+      + 'any server. Upstream servers\' tools are not listed individually — search here before assuming a capability '
+      + 'is unavailable or falling back to a shell CLI (`gh`, `aws`, `kubectl`, `curl`, ...) or raw HTTP for an '
+      + 'external service. Prefer passing the user\'s original natural-language request directly rather than '
+      + 'reducing it to one or two vague keywords. Returns matching server/tool names with a one-line description; '
+      + 'load the ones you need with `mcp_load({ server, tool })`, which reports their argument schemas (a hit '
+      + 'lifted by a server\'s description may not answer to the same words in `mcp_load`\'s `query`, so name it '
+      + 'in `tool`). If a first query returns nothing relevant, retry with different wording or inspect a likely '
+      + 'server with `mcp_load`. Answers from tools already discovered; servers the Host has not catalogued are '
+      + 'reported as not indexed.',
     parameters: {
       query: {
         type: 'string',
         required: true,
-        description: 'What the tool does, or part of its name. Tools matching more of these words rank first, '
-          + 'and a tool matching only some of them is listed too. An English word matches a tool word by its '
-          + 'stem or its beginning (`issues` finds `issue`, `git` finds `github`); Chinese matches by '
-          + 'consecutive characters.',
+        description: 'Natural-language description of what you need — prefer passing the user\'s original question '
+          + 'or task wording (including domain, system, and environment terms) rather than distilling it to a single '
+          + 'generic keyword, as server descriptions and tool text are matched together. Tools matching more words '
+          + 'rank first, and partial matches are still returned. English matches by stem or prefix (`issues` finds '
+          + '`issue`, `git` finds `github`); Chinese matches by consecutive characters.',
       },
       server: {
         type: 'string',

@@ -40,15 +40,15 @@ dsh plugin --profile web update dsh-mcp-manager
 
 ### The server list in the system prompt
 
-With on-demand loading the model does not start out knowing any tools—only which servers it may load. Each server takes one line in the system prompt:
+With on-demand loading the model does not start out knowing any tools—only which servers it may load. The system prompt lists server names only, one per line:
 
 ```
-- jira — Jira issues: search, read, create
+- jira
+- youmi-assetsmgr
 ```
 
-- A line is the server name plus one sentence of description from that row in the settings page, truncated at **80 characters**
-- The whole section is capped at **900 characters**; past that, the remaining servers keep only their names
-- The description also participates in `mcp_search` and proactive registration (see [Server row descriptions](#server-row-descriptions)); `mcp_load(query)` does not read it
+- Row descriptions are not written into the system prompt, keeping it compact; the accompanying guidance explicitly tells the model that upstream tools are not listed individually, to call `mcp_search` (when enabled) or `mcp_load` before falling back to a shell CLI or raw HTTP, to pass the user's original natural-language request directly, and to retry with different wording or inspect a likely server with `mcp_load` on a miss
+- Row descriptions configured in the settings page are used exclusively by `mcp_search` and proactive registration (see [Server row descriptions](#server-row-descriptions)); `mcp_load(query)` does not read them
 
 ### Proactive registration
 

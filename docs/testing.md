@@ -2147,3 +2147,17 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
   - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
   - 没有在真实 Harness 实例或真实浏览器中安装运行。
   - 只用用户给的一条 bad case 验证过，没有覆盖其它查询句子或其它服务器描述；主动注册在多轮长对话（最多 6 条消息 / 3000 字）下的误选表现未实测。
+
+## 2026-12-13 系统提示清单只列服务器名，并对齐 mcpproxy-go 的检索引导（1.15.0）
+
+- 内容：`dynamic`/`lazy` 的系统提示清单改为**一律只列服务器名**（每台一行 `- <serverName>`），不再写入行描述，删去 `MAX_DESCRIPTION_CHARS`（80）与 `MAX_INVENTORY_CHARS`（900）及截断逻辑；行描述只留给 `mcp_search` 与主动注册检索（D62），`mcp_load(query)` 仍不读它。同时按 `mcpproxy-go` 重写导语与 `mcp_search` / `mcp_load` 的模型可见文案：上游工具未单独列出、回退 shell CLI（`gh`/`aws`/`kubectl`/`curl`）或手写 HTTP 前先检索 MCP、优先直接传用户原始自然语言请求、首次未命中时换说法或 `mcp_load` 查看目标服务器；`optimize.search = false` 时所有模型可见文案与 `mcp_load` 找不到工具的报错都不提 `mcp_search`。版本号 1.14.0 → 1.15.0。规则与被否决做法见 [design-decisions.md](design-decisions.md) 的 D9（2026-12-13 修订）。
+- 怎么验的：全部是 vitest 单测与组件测试（服务器由替身充当），另在本地已缓存目录快照上离线复跑用户给的单条 bad case。
+  - 清单渲染：`tests/mcp-inventory.spec.ts`（`dynamic`/`lazy` × `search` 开关四种组合的导语文案、只列服务器名而不含描述、按名去重、空行返回空串）。
+  - `mcp_search` / `mcp_load` 文案与开关：`tests/mcp-load.spec.ts`（`inventory()` 辅助函数固定清单原文、`search = true/false` 各自的 `query` 说明、`search = false` 时 `mcp_load` 找不到工具的报错不提 `mcp_search`、清单不含描述时 `mcp_search` 仍按行描述命中）。
+  - 设置页标签：`tests/mcp-connection-probe.spec.tsx`（`dynamic` 与 `lazy` 两种描述标签文案，`lazy` 不提主动注册）、`tests/mcp-loading-mode.spec.tsx`。
+  - 离线复跑 bad case（只读本地目录快照，17 台服务器 / 394 个工具，查询「帮我看看现在测试环境的表结构里，opr的测试环境，关于qianchuan，有哪些表」）：系统提示清单 `dynamic` + `search = true` 总长 1062 字符、只含 17 个服务器名；行描述仍参与检索——无描述时 `mcp_search` 与主动注册各命中 3 条（`yapi_get_project`、`profile_pprof`、`clickhouse_query`），给 `youmi-assetsmgr` 加 133 字描述后各命中 5 条且 `mysql_query` 排第 2。
+- 结果（最终状态）：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 634 项通过**；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0（重跑逐字节一致）：`lib/index.mjs` SHA-256 `9b4cd2bd098dfc3d33eb839d8f1f826923e679538b0f57838c754c3f39a07bac`（300579 字节），`lib/client.js` SHA-256 `cb51ab7082d3d99d877cffb74d4e692b08fafe8f39feb76d3a6c21c03abbef2c`（248316 字节）。
+- 没有做的：
+  - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
+  - 离线复跑只覆盖检索与主动注册链路，**没有在真实模型上看过模型是否更积极地调 `mcp_search`、是否保留原话传参**；这一步要在装上新版后的真实会话里观察。
+  - 只用用户给的一条 bad case 验证，没有覆盖其它查询句子。

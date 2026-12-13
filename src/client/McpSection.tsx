@@ -318,9 +318,9 @@ function McpRow({ server, presetLabel, description, describes, suppressed, actio
    */
   readonly suppressed: boolean
   /**
-   * Whether the row's description is shown. It is the roster line the
-   * on-demand inventory writes into the system prompt, and 全部加载 writes
-   * none, so under that mode the row carries no description to show.
+   * Whether the row's description is shown. Under on-demand modes it feeds
+   * tool search and proactive matching; 全部加载 runs neither, so under that
+   * mode the row carries no description to show.
    */
   readonly describes: boolean
   /** This row's in-flight enablement change, or the failure it ended in. */
@@ -571,10 +571,10 @@ export function McpSection(props: McpSectionProps): ReactNode {
   /** The mode the page is showing: the one being saved, else the one in effect. */
   const shownMode = savingMode ?? committedMode
   /**
-   * Whether rows carry their description. The description is what the
-   * on-demand inventory tells the model, and only 动态插入 and 延迟加载 write
-   * one; the page follows the mode it is showing, so the moment 全部加载 is
-   * picked the rows are already the ones that mode has. What is stored stays.
+   * Whether rows carry their description. Only 动态插入 and 延迟加载 use
+   * row descriptions (for tool search and proactive matching); the page
+   * follows the mode it is showing, so the moment 全部加载 is picked the rows
+   * are already the ones that mode has. What is stored stays.
    */
   const describes = shownMode !== 'eager'
   useEffect(() => {

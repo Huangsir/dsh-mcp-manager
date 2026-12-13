@@ -131,8 +131,22 @@ function harness(options: {
     apply: () => {},
     createMcpToolDefinition: (_ctx: unknown, adapter: unknown) => adapter,
   }
+  let inventorySection: ((context: { scope?: unknown }) => string) | undefined
   const services = new Map<string, unknown>([
     ['tools', registry],
+    [
+      'systemPrompt',
+      {
+        getSectionOrder: () => 0,
+        section: (spec: { name: string; text: (context: { scope?: unknown }) => string }) => {
+          if (spec.name === 'mcp-manager:on-demand') inventorySection = spec.text
+          return () => {
+            if (spec.name === 'mcp-manager:on-demand') inventorySection = undefined
+          }
+        },
+        context: () => () => {},
+      },
+    ],
     [
       'loader',
       {
@@ -220,7 +234,18 @@ function harness(options: {
     definitions.get(name) as never
   /** One registered tool definition as the model sees its schema and wording. */
   const definition = (name: string): Record<string, any> | undefined => definitions.get(name) as never
-  return { run, runAs, native, definition, registered: () => [...definitions.keys()], catalog }
+  /** The rendered on-demand system-prompt section after refresh. */
+  const inventory = (scope?: unknown): string => inventorySection?.({ scope }) ?? ''
+  return {
+    run,
+    runAs,
+    native,
+    definition,
+    inventory,
+    refresh: () => registration.refresh(),
+    registered: () => [...definitions.keys()],
+    catalog,
+  }
 }
 
 /** The connection config a row named `alpha` resolves to in this fake composition. */
@@ -472,10 +497,17 @@ describe('mcp_load narrowing', () => {
     expect(result.hidden).toBe(1)
   })
 
-  it('refuses a name the server does not publish', async () => {
+  it('refuses a name the server does not publish, naming mcp_search only when search is enabled', async () => {
     setToolPages([tools('a')])
-    const h = harness({})
-    await expect(h.run('mcp_load', { server: 'alpha', tool: 'nope' })).rejects.toThrow(/publishes no tool "nope"/)
+    const withSearch = harness({ policy: { search: true } })
+    await expect(withSearch.run('mcp_load', { server: 'alpha', tool: 'nope' })).rejects.toThrow(
+      'MCP server "alpha" publishes no tool "nope" — use mcp_search to find the right name, or call mcp_load without `tool` to list what it does publish',
+    )
+    setToolPages([tools('a')])
+    const withoutSearch = harness({ policy: { search: false } })
+    await expect(withoutSearch.run('mcp_load', { server: 'alpha', tool: 'nope' })).rejects.toThrow(
+      'MCP server "alpha" publishes no tool "nope" — call mcp_load without `tool` to list what it does publish',
+    )
   })
 
   it('leaves no empty mount behind when a query matches nothing', async () => {
@@ -671,7 +703,52 @@ describe('mcp_search', () => {
     const withoutSearch = harness({ policy: { search: false } }).definition('mcp_load')?.parameters?.properties?.query?.description as string
     expect(withSearch).toContain('mcp_search')
     expect(withoutSearch).not.toContain('mcp_search')
-    expect(withoutSearch).toContain('system prompt')
+    expect(withoutSearch).not.toContain('system prompt')
+    expect(withoutSearch).not.toContain("server's own description")
+  })
+
+  it('guides proactive natural-language discovery in mcp_search wording', () => {
+    setToolPages([tools('a')])
+    const def = harness({ policy: { search: true } }).definition('mcp_search')
+    const desc = def?.description as string
+    const queryDesc = def?.parameters?.properties?.query?.description as string
+    expect(desc).toContain('Call this first')
+    expect(desc).toContain('shell CLI')
+    expect(desc).toContain('natural-language')
+    expect(desc).toContain('retry')
+    expect(queryDesc).toContain('original')
+  })
+
+  it('keeps row descriptions out of the system prompt while still using them in mcp_search', async () => {
+    setToolPages([[
+      { name: 'mysql_query', description: '查询指定 MySQL 实例的信息，支持执行只读 SQL 查询语句' },
+      { name: 'k8s_logs', description: '读取容器日志' },
+    ]])
+    const description = '内部运维平台：测试环境数据库与表结构只读查询，默认 mysql'
+    const h = harness({
+      rows: [{ serverName: 'alpha' }],
+      descriptions: { 'global:alpha': description },
+      policy: { search: true },
+    })
+    await h.refresh()
+    const section = h.inventory()
+    expect(section.split('\n').filter(line => line.startsWith('- '))).toEqual(['- alpha'])
+    expect(section).not.toContain('内部运维平台')
+    expect(section).not.toContain('默认 mysql')
+
+    await h.run('mcp_load', { server: 'alpha' })
+    const result = await h.run('mcp_search', { query: '测试环境的表结构有哪些表' })
+    expect(result.hits.map((hit: { tool: string }) => hit.tool)).toEqual(['mysql_query'])
+
+    const withoutSearch = harness({
+      rows: [{ serverName: 'alpha' }],
+      descriptions: { 'global:alpha': description },
+      policy: { search: false },
+    })
+    await withoutSearch.refresh()
+    const noSearchSection = withoutSearch.inventory()
+    expect(noSearchSection.split('\n').filter(line => line.startsWith('- '))).toEqual(['- alpha'])
+    expect(noSearchSection).not.toContain('内部运维平台')
   })
 
   it('answers from what a load catalogued and names the servers it could not see', async () => {

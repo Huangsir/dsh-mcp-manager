@@ -8,7 +8,7 @@ paths:
   - "src/client/McpOptimizeSection.module.css"
 ---
 
-> 覆盖：系统提示里的按需清单(快照语义、预算与截断、模型可见原文)、`optimize` 的三层粒度(选择/列表/形态)、游标分页语义、目录缓存失效与 `mcp_search` 的连接纪律。何时读：改按需清单、`mcp_load`/`mcp_search` 的参数与返回，或改优化策略与目录缓存时。
+> 覆盖：系统提示里的按需清单(快照语义、仅列服务器名与引导文案、模型可见原文)、`optimize` 的三层粒度(选择/列表/形态)、游标分页语义、目录缓存失效与 `mcp_search` 的连接纪律。何时读：改按需清单、`mcp_load`/`mcp_search` 的参数与返回，或改优化策略与目录缓存时。
 
 # 上下文预算：按需清单与优化策略
 
@@ -16,35 +16,32 @@ paths:
 
 `dynamic`/`lazy` 下请求里没有任何 MCP 工具 schema,所以**服务器名单必须主动出版**:`registerMcpTools` 在
 `systemPrompt.section` 上注册 `mcp-manager:on-demand`,位置用 harness 预留的 `MCP_SERVERS`(与 mcp-client 放
-server instructions 同一个位置)。四条契约:
+server instructions 同一个位置)。五条契约:
 
-1. **渲染是纯函数。** `renderMcpInventory(rows, mode, search)` 只吃「名字 + 描述」与两个开关,不碰 Loader/preset,所以 vitest 能直接跑。
+1. **渲染是纯函数。** `renderMcpInventory(rows, mode, search)` 只吃服务器名与两个开关，不碰 Loader/preset，所以 vitest 能直接跑。
 2. **段文本是快照,装配时不能 await。** 系统提示装配是同步的,所以注册句柄持有 `inventory` 字符串,由返回的
    `refresh()` 重读 allowed rows 再渲染;`index.ts` 在 `gate.reconcile()` 之后、以及模式提交后各调一次。
    漏调的表现是模型看到上一版名单 —— 新增的行它永远加载不了。
 3. **绝不写"是否已加载"。** 那会让每次 `mcp_load` 都重写系统提示 → 整个前缀(系统 + 工具 + 历史)失效,
    比工具列表变化贵得多。加载状态本来就在会话历史里。
-4. **预算只削描述,不删名字。** 单条 80 字符、整段描述预算 900 字符;超预算先丢描述,**服务器名永远列全**
-   (模型看不到名字的服务器就加载不了)。`interpolate: false` —— 描述是用户文本,`{{...}}` 必须原样保留。
-5. **只提这次真的注册了的工具。** 那句导语按模式点名 `mcp_load` / `mcp_unload` / `mcp_call`,并在
-   `searchEnabled` 为真时才提 `mcp_search`。`searchEnabled` 在注册时取一次(不是每次装配读活设置),
+4. **一律只列服务器名，不写入服务器描述（2026-12-13，参考 `mcpproxy-go`）。** 每台一行 `- <serverName>`，无字符截断常数；行描述仅用于 `mcp_search` 与主动注册的检索匹配（D62）。`interpolate: false` 保留，服务器名里的 `{{...}}` 原样输出。
+5. **只提这次真的注册了的工具，并主动引导检索。** 导语按模式点名 `mcp_load` / `mcp_unload` / `mcp_call`，并在
+   `searchEnabled` 为真时才提 `mcp_search`；同时明确上游工具未单独列出、回退 shell CLI 或手写 HTTP 前先查 MCP、优先直接传用户原始自然语言请求、首次未命中时换说法或用 `mcp_load` 查看目标服务器。`searchEnabled` 在注册时取一次(不是每次装配读活设置),
    否则设置刚提交、注册还没重建的那一瞬间,模型会被指向一个不存在的工具。
 
 `registerMcpTools` 因此返回 `{ dispose, refresh, toolsChanged }`;第四参数是三个活闭包 `{ filterFor, descriptionFor, optimize? }`,第五个是宿主级常驻池 `pool`,第六个是 `external`、第七个是 `catalog`。
 
-清单段的原文(每行 `名字 — 描述`,描述取自该行的设置;这段是模型可见文本,改动要同步快照):
+清单段的原文(`dynamic` + `search = true`；这段是模型可见文本,改动要同步 `tests/mcp-inventory.spec.ts`):
 
 ```
-MCP servers available on demand: call `mcp_load` with one of these names to add that server's
-tools to this session — pass `query` to add only what matches, or `tool` for one tool and its
-argument schema — and `mcp_unload` with the same name to release it again.
-
-- alibaba-devops-mcp — 云效MCP，任务管理工具，可以操作
+MCP servers available on demand (their tools are NOT listed individually until loaded):
+Before assuming a capability is unavailable — or falling back to a shell CLI (`gh`, `aws`, `kubectl`, `curl`, ...) or raw HTTP for an external service — call `mcp_search` first with the user's original natural-language request (keep domain, system, and environment terms rather than reducing it to one vague keyword), and prefer the MCP tool it finds. If a first query returns nothing relevant, retry with different wording, or call `mcp_load` with a likely server name below to inspect its tools before concluding no tool exists.
+Call `mcp_load` with a server name below to add its tools to this session — pass `tool` for one tool and its argument schema, or `query` to add only what matches — and `mcp_unload` with the same name to release it again.
+- alibaba-devops-mcp
 - playwright
 ```
 
-`search` 打开时导语多一句前置说明:`MCP servers available on demand: Use \`mcp_search\` to find tools by
-what they do without loading a server, and call \`mcp_load\` …`。
+`lazy` 下第三行改为列出工具并用 `mcp_call` 调用；`search = false` 时不提 `mcp_search`，引导直接用 `mcp_load`（传 `query` / `tool` 或省略两者查看全部工具）。
 
 ## 优化策略(src/mcp-optimize.ts、src/mcp-catalog.ts、src/client/McpOptimizeSection.tsx)
 

@@ -97,7 +97,7 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 - [preload-gate.md](.claude/rules/preload-gate.md)：三条抑制路径、归属判据、`reconcile` 与「不写声明」红线；改闸门或排查「启动被拉起 / 切回 `eager` 不恢复」时读。
 - [connection-pool.md](.claude/rules/connection-pool.md)：常驻池去重键、claim 引用计数、`mcp_unload` 三分支、存活语义、**stdio 自动关闭**与凭据纪律；改池、释放语义或自动关闭时读。
 - [tool-filtering.md](.claude/rules/tool-filtering.md)：`tools` 规则语法、四个实现约束、`global:` 为何不生效、`hidden` 计数与编辑弹窗工具列表；改过滤或工具选择 UI 时读。
-- [context-budget.md](.claude/rules/context-budget.md)：按需清单（预算/截断/原文）、`optimize` 三层粒度、游标分页、目录缓存、`mcp_search` 纪律；改清单或优化策略时读。
+- [context-budget.md](.claude/rules/context-budget.md)：按需清单（仅列服务器名/引导原文）、`optimize` 三层粒度、游标分页、目录缓存、`mcp_search` 纪律；改清单或优化策略时读。
 - [settings-and-roster.md](.claude/rules/settings-and-roster.md)：设置命名空间与收敛、两条行写入路径、配置诊断、名册读取与可写判据；改设置/写入/名册时读。
 - [settings-ui-and-spec.md](.claude/rules/settings-ui-and-spec.md)：设置页分区与行级只读、加载方式选了即后台保存、新增默认落在全局、行上描述只读、自动关闭的两个入口、行内布局与工具列表 token 估算、MCP JSON 推断；改设置页交互、工具列表或 spec 解析时读。
 - [build-and-contract.md](.claude/rules/build-and-contract.md)：目录与文档分工、构建细节、Cordis 契约、Typert Remote、部署/安装/接线、发版；动构建或通信契约时读。

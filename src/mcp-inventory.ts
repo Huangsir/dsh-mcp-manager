@@ -9,10 +9,10 @@
  *
  * Two rules keep it affordable. It never reports load state — that would
  * rewrite the system prompt on every `mcp_load` and invalidate the whole
- * request prefix, which costs far more than the lines it would add. And the
- * character budget trims descriptions, never servers: a name the model cannot
- * see is a server it cannot load, while a missing description only costs it a
- * guess.
+ * request prefix, which costs far more than the lines it would add. And it
+ * lists server names only, never row descriptions — descriptions stay out of
+ * the system prompt and are used exclusively by `mcp_search` and proactive
+ * tool matching.
  *
  * @module dsh-mcp-manager/mcp-inventory
  */
@@ -21,49 +21,50 @@
 export interface McpInventoryRow {
   /** The `serverName` the model passes to `mcp_load`. */
   readonly name: string
-  /** The user-authored row description, shown when it is useful and the budget allows. */
-  readonly description?: string
 }
 
-/** Whole-section character budget: every name fits, descriptions fill the rest. */
-export const MAX_INVENTORY_CHARS = 900
-
-/** Per-row description cap, applied before the section budget. */
-export const MAX_DESCRIPTION_CHARS = 80
-
 /**
- * The usage line for one on-demand mode.
+ * The usage lines for one on-demand mode.
  *
- * It has to name the tools that actually exist in that mode: `mcp_search` is
- * only registered while the search setting is on, and `mcp_call` only exists
- * under `lazy`, so the model is never sent after a tool it cannot call.
+ * They have to name only the tools that actually exist in that mode:
+ * `mcp_search` is registered only while the search setting is on, and
+ * `mcp_call` exists only under `lazy`, so the model is never sent after a tool
+ * it cannot call.
  * @param mode - the on-demand loading mode the instruction must match.
  * @param search - whether this deployment also registers `mcp_search`.
- * @returns one line naming the tools that actually exist in that mode.
+ * @returns guidance lines naming the tools that actually exist in that mode.
  */
 function instruction(mode: 'dynamic' | 'lazy', search: boolean): string {
-  const find = search
-    ? 'Use `mcp_search` to find tools by what they do without loading a server, and '
-    : ''
-  return mode === 'lazy'
-    ? `MCP servers available on demand: ${find}call \`mcp_load\` with one of these names to list that server's `
-      + 'tools — pass `query` to load only what matches, or `tool` for one tool and its argument schema — then '
-      + '`mcp_call` to invoke one, and `mcp_unload` with the same name to release it again.'
-    : `MCP servers available on demand: ${find}call \`mcp_load\` with one of these names to add that server's `
-      + 'tools to this session — pass `query` to add only what matches, or `tool` for one tool and its argument '
-      + 'schema — and `mcp_unload` with the same name to release it again.'
-}
-
-/**
- * Collapse one row description to a single trimmed line.
- * @param text - the description as the user stored it.
- * @returns the collapsed text, truncated to {@link MAX_DESCRIPTION_CHARS}.
- */
-function clipDescription(text: string): string {
-  const collapsed = text.trim().replace(/\s+/g, ' ')
-  return collapsed.length <= MAX_DESCRIPTION_CHARS
-    ? collapsed
-    : `${collapsed.slice(0, MAX_DESCRIPTION_CHARS - 1)}…`
+  const header = 'MCP servers available on demand (their tools are NOT listed individually until loaded):'
+  if (search) {
+    const discovery = 'Before assuming a capability is unavailable — or falling back to a shell CLI '
+      + '(`gh`, `aws`, `kubectl`, `curl`, ...) or raw HTTP for an external service — call `mcp_search` first '
+      + 'with the user\'s original natural-language request (keep domain, system, and environment terms rather '
+      + 'than reducing it to one vague keyword), and prefer the MCP tool it finds. If a first query returns '
+      + 'nothing relevant, retry with different wording, or call `mcp_load` with a likely server name below '
+      + 'to inspect its tools before concluding no tool exists.'
+    const loading = mode === 'lazy'
+      ? 'Call `mcp_load` with a server name below to list its tools — pass `tool` for one tool and its '
+        + 'argument schema, or `query` to load only what matches — then `mcp_call` to invoke one, and '
+        + '`mcp_unload` with the same name to release it again.'
+      : 'Call `mcp_load` with a server name below to add its tools to this session — pass `tool` for one tool '
+        + 'and its argument schema, or `query` to add only what matches — and `mcp_unload` with the same name '
+        + 'to release it again.'
+    return `${header}\n${discovery}\n${loading}`
+  }
+  const checkFirst = 'Before assuming a capability is unavailable — or falling back to a shell CLI '
+    + '(`gh`, `aws`, `kubectl`, `curl`, ...) or raw HTTP for an external service — check whether one of the '
+    + 'servers below provides it and prefer the MCP tool.'
+  const loading = mode === 'lazy'
+    ? 'Call `mcp_load` with a server name below to list its tools — pass `query` with the user\'s '
+      + 'natural-language request or keywords to load only what matches, `tool` for one tool and its argument '
+      + 'schema, or omit both to inspect all of that server\'s tools — then `mcp_call` to invoke one, and '
+      + '`mcp_unload` with the same name to release it again.'
+    : 'Call `mcp_load` with a server name below to add its tools to this session — pass `query` with the '
+      + 'user\'s natural-language request or keywords to add only what matches, `tool` for one tool and its '
+      + 'argument schema, or omit both to inspect all of that server\'s tools — and `mcp_unload` with the same '
+      + 'name to release it again.'
+  return `${header}\n${checkFirst} ${loading}`
 }
 
 /**
@@ -71,7 +72,8 @@ function clipDescription(text: string): string {
  *
  * Rows are listed in listing order and deduplicated by name, because
  * `mcp_load` resolves a name to one server and two identically named lines
- * would offer the model a choice it cannot make.
+ * would offer the model a choice it cannot make. Only server names are emitted;
+ * row descriptions never enter the system prompt.
  * @param rows - every server this deployment allows a session to load.
  * @param mode - the on-demand mode whose tools the instruction names.
  * @param search - whether the deployment also registers `mcp_search`.
@@ -84,19 +86,12 @@ export function renderMcpInventory(
   search = false,
 ): string {
   if (rows.length === 0) return ''
-  const head = instruction(mode, search)
-  const lines: string[] = [head]
+  const lines: string[] = [instruction(mode, search)]
   const seen = new Set<string>()
-  let used = head.length
   for (const row of rows) {
     if (seen.has(row.name)) continue
     seen.add(row.name)
-    const bullet = `- ${row.name}`
-    const description = clipDescription(row.description ?? '')
-    const withDescription = description === '' ? bullet : `${bullet} — ${description}`
-    const line = used + withDescription.length + 1 <= MAX_INVENTORY_CHARS ? withDescription : bullet
-    lines.push(line)
-    used += line.length + 1
+    lines.push(`- ${row.name}`)
   }
   return lines.join('\n')
 }

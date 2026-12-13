@@ -88,9 +88,9 @@ paths:
    见 D49;推翻此前「点行上的描述就地变输入框」的 `McpDescription`,组件、`onEditDescription` 与 `.mcpDesc` /
    `.descState` 样式已删):`McpRow` 用一个 `span.descText` 显示已存的描述,空值显示淡色的「添加描述」;**行里唯一的
    控件是右侧开关**,点名字、描述、芯片或行的其它任何地方都打开「编辑 MCP 服务器」,描述在那个窗口「配置」页签的
-   描述框里改(随「保存」一起写入)。它进系统提示,宿主按 `MAX_DESCRIPTION_CHARS`(`src/mcp-inventory.ts`)截断;
+   描述框里改(随「保存」一起写入)。它不进系统提示，专供 `mcp_search` 与主动注册检索（2026-12-13 起，见 D9/D62）；
    页面不再提示超预算。**页面显示「全部加载」时不显示描述**(`McpRow` 的
-   `describes`,2026-12-07,见 D42):描述只进按需清单,那一档不写清单,行上既不显示已存文字也不显示「添加描述」;已存的保留,切回即恢复。
+   `describes`,2026-12-07,见 D42):描述只在按需模式下用于检索与主动注册，那一档两者都不跑，行上既不显示已存文字也不显示「添加描述」;已存的保留,切回即恢复。
 9. **新增表单的必填与自动填**(2026-10-16 第四轮,见 D28):只有**服务器名**与**JSON 配置**是真的不能空,标签后
    用 `.requiredMark` 渲染 `*`(`aria-hidden`,语义靠控件上的 `aria-required="true"`;**不要**把 `*` 写进字典文案)。
    能默认就默认:落点下拉默认在「全局」(2026-12-07 起,见 D47;此前是名册筛到的预设),JSON 框带 stdio 骨架,**服务器名在用户没碰过这个字段时由 JSON
@@ -153,7 +153,7 @@ paths:
    **正在显示的加载方式**(已生效,或点了的那一档)下使用的东西,不显示 —— 不置灰、不留一句「不适用」;已存的原样保留,切回可用的一档
    即恢复(写入失败时页面仍停在被点的那一档,见 D48)。逐项核对过的事实(改任何一项前先对着代码再核一遍):`registerMcpTools` 在 `eager` 下返回
    空注册,`search` / `searchIndex` / `pageSize` / `namesOnly` / `annotations` / `hideDestructive` 六个
-   策略字段**只在按需工具里读取**;行描述只进按需清单(`lazy-mcp.ts` 的 systemPrompt 段);行工具规则与自动关闭在
+   策略字段**只在按需工具里读取**;行描述只在按需模式下供 `mcp_search` 与主动注册匹配(不进系统提示);行工具规则与自动关闭在
    `eager` 下到不了任何连接;「工具目录缓存」任何一档都在用(给名册工具数供数),所以留着。落点:`McpSection` 把
    `shownMode` 作为 `loading` 传给 `McpLifecycleSection`(整组 `return null`)、`McpOptimizeSection`(隐藏
    「工具检索」「加载与列出」「工具注解与安全」三组)和 `McpEditor`;`describes = shownMode !== 'eager'` 传给

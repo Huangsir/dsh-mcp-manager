@@ -105,11 +105,10 @@ interface McpEditorProps {
   readonly lifecycleOverride: McpLifecyclePolicy | undefined
   /**
    * The loading mode the settings page is showing: the one being saved, else
-   * the one in effect. Under 全部加载 the Host
-   * mounts every server itself and no on-demand inventory is written, so this
-   * row's auto-close policy, its tool rules and its description reach nothing:
-   * those controls are not shown, and what is stored stays for when the mode
-   * changes.
+   * the one in effect. Under 全部加载 the Host mounts every server itself and
+   * neither tool search nor proactive matching runs, so this row's auto-close
+   * policy, its tool rules and its description reach nothing: those controls
+   * are not shown, and what is stored stays for when the mode changes.
    */
   readonly loading: McpLoadingOption
   /** Persist this row's own auto-close policy; undefined makes it follow the default again. */
@@ -1022,13 +1021,18 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
               }}
             />
           </label>
-          {/* The description is the roster line the on-demand inventory writes
-              into the system prompt. 全部加载 writes no inventory, so there the
-              field would promise the model something it never sees. */}
+          {/* The description feeds on-demand tool search and proactive matching
+              (never written into the system prompt). 全部加载 runs neither, so
+              there the field would promise something that is never used. */}
           {loading === 'eager' ? null : (
             <label className={css.formField}>
-              <span className={css.formLabel}>{t('mcp.form.description')}</span>
-              <Input value={description} disabled={formDisabled} aria-label={t('mcp.form.description')} onChange={(event) => { setDescription(event.currentTarget.value); setLocalError(null) }} />
+              <span className={css.formLabel}>{t(loading === 'lazy' ? 'mcp.form.description.lazy' : 'mcp.form.description')}</span>
+              <Input
+                value={description}
+                disabled={formDisabled}
+                aria-label={t(loading === 'lazy' ? 'mcp.form.description.lazy' : 'mcp.form.description')}
+                onChange={(event) => { setDescription(event.currentTarget.value); setLocalError(null) }}
+              />
             </label>
           )}
           <label className={css.formField}>

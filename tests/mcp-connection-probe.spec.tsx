@@ -339,11 +339,12 @@ describe('tool listing', () => {
       mode: 'edit', server: storedRow('preset'), loading: 'eager', listMcpTools,
       describeMcp: vi.fn(async () => ({ target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
     })
-    // The configuration pane: no description, because 全部加载 writes no roster
-    // line for the model to read, and no auto-close policy, because the Host
-    // owns these connections.
+    // The configuration pane: no description, because 全部加载 runs neither
+    // tool search nor proactive matching, and no auto-close policy, because
+    // the Host owns these connections.
     expect(container.querySelector('[data-lifecycle-override]')).toBeNull()
     expect([...container.querySelectorAll('input')].some(item => item.getAttribute('aria-label') === t('mcp.form.description'))).toBe(false)
+    expect([...container.querySelectorAll('input')].some(item => item.getAttribute('aria-label') === t('mcp.form.description.lazy'))).toBe(false)
     await click(t('mcp.form.tabTools'))
     expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
     expect(container.textContent).toContain(t('mcp.form.toolsEager'))
@@ -353,6 +354,17 @@ describe('tool listing', () => {
     expect(current.onUpdateTools).not.toHaveBeenCalled()
     expect(current.onUpdateDescription).not.toHaveBeenCalled()
     expect(current.onUpdateLifecycle).not.toHaveBeenCalled()
+  })
+
+  it('omits proactive matching from the description label under 延迟加载', async () => {
+    await mount({
+      mode: 'edit', server: storedRow('preset'), loading: 'lazy',
+      describeMcp: vi.fn(async () => ({ target: { scope: 'preset' as const, agentPreset: 'assistant' }, entryId: 'fixture', spec: localSpec, serverName: 'fixture', disabled: false })),
+    })
+    expect([...container.querySelectorAll('input')].some(item => item.getAttribute('aria-label') === t('mcp.form.description.lazy'))).toBe(true)
+    expect(container.textContent).toContain(t('mcp.form.description.lazy'))
+    expect(container.textContent).not.toContain('proactive')
+    expect(zh['mcp.form.description.lazy']).not.toContain('主动注册')
   })
 
   it('lists the tools of a row that can carry rules with its checkboxes enabled', async () => {
