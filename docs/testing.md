@@ -2161,3 +2161,12 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
   - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
   - 离线复跑只覆盖检索与主动注册链路，**没有在真实模型上看过模型是否更积极地调 `mcp_search`、是否保留原话传参**；这一步要在装上新版后的真实会话里观察。
   - 只用用户给的一条 bad case 验证，没有覆盖其它查询句子。
+
+## 2026-12-13 放宽 `engines.dsh` 到 0.3.x（1.15.1）
+
+- 内容：`package.json` 的 `engines.dsh` 由 `>=0.1.7-alpha.1 <0.3.0-0` 改为 `>=0.1.7-alpha.1 <0.4.0-0`，版本号 1.15.0 → 1.15.1。只改声明，不改代码，`lib/` 逐字节未变。
+- 为什么改：桌面端运行的 DSH 是 `0.3.0-rc.1`，落在旧范围之外，安装 1.15.0 时被 DSH 的插件安装器直接拒绝并回滚（报 `engines.dsh` 不满足）。同一台机器上已装的 1.12.0 声明的是**同一个旧范围**，却在 `0.3.0-rc.1` 上正常运行（`mcp__youmi-assetsmgr__*` 等工具已注册可用），说明旧范围是过时的声明，不是真实的运行时依赖。
+- 怎么验的：`pnpm run typecheck` 退出码 0；`pnpm test` **43 文件 / 634 项通过**；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0，产物与 1.15.0 逐字节相同：`lib/index.mjs` SHA-256 `9b4cd2bd098dfc3d33eb839d8f1f826923e679538b0f57838c754c3f39a07bac`（300579 字节），`lib/client.js` SHA-256 `cb51ab7082d3d99d877cffb74d4e692b08fafe8f39feb76d3a6c21c03abbef2c`（248316 字节）。
+- 没有做的：
+  - 没有在 `0.3.0-rc.1` 上跑过本仓的测试套件（本仓测试跑在 Node + vitest，不加载 DSH 运行时），也没有 `pnpm run test:harness`（宿主 checkout 不存在）。
+  - 1.15.0 的行为改动（系统提示只列服务器名、检索引导）仍未在真实模型上看过实际调用表现。
