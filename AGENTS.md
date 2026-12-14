@@ -24,6 +24,8 @@
 - 纯逻辑模块（只 import `node:crypto` 与同仓纯模块，不碰 harness 运行时，vitest 直接跑）：`mcp-carrier.ts`、
   `mcp-pool.ts`、`mcp-inventory.ts`、`mcp-tool-filter.ts`、`mcp-optimize.ts`、`mcp-spec.ts`、
   `mcp-diagnostics.ts`、`mcp-variable-refs.ts`、`mcp-tool-name.ts`、`mcp-lifecycle.ts`（stdio 自动关闭的策略与设置收敛）、
+  `mcp-server-context.ts`（已加载服务的指令：归属、字节上限、按 mcp-client 的名字/顺序/措辞注册系统提示段落；**只跑在宿主**，
+  `src/client/` 不要引用）、
   `mcp-search.ts`（`mcp_search` 与 `mcp_load(query)` 共用的匹配与排序；**只跑在宿主**，另带一个纯函数依赖
   `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）、
   `mcp-proactive.ts`（主动注册的挑选：从最近的消息取线索、在已缓存的工具里按行规则挑、渲染线索；依赖 `mcp-search.ts`，

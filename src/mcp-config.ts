@@ -96,6 +96,13 @@ export function rowServerName(config: unknown, rowId: string): string {
 /** The connection config written into an mcp-client entry. */
 export type McpEntryConfig = McpTransportConfig & {
   serverName: string
+  /**
+   * Maximum UTF-8 bytes of the server's attributed instructions, as the row's
+   * `mcp-client` config declares it. The form never writes it; a load copies
+   * it from a row that carries one, so an on-demand server is held to the same
+   * limit as the same row mounted. The Harness's default applies when absent.
+   */
+  readonly maxInstructionBytes?: number
 }
 
 /**

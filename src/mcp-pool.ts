@@ -54,6 +54,13 @@ export interface PooledConnection {
   /** The server's own freshness hint for its listing, when it published one. */
   ttlMs?: number | undefined
   /**
+   * The instructions the server returned when this connection initialized,
+   * attributed to it and within its row's byte limit. Each session that
+   * holds this connection publishes them as its own prompt section; a
+   * connection the pool opens later carries what the server says then.
+   */
+  readonly instructions: string
+  /**
    * Claim tokens holding this row's server for their sessions. A connection
    * this pool stopped on purpose keeps them, and the connection that replaces
    * it shares this same set, so releasing a claim still stops whatever runs.
@@ -111,6 +118,8 @@ export interface ConnectionOpener {
     tools: readonly LazyTool[]
     truncated: boolean
     ttlMs?: number
+    /** The server's attributed instructions; omitted when it returned none. */
+    instructions?: string
   }>
   /**
    * Re-walk one server's tool list after a `tools/list_changed`. Omitted means
@@ -520,7 +529,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
         }
         let opening!: Promise<PooledConnection>
         opening = (async (): Promise<PooledConnection> => {
-          const { client, tools, truncated, ttlMs } = await opener.open(config)
+          const { client, tools, truncated, ttlMs, instructions } = await opener.open(config)
           // Synchronous handoff (never `await enqueue` here, which would
           // deadlock with a `retire` holding `serial` while awaiting `opening`).
           // Check `stale` BEFORE touching `carried` so a retired open never
@@ -562,6 +571,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
             tools,
             truncated,
             ...ttlMs === undefined ? {} : { ttlMs },
+            instructions: instructions ?? '',
             claims,
             get closed() { return closed },
             get lost() { return lost },

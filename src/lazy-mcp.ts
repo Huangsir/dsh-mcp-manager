@@ -43,7 +43,8 @@
  * the host's `mcpResources` service in the CALLING SESSION's scope, which
  * exposes its three shared resource tools there for as long as the session
  * holds a server (`registerResources` below). The server's own instructions
- * are not part of this registration.
+ * reach the model separately: a view that holds a connection publishes them as
+ * a prompt section of its own session (`publishInstructions` below).
  *
  * ## The context-budget layer
  *
@@ -124,6 +125,14 @@ import { mcpToolPublicName } from './mcp-tool-name.ts'
 import type { PooledConnection, PoolKey } from './mcp-pool.ts'
 import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
 import {
+  attributedInstructions,
+  assertInstructionBytes,
+  DEFAULT_MAX_INSTRUCTION_BYTES,
+  instructionLimitOf,
+  registerInstructionsSection,
+  type SectionRegistry,
+} from './mcp-server-context.ts'
+import {
   extractProactiveQuery,
   renderProactiveHints,
   selectProactiveTools,
@@ -173,6 +182,8 @@ interface McpRow {
   readonly externalDescription?: string
   /** The preload gate holds this row back before its plugin ever runs. */
   readonly held?: boolean
+  /** The instruction byte limit the row's config declares, when it declares one. */
+  readonly maxInstructionBytes?: number
 }
 
 /** The mcp-client host plugin object, resolved from the harness module graph. */
@@ -222,6 +233,12 @@ interface LoadedView {
   hidden: number
   /** Live registrations by public name; empty under `proxy`. */
   definitions: Map<string, () => void>
+  /**
+   * The disposer of this session's section for the server's instructions,
+   * absent until the view holds a connection. One per session and server: a
+   * later load, however it widens the view, registers no second one.
+   */
+  instructions?: () => void
   /** Whether the server's own listing could not be read to its end. */
   truncated: boolean
   /** The subset this view was loaded with, or undefined when it took everything. */
@@ -311,6 +328,11 @@ export async function resolveMcpClient(ctx: Context): Promise<McpClientModule> {
 /** Nonblocking declaration/status read: never calls the registry activation audit. */
 export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: ExternalMcpRegistry): McpRow[] {
   const rows: McpRow[] = []
+  /** The instruction limit a raw row config declares, as the optional field a row carries. */
+  const limitOf = (config: unknown): { maxInstructionBytes?: number } => {
+    const maxInstructionBytes = instructionLimitOf(config)
+    return maxInstructionBytes === undefined ? {} : { maxInstructionBytes }
+  }
   // Global rows live in whichever tree the composition put them in — a
   // file-backed include's subtree, a nested group there, or the root tree when a
   // patch layer inserted them — so the gate walks all of those. The root list is
@@ -330,6 +352,7 @@ export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: Exter
       scopeLabel: 'global',
       enabled: row.enabled,
       ...(row.held ? { held: true } : {}),
+      ...limitOf(row.config),
     })
   }
   const loader = ctx.get('loader') as
@@ -357,9 +380,10 @@ export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: Exter
       entryId: entry.id,
       serverName: rowServerName(entry.options.config, rowId),
       key: mcpRowKey({ scope: 'global' }, rowId),
-      scopeLabel: 'global',
-      enabled: entry.options.disabled !== true || held.has(rowId),
-    })
+        scopeLabel: 'global',
+        enabled: entry.options.disabled !== true || held.has(rowId),
+        ...limitOf(entry.options.config),
+      })
   }
   const revisions = gate.presetRows?.() ?? []
   for (const preset of revisions) {
@@ -370,6 +394,7 @@ export function listMcpRows(ctx: Context, gate: McpPreloadGate, external?: Exter
         target, entryId: row.entryId, serverName: rowServerName(row.config, rowId), key: mcpRowKey(target, rowId),
         scopeLabel: `preset ${preset.presetId}`, enabled: row.allowed,
         ...(preset.scope === undefined ? {} : { presetScope: preset.scope }), presetConfig: row.config,
+        ...limitOf(row.config),
       })
     }
   }
@@ -498,12 +523,12 @@ export async function listAllTools(client: LazyClient): Promise<McpDiscovery> {
 /**
  * Connect one configured server through the MCP SDK without registering anything.
  * @param config - the row's resolved transport and namespace.
- * @returns the connected client and the server's whole tool listing. The caller
- *   owns the client and must close it.
+ * @returns the connected client, the server's attributed instructions, and its
+ *   whole tool listing. The caller owns the client and must close it.
  */
 export async function connectLazy(
   config: McpEntryConfig,
-): Promise<{ client: LazyClient; tools: readonly LazyTool[]; truncated: boolean; ttlMs?: number }> {
+): Promise<{ client: LazyClient; instructions: string; tools: readonly LazyTool[]; truncated: boolean; ttlMs?: number }> {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js') as {
     Client: new (info: { name: string; version: string }) => LazyClient & { connect(transport: unknown): Promise<void> }
   }
@@ -533,7 +558,12 @@ export async function connectLazy(
   const client = new Client({ name: 'dsh-mcp-manager', version: '0.1' })
   try {
     await client.connect(transport)
-    return { client, ...(await listAllTools(client)) }
+    // Read once per connection, as a mounted server's are: the instructions
+    // belong to this initialization, not to any later tool listing. Over the
+    // row's limit, the connection is refused the way a mounted one is.
+    const instructions = attributedInstructions(config.serverName, client.getInstructions?.())
+    assertInstructionBytes(instructions, config.maxInstructionBytes ?? DEFAULT_MAX_INSTRUCTION_BYTES)
+    return { client, instructions, ...(await listAllTools(client)) }
   } catch (error) {
     await client.close().catch(() => {})
     throw error
@@ -557,7 +587,7 @@ export async function connectLazy(
 export async function connectLazyWithin(
   config: McpEntryConfig,
   budgetMs: number,
-): Promise<{ client: LazyClient; tools: readonly LazyTool[]; truncated: boolean; ttlMs?: number }> {
+): Promise<{ client: LazyClient; instructions: string; tools: readonly LazyTool[]; truncated: boolean; ttlMs?: number }> {
   const pending = connectLazy(config)
   try {
     return await withBudget(pending, budgetMs)
@@ -604,14 +634,7 @@ function admittedTools(
  * other probed service: without it the on-demand tools still work, and only
  * the inventory section and the hints are missing.
  */
-interface SystemPromptRegistry {
-  section(section: {
-    readonly name: string
-    readonly order: number
-    readonly interpolate?: boolean
-    readonly text: string | ((context: { readonly scope?: unknown }) => string)
-  }): () => void
-  getSectionOrder(name: string): number
+interface SystemPromptRegistry extends SectionRegistry {
   /** One runtime context in the calling scope, its text read at each assembly. */
   context(context: {
     readonly name: string
@@ -851,6 +874,9 @@ export function registerMcpTools(
       }
       view.connection = live
       view.claimId = claimId
+      // The server is loaded for this session from here on, so its
+      // instructions are the session's to see, whatever built the view.
+      publishInstructions(view)
       // A replaced connection already wrote the listing for every view that
       // shares its claim set, this one included.
       if (!replaced) {
@@ -1183,6 +1209,29 @@ export function registerMcpTools(
   }
 
   /**
+   * Publish the instructions of the server a view holds a connection to.
+   *
+   * Registered once per session and server, through the prompt registry the
+   * session's own context reaches, so the section is that session's alone. Its
+   * text is read from the connection the view holds at each assembly: a server
+   * the pool started again answers with what it says now, and the Harness
+   * replaces the earlier text and notices the change, as it does for a mounted
+   * server. Without a prompt registry in the session's scope the tools still
+   * load; only the instructions are missing, as the inventory is.
+   * @param view - a view that holds a connection.
+   */
+  const publishInstructions = (view: LoadedView): void => {
+    if (view.instructions !== undefined) return
+    const registry = agents.get(view.agentId)?.ctx.get('systemPrompt') as SectionRegistry | undefined
+    if (registry === undefined) return
+    view.instructions = registerInstructionsSection(
+      registry,
+      view.serverName,
+      () => view.connection?.instructions ?? '',
+    )
+  }
+
+  /**
    * Release one session's claim on one server: its own registrations first, then
    * the pool, which closes the connection only when no session holds it.
    */
@@ -1192,6 +1241,10 @@ export function registerMcpTools(
     if (perAgent === undefined || view === undefined) return false
     perAgent.delete(serverName)
     if (perAgent.size === 0) views.delete(agentId)
+    // The instructions go with the view: the Harness tells the session that
+    // they no longer apply, as it does when a mounted server goes away.
+    view.instructions?.()
+    delete view.instructions
     for (const dispose of [...view.definitions.values()].reverse()) dispose()
     view.definitions.clear()
     // The session's resource registration goes with its tools: the host's
@@ -1904,7 +1957,11 @@ export function registerMcpTools(
           `unknown or disabled MCP server "${serverName}" — load one of the MCP servers listed in your system prompt`,
         )
       }
-      const config = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), serverName)
+      const declared = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), serverName)
+      // A row that declares an instruction limit is held to it on demand too.
+      const config = row.maxInstructionBytes === undefined
+        ? declared
+        : { ...declared, maxInstructionBytes: row.maxInstructionBytes }
       // A row with an incomplete connection config cannot start, so the load
       // fails here with the actual reason instead of letting the client report
       // "connection failed". The settings page marks the same row as not
@@ -2062,6 +2119,7 @@ export function registerMcpTools(
       }
       viewsFor(agent.id).set(serverName, view)
       bindAgentScope(agent)
+      publishInstructions(view)
       return reportLoad(view, serverName, { query, wanted, detail, page }, policy, () => toolNamesFor(tools, agent.ctx, serverName, external))
     },
   }))
