@@ -23,6 +23,6 @@
 - 实际跑过的：
   - 先红后绿：`src/` 暂存回基线、只留新测试时，`tests/mcp-resources.spec.ts` 17 项里 15 项失败（另 2 项是否定断言，基线本来就能过），`tests/mcp-pool.spec.ts` 新增 3 项全部失败，合计 18 失败 / 56 通过；恢复改动后全过。
   - `pnpm run typecheck` 退出码 0；`pnpm test` 47 文件 / 681 项通过（基线 46 / 661）；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，重跑逐字节一致，`lib/` 随源码一起提交；`git diff --check` 退出码 0。
-- 未验证：`pnpm run test:harness`（本机没有宿主源码 checkout，`DSH_HARNESS_ROOT` 未设置）；真实宿主实例里由模型实际调用资源工具的端到端；设置页改过的两条文案没有在真实浏览器里目测。
+- 未验证：`pnpm run test:harness`（本机没有宿主源码 checkout，`DSH_HARNESS_ROOT` 未设置，配置加载即报错、退出码 1，一项都没跑）；真实宿主实例里由模型实际调用资源工具的端到端；设置页改过的两条文案没有在真实浏览器里目测。
 - 合并：已把集成分支 `feat/on-demand-server-context`（`ec49c53`，含工单 01）合并进本分支，冲突已解（`src/lazy-mcp.ts`、`docs/design-decisions.md`、`docs/testing.md`、`lib/index.mjs`）；合并后 `pnpm run typecheck` 退出码 0、`pnpm test` 48 文件 / 704 项通过、`pnpm run build` 重跑逐字节一致。
 - 读数明细见 `docs/testing.md` 的「2026-12-14 显式加载后查找和读取资源」一节。
