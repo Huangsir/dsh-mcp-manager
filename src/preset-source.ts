@@ -13,10 +13,11 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Entry, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
-import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
+import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 // Type-only: pulls the config editor's Context merge (ctx.configEditor).
 import type {} from '@deepseek-ai/dsh-config-editor'
+import { applyEntryPatchRows } from './entry-list-yaml.ts'
 import { entryListProblem, type PatchWarning } from './mcp-authoring.ts'
 import { AGENT_PRESET_MODULE } from './mcp-modules.ts'
 import type { McpTarget } from './types.ts'
@@ -157,6 +158,6 @@ export async function writePresetRows(
   await editor.edit(declaration.entry, (current) => {
     const rows = declaredRows(current, declaration.id)
     validate(rows)
-    return { ...current, plugins: applyEntryPatches(rows, [patch], warn) }
+    return { ...current, plugins: applyEntryPatchRows(rows, [patch], warn) }
   })
 }

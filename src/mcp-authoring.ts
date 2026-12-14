@@ -3,11 +3,11 @@
 import { readFileSync } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, extname, resolve } from 'node:path'
-import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
+import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { entryListYaml } from './entry-list-yaml.ts'
+import { applyEntryPatchRows, entryListYaml } from './entry-list-yaml.ts'
 import type { McpTarget } from './types.ts'
 
 export { MCP_CLIENT_MODULE } from './mcp-modules.ts'
@@ -216,7 +216,7 @@ export async function writeEntryListFile(
     }
     const rows = parsed as EntryOptions[]
     validate(rows)
-    const next = applyEntryPatches(rows, [patch], warn)
+    const next = applyEntryPatchRows(rows, [patch], warn)
     const content = extname(filename).toLowerCase() === '.json'
       ? JSON.stringify(next, null, 2) + '\n'
       : entryListYaml.stringify(next)

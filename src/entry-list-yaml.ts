@@ -13,6 +13,8 @@
 
 import { dump, load } from 'js-yaml'
 import * as includeYaml from '@deepseek-ai/cordis-plugin-include'
+import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
+import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 
 /** Parse and serialize entry lists in the Host Include's YAML dialect. */
 export interface EntryListYaml {
@@ -46,3 +48,24 @@ export const entryListYaml: EntryListYaml = current
         } as never),
       }
     })()
+
+/**
+ * Apply Loader patches across `@deepseek-ai/cordis-plugin-include` 1.0 and 1.2.
+ *
+ * 1.0 returned the patched `EntryOptions[]` as a bare array; 1.2 returns a
+ * `{ data, index }` `PatchResult`. Unwrap either shape to the entry list itself
+ * so callers never serialize a `PatchResult` into a composition file or preset
+ * `plugins` array.
+ */
+export function applyEntryPatchRows(
+  rows: EntryOptions[],
+  patches: PatchOptions[] | undefined,
+  warn: (message: string, ...args: unknown[]) => void,
+): EntryOptions[] {
+  const applied = includeYaml.applyEntryPatches(rows, patches, warn) as unknown
+  if (Array.isArray(applied)) return applied as EntryOptions[]
+  if (applied !== null && typeof applied === 'object' && Array.isArray((applied as { data?: unknown }).data)) {
+    return (applied as { data: EntryOptions[] }).data
+  }
+  throw new TypeError('applyEntryPatches returned neither an entry list nor a PatchResult with a data array')
+}
