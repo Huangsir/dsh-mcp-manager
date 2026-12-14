@@ -99,7 +99,7 @@ kind: "package-reference"
   - `lazy`：允许的行默认不挂载；同样走池的 SDK 直连，但**不注册任何工具**，把工具 schema 作为结果返回，模型用固定的 `mcp_call` 代理调用。工具列表永不变，请求缓存前缀零失效。
 - **理由**：默认值要覆盖大多数场景——既省 token，又保持原生工具绑定。`lazy` 的代理通道要求模型照抄 schema 里的参数，质量风险高于收益，因此不做默认。
 - **被否决**：默认 `lazy`（把质量风险推给所有用户）；只留 `eager`/`lazy` 两档（丢掉原生绑定这一最有价值的中间态）；让 `dynamic` 的"整台加载"走 harness 挂载而收窄的走插件注册（同一个模式两种代价，见 D8 的被否决 1）。
-- **代价**：`dynamic` 下每次 `mcp_load` 破坏一次前缀，长会话里这是真实成本；选择权交给用户。按需模式（`dynamic` / `lazy`）拿不到 server instructions 与 `mcp-resources` 工具（D8 的已知代价）。
+- **代价**：`dynamic` 下每次 `mcp_load` 破坏一次前缀，长会话里这是真实成本；选择权交给用户。按需模式（`dynamic` / `lazy`）拿不到 `mcp-resources` 工具（D8 的已知代价）；server instructions 自 D64 起在服务加载成功时按 `eager` 的方式提供。
 - **实现**：[`src/lazy-mcp.ts`](../src/lazy-mcp.ts) 的 `registerMcpTools`，模式由 `parseMcpLoadingMode` 收敛（无法识别的存量值回退 `dynamic`，不因一个拼错的值让设置提交失败）；三个模式是否注册按需工具、是否注册 `mcp_call` / `mcp_search` 由 `carrierFor`（[`src/mcp-carrier.ts`](../src/mcp-carrier.ts)）与 `mcpRegistrationKey(policy)` 决定。
 
 ### D3 注册落在 host 平面
@@ -187,7 +187,7 @@ kind: "package-reference"
   3. **改 harness 的 `mcp-client` 加工具过滤字段**：语义上最正，但要跨包改并发版；适配器已是公开导出，插件侧能拿到同样的绑定质量。
   4. **`agent.ctx.tools.restrict({ deny })` 事后遮罩**：它拒绝 scope-local 名字，而原生载体的工具正是 scope-local 的。
 - **已知代价（如实记录，不隐去）**：
-  - 按需加载（`dynamic` / `lazy`）绕开了 mcp-client，**拿不到 server instructions 与 `mcp-resources` 的共享资源工具**。工具本身的参数绑定、结果、错误与图片呈现与原生挂载一致（同一个适配器）。这是删掉 `mount` 载体换来的：以前只有"过滤行"付这份代价，现在所有按需行都付；要 resources，把该行放到 preset 并选 `eager`。
+  - 按需加载（`dynamic` / `lazy`）绕开了 mcp-client，**拿不到 `mcp-resources` 的共享资源工具**。工具本身的参数绑定、结果、错误与图片呈现与原生挂载一致（同一个适配器）。这是删掉 `mount` 载体换来的：以前只有"过滤行"付这份代价，现在所有按需行都付；要 resources，把该行放到 preset 并选 `eager`。server instructions 原先同在此列，2026-12-14 起由插件按 mcp-client 的方式自己注册（D64）。
   - 同一条 `mcp__<serverName>__` 命名空间在同一作用域只能有一个载体占着：同一 (会话, server) 的载体互斥，换载体 / 重载前必须先释放旧的一代。
   - `tools/list_changed` 的重同步由**池装在连接上的 `fallbackNotificationHandler`** 扇出到各会话视图（`resyncView` 不再逐视图串行；池自己的重新列目录是串行的），且**目录只由 `mcp_load` 的发现路径写回，重同步不回写目录缓存**——所以重同步只保证"已加载的会话看到新集合"，不会让缓存悄悄变新。
   - 服务器换工具列表时按**加载时那套规则**重新同步，不重新读设置（与 D6 一致）。
@@ -381,7 +381,7 @@ kind: "package-reference"
   - 常驻只到宿主重启为止，重新加载要再付一次冷启；**提交不同的加载模式会重建工具面并释放该模式的引用**，届时无人再持有的连接会停止——这是模式切换的既定语义，不是常驻失效。
   - 一份进程被多个会话共享：服务器自身崩溃会影响所有持有它的会话（旧行为下各会话相互隔离），但现在**崩溃可被感知并恢复**（D23）；**挂死**（进程还在、既不结束也不响应）仍然没有超时，那部分影响照旧。
   - **全局行的行为变了**：`dynamic`/`lazy` 下它们不再在启动时被组合挂载，而是被内存拦截、由 `mcp_load` 按需拉起；工具过滤对全局行仍不生效（规则藏不掉组合已经注册的工具，见 D6）。设置页的全局分组文案随之改了。
-  - **按需模式拿不到 server instructions 与 `mcp-resources`**（`mount` 载体删除的代价，见 D8）；要这两样把行放 preset 并选 `eager`。
+  - **按需模式拿不到 `mcp-resources`**（`mount` 载体删除的代价，见 D8）；要它把行放 preset 并选 `eager`。server instructions 自 D64 起由按需加载自己提供。
   - "启动零拉起"依赖三条机制都成立（D5）；被 hold 的行没有 fiber，所以取行集合的变化必须由 `onRowTaken` / `onCaptured` 上报。
 - **证据**：
   - **框架层**：`npm run test:harness` **6 文件 / 25 项通过**——`zero-launch`（4 项）断言 `dynamic` 下 `mcp-client` 回调执行 **0 次**（`eager` 对照 1 次）；`global-zero-launch`（5 项）把同一条结论扩到全局行（含 late hold 接管与"用户文件完好"）；`on-demand-pool` 断言两次 `mcp_load` 只 `opened === 1`、会话销毁后连接存活、末位释放才关闭、切回 `eager` 能恢复挂载；`global-toggle` 覆盖全局行开关与只读判据。
@@ -978,8 +978,20 @@ tool search 默认开启：会话启动时进上下文的只有**工具名 + 服
 - **取舍与已知限制**　只出现在查询参数或片段里的词不参与匹配。域名只去掉最后一段，`.co.uk` 仍保留 `co`。全角括号用来分隔中文备注，路径中未经百分号编码的全角括号会提前结束链接，后面的参数可能参与匹配。裸链接的查询参数后若紧贴 Markdown 链接，后者可能被当作参数值忽略，两个链接之间加空格即可分开。真实模型调用顺序未验证，见 `docs/testing.md`。
 - **测试**：`tests/mcp-search.spec.ts` 新增 6 项（脱敏链接忽略参数与 `.net` 同时 `matchTools` 保持原样；多链接、中文标点、路径、单段主机名与 IPv4/IPv6、凭据、尾点与省略号、端口与片段；畸形链接退回原文；Markdown 右括号紧接正文、路径内配对半角括号、中文冒号与全角括号备注及逗号直连多链接；路径含非法 `%` 编码时仍保留链接精简；2000 个相邻 Markdown 链接单向线性扫描不栈溢出）；`tests/mcp-proactive.spec.ts` 新增 1 项脱敏原型链接全选 4 个 Penpot 工具且原消息链接完整保留，并在现有 YApi 用例补 `interface` 只靠路径命中验证。结果见 `docs/testing.md`。
 
-### D64 按需加载时保留服务指令和资源（已确认，待实现）
+### D64 按需加载时保留服务指令和资源（2026-12-14；服务指令已实现，共享资源工具待实现）
 
 D8 记录的按需加载限制使 Agent 能调用 DAM 工具，却看不到服务要求它先读的规范。`dynamic` 和 `lazy` 将保留业务工具的按需选择，在服务加载成功时按 `eager` 的方式提供服务指令和三个共享资源工具。插件只管理各 Agent 已加载的服务，权限由 DSH 处理，阅读和遵守规范由 Agent 负责。插件不额外检查权限，不代读或拦截业务调用。
 
 即使服务没有资源能力，也纳入共享工具。接受 `lazy` 首次增加和最后移除这组工具时可能影响请求缓存。主动注册使用随工具目录保存的指令，旧目录未记录指令时先提示显式加载。详见[设计与验收场景](superpowers/specs/2026-12-14-on-demand-server-context-design.md)。
+
+- **已实现：服务指令（工单 01）**。
+  - 指令随连接走：`connectLazy` 连接成功后读一次 `client.getInstructions()`，经 `attributedInstructions` 归属（`### MCP server: <服务名>` 标题，只去尾部空白，花括号原样），再按行的 `maxInstructionBytes` 校验 UTF-8 字节数（未声明、或不是 ≥ 1 的整数时用 32 768，与 mcp-client 相同）。超限与原生挂载一致：连接被拒绝、服务记为未加载，不截断、不发布、不影响已加载的服务。
+  - 发布落点：每个已加载视图（`LoadedView`）拿到连接后，经**加载方 agent** 的 `agent.ctx.get('systemPrompt')` 注册一个段落：名字 `mcp:<服务名>`、顺序 `MCP_SERVERS`、`interpolate: false`，替换与撤回提示的措辞与 mcp-client 相同。段文本每次装配时从视图当前持有的连接读取，所以池重启换上的连接带来新指令时无需新的注册；重启后的指令超限时重启被拒绝、视图仍持有原连接，段落文本不变。作用域里没有 `systemPrompt` 时工具照常加载，只是没有指令段。
+  - 一份注册：`publishInstructions` 对同一视图幂等，整台加宽、并行加载、反复调用都不新增段落。0.1.7 的宿主对同作用域重名注册会抛错，所以这是硬约束。
+  - 主动注册的视图：条目来自目录、尚未连接，段落等首次调用真正连上（`ensureConnected`）后才发布；只给线索（`proactive: 'hint'`）不连接也不发布。
+  - 撤销：`mcp_unload`、异常断连导致服务移除、模式切换（`registration.dispose()`）、Agent 销毁都经 `releaseView` 先撤销该视图的段落，再释放工具与 claim；其他 Agent 的段落不受影响。
+  - 不发布的情形：按名或关键词收窄未命中、未知服务、仅 `mcp_search` 检索（只索引不连接）、仅线索。
+  - 不做的事：不代读规范、不检查阅读记录、不因未读拦截业务调用，也不新增权限判断（权限由 DSH 处理）。
+  - 规则只在 [`src/mcp-server-context.ts`](../src/mcp-server-context.ts) 一份（纯模块，宿主侧，`src/client/` 不要引用）；[`src/lazy-mcp.ts`](../src/lazy-mcp.ts) 只在视图生命周期里调用它。
+  - 验证：见 [testing.md](testing.md) 的 2026-12-14 记录——用假的系统提示注册表与 SDK 替身验证到段落的注册形状、文本与撤销；真实宿主上的装配、变更/撤回提示与压缩重建未验证。
+- **待实现**：三个共享资源工具（工单 02）；主动注册随目录保存指令、旧目录未记录时提示显式加载（工单 03）。

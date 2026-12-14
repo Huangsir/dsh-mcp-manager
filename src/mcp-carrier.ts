@@ -78,6 +78,12 @@ export interface LazyClient {
   ): Promise<unknown>
   close(): Promise<void>
   /**
+   * The instructions the server returned when it initialized, when it returned
+   * any. Read once per connection, right after `connect`, the way the
+   * harness's `mcp-client` reads them.
+   */
+  getInstructions?(): string | undefined
+  /**
    * Listener for notifications this client has no dedicated handler for. The
    * native carrier assigns it to follow `notifications/tools/list_changed`.
    */
