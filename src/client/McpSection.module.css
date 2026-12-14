@@ -689,18 +689,30 @@
 }
 
 /* The default card is 380px wide, which fits neither the JSON spec nor a tool
-   listing with names and descriptions; widen it beyond the reading dialogs. */
-.mcpEditorDialog {
+   listing with names and descriptions; widen it beyond the reading dialogs.
+   Double the selector so it stays above Modal's `.dialog` even when host
+   primitive stylesheets are mounted later in `<head>`. */
+.mcpEditorDialog.mcpEditorDialog {
   /* The body's height budget, stated once: the body and the tool listing
      inside it both take their limit from it. */
   --mcp-editor-body-max: min(70dvh, 640px);
   box-sizing: border-box;
   width: min(640px, 100%);
+  max-height: 100%;
+}
+
+/* Opened from the standalone sidebar page: widen the card and deepen the body
+   to use the full-viewport space cleanly while still shrinking on narrow screens. */
+.mcpEditorDialog.mcpEditorDialogStandalone {
+  --mcp-editor-body-max: min(78dvh, 760px);
+  width: min(760px, 100%);
 }
 
 /* Modal content budget: the dialogs scroll internally instead of growing the
    page, and the action row keeps its own separator. */
-.mcpEditorContent {
+.mcpEditorContent.mcpEditorContent {
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: var(--mcp-editor-body-max);
   overflow: auto;
 }
@@ -793,6 +805,10 @@
   resize: vertical;
   white-space: pre;
   overflow: auto;
+}
+
+.mcpEditorDialogStandalone .formJson {
+  min-height: 260px;
 }
 
 .formError {

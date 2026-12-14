@@ -52,6 +52,8 @@ export type McpEditorRequest = AddMcpRequest | EditMcpRequest
 
 interface McpEditorProps {
   readonly open: boolean
+  /** Whether this dialog was opened from the standalone sidebar main page. */
+  readonly standalone?: boolean
   readonly mode: McpEditorMode
   readonly server: McpServer | undefined
   readonly disabled: boolean
@@ -253,7 +255,7 @@ function McpCredentialsPane({ json, kind, baseline, disabled, onPush, t }: {
 }
 
 /** Modal editor split into a pane for the row's fields and a pane for its tools. */
-export function McpEditor({ open, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit, onSaved }: McpEditorProps): ReactNode {
+export function McpEditor({ open, standalone = false, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit, onSaved }: McpEditorProps): ReactNode {
   const [tab, setTab] = useState<McpEditorTab>(openTab)
   const tabId = useId()
   /**
@@ -928,6 +930,9 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
   const scopeLabel = mode === 'edit'
     ? (server?.scope === 'global' ? t('mcp.scopeGlobal') : presetName(presetOptions.find(preset => preset.id === server?.presetId) ?? { id: server?.presetId ?? '' }))
     : undefined
+  const dialogClassName = [css.mcpEditorDialog, standalone ? css.mcpEditorDialogStandalone : '']
+    .filter(Boolean)
+    .join(' ')
   return (
     <Modal
       open={open}
@@ -935,7 +940,7 @@ export function McpEditor({ open, mode, server, disabled, busy, error, describeM
       title={titleText}
       closeLabel={t('mcp.form.close')}
       description={t('mcp.form.hint')}
-      className={css.mcpEditorDialog ?? ''}
+      className={dialogClassName}
       contentClassName={css.mcpEditorContent ?? ''}
       footer={(
         <div className={css.formActions}>

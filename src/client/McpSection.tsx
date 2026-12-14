@@ -1188,6 +1188,7 @@ export function McpSection(props: McpSectionProps & { standalone?: boolean }): R
       </div>
       <McpEditor
         open={editor.open}
+        standalone={props.standalone === true}
         mode={editor.mode}
         server={editor.server}
         disabled={false}

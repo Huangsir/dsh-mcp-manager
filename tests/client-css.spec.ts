@@ -212,3 +212,22 @@ describe.each(SHEETS)('$name standard', (sheet) => {
     for (const declaration of neutral) expect(declaration[1]).toBe('0.5')
   })
 })
+
+describe('editor dialog sizing', () => {
+  const section = withoutComments(read('../src/client/McpSection.module.css'))
+
+  it('beats the host Modal default width regardless of stylesheet order', () => {
+    // Host DocumentStyles can insert @deepseek-ai/dsh-client-ui-primitives
+    // after this plugin's manual <style> tag; doubled class selectors keep
+    // specificity (0,2,0) above Modal.module.css `.dialog` (0,1,0).
+    expect(section).toMatch(/\.mcpEditorDialog\.mcpEditorDialog\s*\{[^}]*width:\s*min\(640px,\s*100%\);/s)
+    expect(section).toMatch(/\.mcpEditorDialog\.mcpEditorDialog\s*\{[^}]*max-height:\s*100%;/s)
+    expect(section).toMatch(/\.mcpEditorContent\.mcpEditorContent\s*\{[^}]*min-height:\s*0;/s)
+  })
+
+  it('widens and deepens the editor dialog when opened from the standalone sidebar panel', () => {
+    expect(section).toMatch(/\.mcpEditorDialog\.mcpEditorDialogStandalone\s*\{[^}]*--mcp-editor-body-max:\s*min\(78dvh,\s*760px\);/s)
+    expect(section).toMatch(/\.mcpEditorDialog\.mcpEditorDialogStandalone\s*\{[^}]*width:\s*min\(760px,\s*100%\);/s)
+    expect(section).toMatch(/\.mcpEditorDialogStandalone\s+\.formJson\s*\{[^}]*min-height:\s*260px;/s)
+  })
+})

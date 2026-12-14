@@ -114,6 +114,46 @@ async function runPanel(width, height, extra = '') {
   } finally { await page.close() }
 }
 
+async function runEditorDialogScenario({ panel, width, height, expectedWidth, minJsonHeight, screenshotName }) {
+  const label = `editor-${panel ? 'panel' : 'settings'}-${width}x${height}`
+  const page = await browser.newPage({ viewport: { width, height } })
+  page.on('pageerror', error => errors.push({ label, message: error.message }))
+  page.on('console', message => { if (message.type() === 'error') errors.push({ label, message: message.text() }) })
+  try {
+    await openFixture(page, `${panel ? 'panel=1&' : ''}count=4`)
+    await page.locator('[data-mcp-name]').first().waitFor()
+    await page.evaluate(() => {
+      window.__mcpFixture.setLanguage('zh')
+      // Reproduce real DSH DocumentStyles order: host Modal.module.css appears after plugin styles.
+      const modalStyle = [...document.head.querySelectorAll('style[data-fixture-css]')].find(el => el.dataset.fixtureCss?.endsWith('Modal.module.css'))
+      if (!modalStyle) throw new Error('Modal.module.css style tag missing')
+      document.head.appendChild(modalStyle)
+    })
+    await settle(page)
+    await page.locator('[data-mcp-name]').first().click({ position: { x: 10, y: 10 } })
+    const dialog = page.getByRole('dialog')
+    await dialog.waitFor()
+    await dialog.locator('textarea').waitFor()
+    await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))))
+    await settle(page)
+    const box = await dialog.boundingBox()
+    const jsonBox = await dialog.locator('textarea').boundingBox()
+    const saveBox = await dialog.getByRole('button', { name: '保存', exact: true }).boundingBox()
+    assert.ok(box, `${label}: dialog box missing`)
+    assert.ok(Math.abs(box.width - expectedWidth) <= 2, `${label}: dialog width ${box.width} != expected ${expectedWidth}`)
+    assert.ok(box.x >= 20 && box.x + box.width <= width - 20, `${label}: dialog horizontal bounds escaped viewport ${JSON.stringify(box)}`)
+    assert.ok(box.y >= 20 && box.y + box.height <= height - 20, `${label}: dialog vertical bounds escaped viewport ${JSON.stringify(box)}`)
+    assert.ok(saveBox && saveBox.y + saveBox.height <= height - 20, `${label}: save button clipped ${JSON.stringify(saveBox)}`)
+    if (minJsonHeight) assert.ok(jsonBox && jsonBox.height >= minJsonHeight, `${label}: json box height ${jsonBox?.height} < ${minJsonHeight}`)
+    if (screenshotName) await page.screenshot({ path: join(outputDir, screenshotName) })
+    results.push({ label, status: 'passed', box, jsonHeight: jsonBox?.height, saveBottom: saveBox?.y + saveBox?.height })
+    console.log(`PASS ${label}: width=${Math.round(box.width)} height=${Math.round(box.height)} jsonHeight=${Math.round(jsonBox?.height ?? 0)}`)
+  } catch (error) {
+    await page.screenshot({ path: join(outputDir, `FAIL-${label}.png`) }).catch(() => {})
+    throw error
+  } finally { await page.close() }
+}
+
 async function runScenario(options) {
   const { width, height = 900, dark = false, reduced = false, narrow = false, nav = false } = options
   const label = `${width}x${height}-${dark ? 'dark' : 'light'}-${reduced ? 'reduced' : 'motion'}${narrow ? '-narrow' : ''}${nav ? '-nav' : ''}`
@@ -396,6 +436,10 @@ try {
   for (const width of [1440, 800, 390, 320]) await runPanel(width, 820)
   await runPanel(390, 420)
   await runPanel(390, 500, 'globalUnavailable=1')
+  await runEditorDialogScenario({ panel: false, width: 1440, height: 820, expectedWidth: 640, screenshotName: 'editor-settings-1440.png' })
+  await runEditorDialogScenario({ panel: true, width: 1440, height: 820, expectedWidth: 760, minJsonHeight: 258, screenshotName: 'editor-panel-1440.png' })
+  await runEditorDialogScenario({ panel: true, width: 800, height: 820, expectedWidth: 752 })
+  await runEditorDialogScenario({ panel: true, width: 390, height: 540, expectedWidth: 342, screenshotName: 'editor-panel-390x540.png' })
   const limit = process.env.DSH_MCP_SCROLL_QUICK === '1' ? [1440] : widths
   for (const width of limit) for (const dark of [false, true]) for (const reduced of [false, true]) await runScenario({ width, dark, reduced })
   for (const options of [{ width: 1440, narrow: true }, { width: 1440, nav: true }, { width: 390, height: 560 }, { width: 1440, height: 480 }, { width: 761, height: 560, dark: true }]) await runScenario(options)
