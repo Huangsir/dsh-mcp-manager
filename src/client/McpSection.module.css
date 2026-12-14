@@ -28,6 +28,66 @@
 
 /* ---- Page header and tabs ---- */
 
+.topBar {
+  display: contents;
+}
+
+.section[data-standalone] {
+  --page-gutter: clamp(16px, 4%, 48px);
+  max-width: calc(960px + 2 * var(--page-gutter));
+  margin-inline: auto;
+  padding: 0 var(--page-gutter) 20px;
+  overflow-y: auto;
+}
+
+.section[data-standalone] .topBar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex: none;
+  padding-top: 28px;
+}
+
+[data-platform='darwin'] .section[data-standalone] .topBar {
+  padding-top: calc(28px + var(--dsh-frame-top-clearance, 0px));
+}
+
+.section[data-standalone] .pageTitle {
+  font: var(--dsw-font-l-20);
+}
+
+.section[data-standalone] .tabPanel,
+.section[data-standalone] .rosterBlock {
+  min-height: min-content;
+}
+
+.section[data-standalone] .tabPanel[data-scroll='settings'] {
+  min-height: 160px;
+}
+
+.section[data-standalone] .rosterBody {
+  flex: 1 1 160px;
+  min-height: 160px;
+}
+
+@container mcp-manager (min-width: 720px) {
+  .section[data-standalone] .topBar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 8px;
+  }
+
+  .section[data-standalone] .pageHead {
+    flex: 1;
+  }
+
+  .section[data-standalone] .tabs {
+    width: 220px;
+  }
+}
+
 .pageHead {
   flex: none;
   display: flex;
@@ -536,6 +596,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.positionError {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-state-error-primary);
+}
 .mcpFailure {
   display: flex;
   flex-wrap: wrap;

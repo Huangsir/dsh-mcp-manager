@@ -122,6 +122,7 @@ export interface McpServer {
 
 /** The fields this plugin persists for the MCP management surface. */
 export interface McpSettingsFlags {
+  position: string
   /** `eager`, `dynamic` or `lazy`; see {@link McpLoadingOption}. */
   loading: string
   /** Plugin-owned MCP row descriptions keyed by {@link mcpRowKey}. */
@@ -221,7 +222,14 @@ export interface McpRosterView {
 }
 
 /** Snapshot the section renders. */
+export type McpPosition = 'sidebar' | 'settings'
+
 export interface McpSectionState {
+  position: McpPosition
+  /** Shared revision bumped whenever any mounted view changes the server roster. */
+  rosterVersion?: number
+  /** Shared revision bumped whenever any mounted view changes the tool catalogue. */
+  catalogVersion?: number
   /** Whether the namespace is exposed to this client. */
   available: boolean
   /** Whether the Host document accepts writes. */
@@ -246,6 +254,11 @@ export interface McpSectionFace {
   }
   /** Persist the MCP loading mode the user picked. */
   setMcpLoading: (mode: McpLoadingOption) => Promise<void>
+  setMcpPosition: (position: McpPosition) => Promise<void>
+  /** Tell every mounted MCP surface to re-read the server roster. */
+  notifyRosterChanged?: () => void
+  /** Tell every mounted MCP surface to re-read the persisted tool catalogue state. */
+  notifyCatalogChanged?: () => void
   /** Persist one MCP row's description; resolves once the Host accepted the write. */
   updateMcpDescription: (key: string, description: string) => Promise<void>
   /**
@@ -382,6 +395,8 @@ export class McpSettingsController {
    * to replace, so the new pick is written all the same.
    */
   private loadingWritten: McpLoadingOption | undefined
+  private rosterVersion = 0
+  private catalogVersion = 0
 
   /**
    * @param scope - the `mcp-manager` configuration form.
@@ -413,6 +428,23 @@ export class McpSettingsController {
     return {
       hooks: { mcpSettings: this.store },
       setMcpLoading: (mode) => this.setMcpLoading(mode),
+      setMcpPosition: position => this.enqueueWrite(async () => {
+        const snapshot = this.scope.getSnapshot()
+        if (snapshot.status !== 'ready' || !snapshot.writable) {
+          throw new McpSaveError('not-writable', 'the MCP settings document is not writable')
+        }
+        if (!await this.scope.set('position', position)) {
+          throw new McpSaveError('not-writable', 'MCP position was not saved')
+        }
+      }),
+      notifyRosterChanged: () => {
+        this.rosterVersion += 1
+        this.store.set(this.projection())
+      },
+      notifyCatalogChanged: () => {
+        this.catalogVersion += 1
+        this.store.set(this.projection())
+      },
       updateMcpDescription: (key, description) => this.updateMcpDescription(key, description),
       updateMcpTools: (key, patterns) => this.updateMcpTools(key, patterns),
       setOptimize: (field, value) => this.setOptimize(field, value),
@@ -562,6 +594,9 @@ export class McpSettingsController {
     const snapshot = this.scope.getSnapshot()
     return {
       available: snapshot.status === 'ready',
+      position: snapshot.value?.position === 'sidebar' ? 'sidebar' : 'settings',
+      rosterVersion: this.rosterVersion,
+      catalogVersion: this.catalogVersion,
       writable: snapshot.writable,
       loading: snapshot.value?.loading ?? 'dynamic',
       descriptions: snapshot.value?.descriptions ?? {},

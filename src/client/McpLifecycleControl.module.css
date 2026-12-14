@@ -29,6 +29,7 @@
    the segments. */
 .head {
   display: flex;
+  flex-wrap: var(--mcp-row-head-wrap, nowrap);
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -36,9 +37,12 @@
 
 .headSide {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex: none;
+  max-width: 100%;
 }
 
 /* The idle time reads like any settings row: what is asked at the left, the
@@ -96,10 +100,4 @@
   margin: 0;
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-tertiary);
-}
-
-@container mcp-manager (max-width: 480px) {
-  .head {
-    flex-wrap: wrap;
-  }
 }

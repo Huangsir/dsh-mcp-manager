@@ -10,6 +10,11 @@ export const NS = 'settings.mcpManager'
 
 const zh = {
   'nav': 'MCP 管理',
+  'mcp.position.title': 'MCP 位置',
+  'mcp.position.sidebar': '侧边栏',
+  'mcp.position.settings': '设置页',
+  'mcp.position.both': '从左侧导航打开独立页面，也可以继续在设置中管理 MCP。',
+  'mcp.position.only': '仅在设置中管理 MCP。',
   'mcp.page.title': 'MCP',
   'mcp.page.intro': '管理可用的 MCP 服务器，决定它们何时进上下文、一次把多少工具内容交给模型。',
   'mcp.tabs.label': 'MCP 设置分区',
@@ -239,6 +244,11 @@ export type McpSectionKey = keyof typeof zh
 
 const en: Record<McpSectionKey, string> = {
   'nav': 'MCP Management',
+  'mcp.position.title': 'MCP location',
+  'mcp.position.sidebar': 'Sidebar',
+  'mcp.position.settings': 'Settings',
+  'mcp.position.both': 'Open MCP from the left sidebar or manage it here in Settings.',
+  'mcp.position.only': 'Manage MCP in Settings only.',
   'mcp.page.title': 'MCP',
   'mcp.page.intro': 'Manage the available MCP servers, when they enter the context, and how much of a tool list one call hands to the model.',
   'mcp.tabs.label': 'MCP settings sections',

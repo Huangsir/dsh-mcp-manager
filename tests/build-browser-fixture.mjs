@@ -80,7 +80,7 @@ for (const name of themeFiles) {
 }
 await writeFile(join(out, 'theme.css'), sheets.join('\n'))
 const entry = await readFile(join(out, 'fixture.js'))
-const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MCP roster scroll fixture</title><link rel="stylesheet" href="/theme.css"><style>html,body,#root{height:100%;margin:0}body{font-family:var(--dsw-font-family);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}#fixture-ancestor{height:100%;overflow:auto}#fixture-stage{height:100%;position:relative}#fixture-ancestor-tail{height:120px}#fixture-panel[data-narrow="true"]{width:420px}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>`
+const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MCP roster scroll fixture</title><link rel="stylesheet" href="/theme.css"><style>html,body,#root{height:100%;margin:0}body{font-family:var(--dsw-font-family);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}#fixture-ancestor{height:100%;overflow:auto}#fixture-stage{height:100%;position:relative}#fixture-ancestor-tail{height:120px}#fixture-panel:not([data-nav="true"]){grid-template-columns:0 minmax(0,1fr)}#fixture-panel[data-narrow="true"]{width:420px}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>`
 await writeFile(join(out, 'index.html'), html)
 const details = []
 for (const filename of [...inputs].sort()) {

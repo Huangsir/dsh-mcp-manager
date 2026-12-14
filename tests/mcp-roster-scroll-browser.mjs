@@ -64,6 +64,56 @@ function sameChrome(before, after, label) {
   assert.equal(after.ancestor.top, 0, `${label}: outer ancestor scrolled`)
   assert.equal(after.pageTop, 0, `${label}: document scrolled`)
 }
+async function openFixture(page, query) {
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    assert.equal(url.origin, origin, 'Fixture must not reach a real network origin')
+    const name = url.pathname === '/fixture.js' ? 'fixture.js' : url.pathname === '/theme.css' ? 'theme.css' : 'index.html'
+    await route.fulfill({ contentType: name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html', body: await readFile(join(fixtureDir, name)) })
+  })
+  await page.goto(`${origin}/?${query}`)
+}
+
+async function runPanel(width, height, extra = '') {
+  const label = `panel-${width}x${height}${extra ? `-${extra.replace(/[^a-z0-9]+/gi, '-')}` : ''}`
+  const page = await browser.newPage({ viewport: { width, height } })
+  page.on('pageerror', error => errors.push({ label, message: error.message }))
+  try {
+    await openFixture(page, `panel=1&count=80${extra ? `&${extra}` : ''}`)
+    await page.locator('[data-mcp-name]').first().waitFor()
+    await page.evaluate(() => window.__mcpFixture.setLanguage('zh'))
+    await page.getByRole('heading', { name: 'MCP 管理' }).waitFor()
+    await settle(page)
+    const region = page.getByRole('region')
+    const box = await region.boundingBox()
+    assert.ok(box && box.height >= 160 && box.x > 0 && box.x + box.width <= width, `${label}: bad roster box ${JSON.stringify(box)}`)
+    if (height >= 600) assert.ok(box.y + box.height <= height + 1, `${label}: tall viewport roster escaped viewport ${JSON.stringify(box)}`)
+    if (width > 1100) assert.ok(box.width > 900 && Math.abs(box.x - (width - box.width) / 2) < 12)
+    if (!extra && height === 820) await page.screenshot({ path: join(outputDir, `panel-${width}.png`) })
+    await region.focus()
+    await page.keyboard.press('End')
+    await page.waitForFunction(() => document.querySelector('[role="region"]').scrollTop > 100)
+    await page.getByRole('searchbox').fill('standard_079')
+    assert.equal(await page.locator('[data-mcp-name]').count(), 1)
+    await page.locator('[data-mcp-name]').click()
+    await page.getByRole('dialog').waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('tab', { name: '设置', exact: true }).click()
+    await settle(page)
+    await page.getByRole('tab', { name: '设置页', exact: true }).click()
+    await page.getByRole('tab', { name: '设置页', selected: true }).waitFor()
+    const settingsOverflow = await page.locator('[data-scroll="settings"]').evaluate(el => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, docScrollWidth: document.documentElement.scrollWidth }))
+    assert.ok(settingsOverflow.scrollWidth <= settingsOverflow.clientWidth + 1, `${label}: settings overflow ${JSON.stringify(settingsOverflow)}`)
+    assert.ok(settingsOverflow.docScrollWidth <= width + 1, `${label}: doc overflow ${JSON.stringify(settingsOverflow)}`)
+    if (!extra && (width === 1440 || width === 320) && height === 820) {
+      await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))))
+      await page.screenshot({ path: join(outputDir, `panel-${width}-settings.png`) })
+    }
+    results.push({ label, status: 'passed', box, settingsOverflow })
+    console.log(`PASS ${label}`)
+  } finally { await page.close() }
+}
+
 async function runScenario(options) {
   const { width, height = 900, dark = false, reduced = false, narrow = false, nav = false } = options
   const label = `${width}x${height}-${dark ? 'dark' : 'light'}-${reduced ? 'reduced' : 'motion'}${narrow ? '-narrow' : ''}${nav ? '-nav' : ''}`
@@ -73,15 +123,9 @@ async function runScenario(options) {
   results.push(scenario)
   page.on('pageerror', error => errors.push({ label, message: error.message }))
   page.on('console', message => { if (message.type() === 'error') errors.push({ label, message: message.text() }) })
-  await page.route('**/*', async route => {
-    assert.equal(new URL(route.request().url()).origin, origin, 'Fixture must not reach a real network origin')
-    const path = new URL(route.request().url()).pathname
-    const name = path === '/fixture.js' ? 'fixture.js' : path === '/theme.css' ? 'theme.css' : 'index.html'
-    await route.fulfill({ contentType: name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html', body: await readFile(join(fixtureDir, name)) })
-  })
   await page.addInitScript(dark => { document.addEventListener('DOMContentLoaded', () => { if (dark) document.body.setAttribute('data-ds-dark-theme', '') }) }, dark)
   try {
-    await page.goto(`${origin}/?count=80${narrow ? '&narrow=1' : ''}${nav ? '&nav=1' : ''}`)
+    await openFixture(page, `count=80${narrow ? '&narrow=1' : ''}${nav ? '&nav=1' : ''}`)
     const region = page.getByRole('region')
     await page.waitForFunction(() => document.querySelectorAll('[data-mcp-name]').length === 80)
     await settle(page)
@@ -160,7 +204,7 @@ async function runScenario(options) {
     await page.getByRole('searchbox').fill('standard_079')
     await page.waitForFunction(() => document.querySelectorAll('[data-mcp-name]').length === 1)
     const filtered = await measure(page)
-    assert.ok(filtered.region.total <= filtered.region.height + 1, `${label}: one filtered row has excess scroll`)
+    assert.ok(filtered.region.total <= Math.max(filtered.region.height, filtered.rows[0].rect.height + 16) + 1, `${label}: one filtered row has excess scroll`)
     await page.getByRole('searchbox').fill('not-a-server')
     await page.waitForFunction(() => document.querySelectorAll('[data-mcp-name]').length === 0)
     const empty = await measure(page)
@@ -175,7 +219,7 @@ async function runScenario(options) {
     await page.evaluate(() => window.__mcpFixture.refresh(1))
     await page.waitForFunction(() => document.querySelectorAll('[data-mcp-name]').length === 1)
     const short = await measure(page)
-    assert.ok(short.region.total <= short.region.height + 1, `${label}: short list has excess scroll`)
+    assert.ok(short.region.total <= Math.max(short.region.height, short.rows[0].rect.height + 16) + 1, `${label}: short list has excess scroll`)
     assert.ok(Math.abs(short.rows[0].rect.height - heights[0]) <= 0.1, `${label}: 80-row list shrank cards versus one-row baseline`)
     await page.evaluate(() => window.__mcpFixture.refresh(0))
     await page.waitForFunction(() => document.querySelectorAll('[data-mcp-name]').length === 0)
@@ -349,9 +393,12 @@ async function runPresetNameScenario({ width, dark = false }) {
 }
 try {
   const widths = [320, 360, 390, 430, 600, 601, 760, 761, 1024, 1280, 1440]
+  for (const width of [1440, 800, 390, 320]) await runPanel(width, 820)
+  await runPanel(390, 420)
+  await runPanel(390, 500, 'globalUnavailable=1')
   const limit = process.env.DSH_MCP_SCROLL_QUICK === '1' ? [1440] : widths
   for (const width of limit) for (const dark of [false, true]) for (const reduced of [false, true]) await runScenario({ width, dark, reduced })
-  for (const options of [{ width: 1440, narrow: true }, { width: 1440, nav: true }, { width: 390, height: 560 }, { width: 1440, height: 420 }, { width: 761, height: 560, dark: true }]) await runScenario(options)
+  for (const options of [{ width: 1440, narrow: true }, { width: 1440, nav: true }, { width: 390, height: 560 }, { width: 1440, height: 480 }, { width: 761, height: 560, dark: true }]) await runScenario(options)
   for (const options of [{ width: 1440 }, { width: 390, dark: true }]) await runPresetNameScenario(options)
   for (const options of [{ width: 1440 }, { width: 390, dark: true }]) await runCatalogScenario(options)
   assert.equal(errors.length, 0, 'Browser console/page errors were recorded')

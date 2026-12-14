@@ -23,7 +23,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { Button, IconChevronDownOutlineRegular, Menu, SegmentedControl, SegmentedTabs, StateDot, Switch, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AddMcpRequest, DescribeMcpRequest, DescribeMcpResult, EditMcpRequest, ListMcpToolsRequest, McpRowReadOnly } from '../types.ts'
 import { parseMcpLifecycle } from '../mcp-lifecycle.ts'
 import { toolRuleEntries } from '../mcp-tool-filter.ts'
@@ -39,6 +39,7 @@ import {
   type McpLoadingOption,
   type McpPhase,
   type McpPlane,
+  type McpPosition,
   type McpPresetOption,
   type McpSectionFace,
   type McpServer,
@@ -85,8 +86,7 @@ function rowActionState(
 
 /** Full component props. */
 export type McpSectionProps =
-  PropsRuntime<'settings.section'>
-  & PropsLocale<'settings.mcpManager'>
+  PropsLocale<'settings.mcpManager'>
   & InjectFace<McpSectionFace>
 
 /** Localized `t` bound to this section's dictionary namespace. */
@@ -498,14 +498,70 @@ function McpRosterSkeleton({ label }: { readonly label: string }): ReactNode {
   )
 }
 
+export function McpPanelIcon({ size }: { size: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+      <rect x="3" y="3.5" width="18" height="7" rx="2.5" />
+      <rect x="3" y="13.5" width="18" height="7" rx="2.5" />
+      <path d="M7 7h.5M7 17h.5M14 7h3m-3 10h3" />
+    </svg>
+  )
+}
+
+export function McpPanel(props: McpSectionProps): ReactNode {
+  return <McpSection {...props} standalone />
+}
+
+function PositionPicker({ value, disabled, save, t }: {
+  value: McpPosition
+  disabled: boolean
+  save: McpSectionProps['setMcpPosition']
+  t: Translate
+}): ReactNode {
+  const id = useId()
+  const [status, setStatus] = useState<'idle' | 'saving' | 'failed'>('idle')
+  useEffect(() => { setStatus('idle') }, [value])
+  const options = [
+    { value: 'sidebar', label: t('mcp.position.sidebar') },
+    { value: 'settings', label: t('mcp.position.settings') },
+  ] as const
+  return (
+    <div className={css.modeRow}>
+      <div className={css.modeHead}>
+        <span className={css.modeLabel}>{t('mcp.position.title')}</span>
+        <SegmentedControl<McpPosition>
+          id={id} label={t('mcp.position.title')} className={css.modeControl}
+          options={options} disabled={disabled || status === 'saving'} value={value}
+          onChange={next => {
+            setStatus('saving')
+            void save(next).then(() => setStatus('idle'), () => setStatus('failed'))
+          }}
+        />
+      </div>
+      <div className={css.modeSub}>
+        {options.map(option => (
+          <div key={option.value} id={`${id}-${option.value}-panel`} role="tabpanel"
+            aria-labelledby={`${id}-${option.value}`} hidden={value !== option.value} className={css.modeDetail}>
+            {t(option.value === 'sidebar' ? 'mcp.position.both' : 'mcp.position.only')}
+          </div>
+        ))}
+        {status === 'saving' ? <span role="status" className={css.mcpStatus}>{t('opt.state.saving')}</span> : null}
+        {status === 'failed' ? <span role="alert" className={css.positionError}>{t('opt.state.failed')}</span> : null}
+      </div>
+    </div>
+  )
+}
+
 /** MCP management with fixed page chrome and an independently scrolling roster. */
-export function McpSection(props: McpSectionProps): ReactNode {
+export function McpSection(props: McpSectionProps & { standalone?: boolean }): ReactNode {
   const {
     useMcpSettings, t, setMcpLoading, addMcp, editMcp, disableMcp, describeMcp, listMcpTools, readMcpToolsCache,
     suppressedMcps, mcps, presets, presetName, updateMcpDescription, updateMcpTools, enableGlobalPlane,
-    setMcpLifecycle,
+    setMcpLifecycle, notifyRosterChanged, notifyCatalogChanged,
   } = props
   const state = useMcpSettings(snapshot => snapshot)
+  const sharedRosterVersion = state.rosterVersion ?? 0
+  const sharedCatalogVersion = state.catalogVersion ?? 0
   const [tab, setTab] = useState<McpTab>('servers')
   const tabsId = useId()
   const [mcpView, setMcpView] = useState<McpView>({ status: 'loading' })
@@ -699,7 +755,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
         },
       )
     return () => { current = false }
-  }, [mcps, suppressedMcps, mcpRequest])
+  }, [mcps, suppressedMcps, mcpRequest, sharedRosterVersion])
 
   /**
    * Picking a mode is the write. The page shows the picked mode from the click
@@ -765,7 +821,13 @@ export function McpSection(props: McpSectionProps): ReactNode {
   }
 
   const refreshMcps = (): void => {
-    setMcpRequest(value => value + 1)
+    if (notifyRosterChanged !== undefined) notifyRosterChanged()
+    else setMcpRequest(value => value + 1)
+  }
+
+  const bumpCatalog = (): void => {
+    if (notifyCatalogChanged !== undefined) notifyCatalogChanged()
+    else setCatalogVersion(value => value + 1)
   }
 
   /**
@@ -833,7 +895,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
     setEditor({ mode, server: undefined, open: false })
     reportNotice(mode === 'add' ? t('mcp.notice.added') : t('mcp.notice.saved'))
     refreshMcps()
-    setCatalogVersion(value => value + 1)
+    bumpCatalog()
     if (listing === undefined) return
     void (async () => {
       const cached = await readMcpToolsCache(listing).catch(() => ({ cached: false as const, recent: false, tools: [] }))
@@ -845,7 +907,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
         await listMcpTools(listing)
         if (!mounted.current) return
         refreshMcps()
-        setCatalogVersion(value => value + 1)
+        bumpCatalog()
       } catch (cause: unknown) {
         if (!mounted.current || saveListingRun.current !== run) return
         reportRefusal(t('mcp.notice.toolsFailed').replace('{reason}', failureReason(cause)))
@@ -946,6 +1008,7 @@ export function McpSection(props: McpSectionProps): ReactNode {
   const loadingSection = (
     <section className={css.block}>
       {!state.available ? <p className={css.unavailable}>{t('unavailable')}</p> : null}
+      <PositionPicker value={state.position} disabled={disabled} save={props.setMcpPosition} t={t} />
       <McpLoadingPicker
         shown={shownMode}
         disabled={disabled}
@@ -1076,21 +1139,23 @@ export function McpSection(props: McpSectionProps): ReactNode {
   )
 
   return (
-    <div className={css.section}>
-      <header className={css.pageHead}>
-        <h2 className={css.pageTitle}>{t('mcp.page.title')}</h2>
-        <p className={css.pageIntro}>{t('mcp.page.intro')}</p>
-      </header>
-      <SegmentedTabs<McpTab>
-        className={css.tabs}
-        label={t('mcp.tabs.label')}
-        value={tab}
-        onChange={setTab}
-        items={[
-          { value: 'servers', label: t('mcp.tab.servers'), id: `${tabsId}-servers-tab`, panelId: `${tabsId}-servers-panel` },
-          { value: 'settings', label: t('mcp.tab.settings'), id: `${tabsId}-settings-tab`, panelId: `${tabsId}-settings-panel` },
-        ]}
-      />
+    <div data-standalone={props.standalone || undefined} className={css.section}>
+      <div className={css.topBar} data-window-drag={props.standalone ? '' : undefined}>
+        <header className={css.pageHead}>
+          {props.standalone ? <h1 className={css.pageTitle}>{t('nav')}</h1> : <h2 className={css.pageTitle}>{t('mcp.page.title')}</h2>}
+          <p className={css.pageIntro}>{t('mcp.page.intro')}</p>
+        </header>
+        <SegmentedTabs<McpTab>
+          className={css.tabs}
+          label={t('mcp.tabs.label')}
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'servers', label: t('mcp.tab.servers'), id: `${tabsId}-servers-tab`, panelId: `${tabsId}-servers-panel` },
+            { value: 'settings', label: t('mcp.tab.settings'), id: `${tabsId}-settings-tab`, panelId: `${tabsId}-settings-panel` },
+          ]}
+        />
+      </div>
       <div
         id={`${tabsId}-servers-panel`}
         role="tabpanel"
@@ -1114,7 +1179,12 @@ export function McpSection(props: McpSectionProps): ReactNode {
             once the page as that mode leaves it (a setting that cannot be used
             there is not shown). */}
         <McpLifecycleSection {...props} loading={shownMode} />
-        <McpOptimizeSection {...props} loading={shownMode} catalogVersion={catalogVersion} onCatalogChanged={refreshMcps} />
+        <McpOptimizeSection
+          {...props}
+          loading={shownMode}
+          catalogVersion={catalogVersion + sharedCatalogVersion}
+          onCatalogChanged={() => { refreshMcps(); bumpCatalog() }}
+        />
       </div>
       <McpEditor
         open={editor.open}

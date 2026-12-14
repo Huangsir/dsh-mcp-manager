@@ -1,7 +1,7 @@
 // Browser-only driven data: real McpSection and controls, no Host RPC or credentials.
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { McpSection, type McpSectionProps } from '../src/client/McpSection.tsx'
+import { McpPanel, McpSection, type McpSectionProps } from '../src/client/McpSection.tsx'
 import { en, zh, type McpSectionKey } from '../src/client/locales.ts'
 import { mcpPresetName } from '../src/client/preset-name.ts'
 import type { McpPresetOption, McpSectionState, McpServer } from '../src/client/settings-controller.ts'
@@ -10,10 +10,10 @@ import { en as hostPresetEn, zh as hostPresetZh } from 'fixture:agent-preset-loc
 import shell from 'fixture:settings-shell-css'
 
 type Language = 'en' | 'zh'
-type FixtureConfig = { count: number; narrow: boolean; nav: boolean; names: boolean; refreshDelay: number }
+type FixtureConfig = { count: number; narrow: boolean; nav: boolean; names: boolean; refreshDelay: number; globalWritable: boolean }
 const params = new URLSearchParams(location.search)
 const names = params.get('names') === '1'
-const config: FixtureConfig = { count: Number(params.get('count') ?? (names ? 2 : 80)), narrow: params.get('narrow') === '1', nav: params.get('nav') === '1', names, refreshDelay: 20 }
+const config: FixtureConfig = { count: Number(params.get('count') ?? (names ? 2 : 80)), narrow: params.get('narrow') === '1', nav: params.get('nav') === '1', names, refreshDelay: 20, globalWritable: params.get('globalUnavailable') !== '1' }
 const presets: McpPresetOption[] = names
   ? [{ id: 'standard' }, { id: 'ptc' }, { id: 'minimal' }, { id: 'cordis' }, { id: 'research', name: 'Research Agent' }]
   : [{ id: 'standard', name: 'standard' }, { id: 'other', name: 'other' }]
@@ -39,8 +39,9 @@ const makeRows = (count: number): McpServer[] => presets.flatMap(preset => Array
   scope: 'preset' as const, presetId: preset.id, enabled: true, writable: true, fiberPhase: null, secretKeys: [],
 })))
 let rows = makeRows(config.count)
-let readRoster = async () => { reads += 1; await new Promise(resolve => setTimeout(resolve, config.refreshDelay)); return { servers: rows, presets, globalWritable: true } }
-const snapshot: McpSectionState = { available: true, writable: true, loading: 'dynamic', descriptions: {}, tools: {}, optimize: {}, lifecycle: {} }
+let readRoster = async () => { reads += 1; await new Promise(resolve => setTimeout(resolve, config.refreshDelay)); return { servers: rows, presets, globalWritable: config.globalWritable } }
+const panel = params.get('panel') === '1'
+const snapshot: McpSectionState = { available: true, writable: true, position: panel ? 'sidebar' : 'settings', loading: 'dynamic', descriptions: {}, tools: {}, optimize: {}, lifecycle: {} }
 let refresh: () => void = () => {}
 const control = {
   async refresh(count = config.count) {
@@ -68,7 +69,6 @@ const mutation = async (request: { target: { scope: 'global' } | { scope: 'prese
 const common = {
   t,
   presetName,
-  useMcpSettings: <T,>(selector: (state: McpSectionState) => T): T => selector(snapshot),
   setMcpLoading: async () => {}, setOptimize: async () => {}, updateMcpDescription: async () => {}, updateMcpTools: async () => {},
   setLifecycleDefault: async () => {}, setMcpLifecycle: async () => {},
   addMcp: mutation, editMcp: mutation, disableMcp: mutation,
@@ -90,21 +90,25 @@ function Fixture() {
   useEffect(() => {
     renderLanguage = language => { setLanguage(language) }
     refresh = () => {
-      readRoster = async () => { reads += 1; await new Promise(resolve => setTimeout(resolve, config.refreshDelay)); return { servers: rows, presets, globalWritable: true } }
+      readRoster = async () => { reads += 1; await new Promise(resolve => setTimeout(resolve, config.refreshDelay)); return { servers: rows, presets, globalWritable: config.globalWritable } }
       setReader(() => readRoster)
     }
     return () => { refresh = () => {}; renderLanguage = () => {} }
   }, [])
-  const props = { ...common, mcps: reader } as McpSectionProps
+  const [position, setPosition] = useState(snapshot.position)
+  const props = { ...common, mcps: reader,
+    useMcpSettings: select => select({ ...snapshot, position }),
+    setMcpPosition: async next => setPosition(next),
+  } as McpSectionProps
+  if (panel) return <McpPanel {...props} />
   return <div id="fixture-ancestor" lang={language} data-language={language}>
     <div id="fixture-stage">
       <div className={shell.overlay}>
-        <div id="fixture-panel" className={shell.panel} data-narrow={config.narrow ? 'true' : undefined}>
-          {config.nav ? <nav id="host-nav" className={shell.nav}><div className={shell.navTitle}>Settings</div><div className={shell.navList}><button className={`${shell.navCell} ${shell.active}`}>MCP</button></div></nav> : null}
-          <div id="host-content" className={shell.content}>
-            <header id="host-header" className={shell.header}><div className={shell.actions}><button className={shell.close} aria-label="Close fixture">×</button></div></header>
-            <div id="host-options" className={shell.options}><McpSection {...props} /></div>
-          </div>
+        <div id="fixture-panel" className={shell.panel} data-narrow={config.narrow ? 'true' : undefined} data-nav={config.nav ? 'true' : undefined}>
+          {config.nav ? <div className={shell.navTitle}>Settings</div> : null}
+          {config.nav ? <nav id="host-nav" className={shell.nav}><div className={shell.navList}><button className={`${shell.navCell} ${shell.active}`}>MCP</button></div></nav> : null}
+          <header id="host-header" className={shell.header}><div className={shell.actions} /><button className={shell.close} aria-label="Close fixture">×</button></header>
+          <div id="host-options" className={shell.options}><McpSection {...props} /></div>
         </div>
       </div>
     </div>

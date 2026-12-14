@@ -108,9 +108,12 @@
 
 .rowControl {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex: none;
+  max-width: 100%;
 }
 
 /* The save state replaces itself in place, so the switch never shifts when a

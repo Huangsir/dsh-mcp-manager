@@ -2,11 +2,21 @@
 import { act, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { McpSection, type McpSectionProps } from '../src/client/McpSection.tsx'
+import { McpPanel, McpSection, type McpSectionProps } from '../src/client/McpSection.tsx'
 import { en, zh, type McpSectionKey } from '../src/client/locales.ts'
-import type { McpLoadingOption, McpPresetOption, McpSectionState, McpServer } from '../src/client/settings-controller.ts'
+import { McpSettingsController, type McpLoadingOption, type McpPresetOption, type McpSectionState, type McpServer } from '../src/client/settings-controller.ts'
 
-vi.mock('@deepseek-ai/dsh-client-store', () => ({ createSnapshotStore: () => ({}) }))
+vi.mock('@deepseek-ai/dsh-client-store', () => ({
+  createSnapshotStore: (initial: unknown) => {
+    let current = initial
+    const listeners = new Set<() => void>()
+    return {
+      getSnapshot: () => current,
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      set: (next: unknown) => { current = next; for (const fn of listeners) fn() },
+    }
+  },
+}))
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Button: ({ variant: _v, size: _s, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button {...props} />,
   IconChevronDownOutlineRegular: () => null,
@@ -62,7 +72,10 @@ vi.mock('../src/client/McpEditor.tsx', () => ({
   },
 }))
 vi.mock('../src/client/McpOptimizeSection.tsx', () => ({
-  McpOptimizeSection: (props: { loading?: McpLoadingOption }): null => { handed.optimize = props.loading; return null },
+  McpOptimizeSection: (props: { loading?: McpLoadingOption; catalogVersion?: number; onCatalogChanged?: () => void }): ReactNode => {
+    handed.optimize = props.loading
+    return <button type="button" data-mock-catalog="" data-catalog-version={String(props.catalogVersion ?? 0)} onClick={props.onCatalogChanged} />
+  },
   saveFailureMessage: String,
 }))
 
@@ -106,7 +119,7 @@ function face(state: Partial<McpSectionState> = {}): {
   }
 }
 
-async function mount(props: McpSectionProps): Promise<{
+async function mount(props: McpSectionProps, View = McpSection): Promise<{
   element: HTMLDivElement
   /** Render the page again, for a settings snapshot or a language that changed. */
   rerender: (next: McpSectionProps) => Promise<void>
@@ -117,7 +130,7 @@ async function mount(props: McpSectionProps): Promise<{
   const root = createRoot(element)
   containers.push({ root, element })
   const rerender = async (next: McpSectionProps): Promise<void> => {
-    await act(async () => { root.render(<McpSection {...next} />) })
+    await act(async () => { root.render(<View {...next} />) })
   }
   await rerender(props)
   return { element, rerender }
@@ -166,6 +179,110 @@ function button(element: HTMLElement, label: string): HTMLButtonElement | undefi
 async function pick(element: HTMLElement, label: string): Promise<void> {
   await act(async () => { radio(element, label).click() })
 }
+
+it('opens the server editor from a standalone page with its own heading', async () => {
+  const { props } = face({ position: 'sidebar' })
+  const { element } = await mount(props, McpPanel)
+  expect(element.querySelector('h1')?.textContent).toBe('MCP 管理')
+  expect(element.querySelector('[data-window-drag]')).not.toBeNull()
+  expect(element.querySelector('input[type="search"]')).not.toBeNull()
+  await act(async () => button(element, zh['mcp.add'])!.click())
+  expect(handed.dialog).toBe('add')
+})
+
+it('keeps the full settings dialog usable after enabling sidebar navigation', async () => {
+  const { props, snapshot } = face({ position: 'settings' })
+  const setMcpPosition = vi.fn(async () => {})
+  const settings = { ...props, setMcpPosition }
+  const { element, rerender } = await mount(settings)
+  expect(radio(element, '设置页').getAttribute('aria-checked')).toBe('true')
+  expect(element.querySelector('[data-window-drag]')).toBeNull()
+  await pick(element, '侧边栏')
+  expect(setMcpPosition).toHaveBeenCalledWith('sidebar')
+  await rerender(stored(settings, snapshot, { position: 'sidebar' }))
+  expect(radio(element, '侧边栏').getAttribute('aria-checked')).toBe('true')
+  expect(button(element, zh['mcp.add'])).toBeDefined()
+  await pick(element, '设置页')
+  expect(setMcpPosition).toHaveBeenLastCalledWith('settings')
+})
+
+it('clears a stale position save error once the stored position changes from elsewhere', async () => {
+  const { props, snapshot } = face({ position: 'settings' })
+  const setMcpPosition = vi.fn(async () => { throw new Error('denied') })
+  const settings = { ...props, setMcpPosition }
+  const { element, rerender } = await mount(settings)
+  await pick(element, '侧边栏')
+  expect(element.querySelector('[role="alert"]')?.textContent).toBe(zh['opt.state.failed'])
+  await rerender(stored(settings, snapshot, { position: 'sidebar' }))
+  expect(element.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('refreshes a mounted main panel when the settings dialog mutates the roster', async () => {
+  const listeners = new Set<() => void>()
+  const scope = {
+    getSnapshot: () => ({
+      status: 'ready' as const,
+      writable: true,
+      value: { position: 'sidebar', loading: 'dynamic', descriptions: {}, tools: {}, optimize: {}, lifecycle: {} },
+    }),
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    set: vi.fn(async () => true),
+  }
+  const mcps = vi.fn(async () => ({ presets, globalWritable: true, servers: [] as McpServer[] }))
+  const controller = new McpSettingsController(
+    scope as never,
+    mcps,
+    {
+      addMcp: vi.fn(),
+      editMcp: vi.fn(),
+      disableMcp: vi.fn(),
+      describeMcp: vi.fn(),
+      listMcpTools: vi.fn(),
+      readMcpToolsCache: vi.fn(),
+      catalogState: vi.fn(async () => ({ entries: [], total: 0 })),
+      refreshCatalog: vi.fn(),
+      clearCatalog: vi.fn(),
+      enableGlobalPlane: vi.fn(async () => ({ includePath: 'mcp.cordis.yml', created: true, patchChanged: true, mounted: true })),
+    },
+    async () => presets,
+    async () => [],
+    preset => preset.name ?? preset.id,
+  )
+  const shared = controller.inject()
+  const { useSyncExternalStore } = await import('react')
+  const useMcpSettings = <T,>(selector: (state: McpSectionState) => T): T =>
+    useSyncExternalStore(shared.hooks.mcpSettings.subscribe, () => selector(shared.hooks.mcpSettings.getSnapshot()))
+  const sharedProps = { ...shared, useMcpSettings, t: translate() } as unknown as McpSectionProps
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const element = document.createElement('div')
+  document.body.append(element)
+  const root = createRoot(element)
+  containers.push({ root, element })
+  await act(async () => {
+    root.render(
+      <>
+        <div data-host="panel"><McpPanel {...sharedProps} /></div>
+        <div data-host="settings"><McpSection {...sharedProps} /></div>
+      </>,
+    )
+  })
+  // Both views read the roster once on mount (2 reads).
+  expect(mcps).toHaveBeenCalledTimes(2)
+  const panelHost = element.querySelector('[data-host="panel"]') as HTMLElement
+  // Changing loading mode in the settings dialog should refresh BOTH views (+2 reads = 4).
+  const settingsHost = element.querySelector('[data-host="settings"]') as HTMLElement
+  expect(panelHost.querySelector('[data-mock-catalog]')?.getAttribute('data-catalog-version')).toBe('0')
+  await pick(settingsHost, zh['mcp.mode.eager'])
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  expect(mcps).toHaveBeenCalledTimes(4)
+  // Refreshing or clearing the catalogue in the settings dialog propagates to the mounted main panel too.
+  await act(async () => { settingsHost.querySelector<HTMLButtonElement>('[data-mock-catalog]')?.click() })
+  await act(async () => { await Promise.resolve() })
+  expect(mcps).toHaveBeenCalledTimes(6)
+  expect(panelHost.querySelector('[data-mock-catalog]')?.getAttribute('data-catalog-version')).toBe('1')
+  controller.dispose()
+})
 
 /** The one-line explanations a mode has, by aspect. */
 const ASPECTS = ['when', 'tools', 'call', 'cache', 'rules', 'close'] as const

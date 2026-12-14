@@ -113,16 +113,13 @@ describe('the section container', () => {
     const declares = SHEETS.filter(sheet => /container:\s*mcp-manager\b/.test(text(sheet.cssPath)))
     const queries = SHEETS.filter(sheet => /@container\s+mcp-manager\b/.test(text(sheet.cssPath)))
     expect(declares.map(sheet => sheet.name)).toEqual(['McpSection.module.css'])
-    // The auto-close control's query was found unreachable on 2026-12-10 and
-    // left as it was: making it apply changes a layout that was only ever
-    // checked in a real browser.
-    expect(queries.map(sheet => sheet.name)).toEqual(['McpSection.module.css', 'McpLifecycleControl.module.css'])
+    expect(queries.map(sheet => sheet.name)).toEqual(['McpSection.module.css'])
   })
 
   it('carries the switch another sheet reads for a narrow panel', () => {
     const section = text('../src/client/McpSection.module.css')
     const reading = SHEETS.filter(sheet => /var\(--mcp-row-head-wrap\b/.test(text(sheet.cssPath)))
-    expect(reading.map(sheet => sheet.name)).toEqual(['McpOptimizeSection.module.css'])
+    expect(reading.map(sheet => sheet.name)).toEqual(['McpOptimizeSection.module.css', 'McpLifecycleControl.module.css'])
     for (const sheet of reading) {
       // Read inside a rule of the narrow-panel block, not a query of its own.
       expect(text(sheet.cssPath)).not.toMatch(/@container/)

@@ -59,6 +59,8 @@ export interface McpSettingsFlags {
 
 /** The same fields as live configuration. */
 export interface Config {
+  /** UI preference only, never part of the server loading policy. */
+  position: Volatile<string>
   /** Loading mode, read fresh on every commit. */
   loading: Volatile<string>
   /** Authoring descriptions, keyed by row. Used by `mcp_search` and proactive matching. */
@@ -74,6 +76,7 @@ export interface Config {
 /** Schema served to settings clients for this namespace.
  * The inferred type is the source of truth: `.volatile()` produces the `Volatile` accessors above. */
 export const Config = z.object({
+  position: z.string().default('settings').volatile(),
   // Deliberately a plain string rather than an enum: the settings document is
   // hand-editable, and a rejected value rolls the whole namespace back to its
   // last good section. `parseMcpLoadingMode` converges an unrecognized mode at

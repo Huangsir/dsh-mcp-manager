@@ -20,7 +20,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Button, Input, SegmentedControl, Switch, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   MCP_PAGE_SIZE_RANGE,
   MCP_PROACTIVE_MODES,
@@ -35,8 +35,7 @@ import css from './McpOptimizeSection.module.css'
 
 /** Full component props, plus the loading mode the page is showing. */
 export type McpOptimizeSectionProps =
-  PropsRuntime<'settings.section'>
-  & PropsLocale<'settings.mcpManager'>
+  PropsLocale<'settings.mcpManager'>
   & InjectFace<McpSectionFace>
   & {
     /**

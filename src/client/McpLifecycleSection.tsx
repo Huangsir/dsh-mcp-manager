@@ -13,7 +13,7 @@
  */
 
 import { useState, type ReactNode } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { parseMcpLifecycle, type McpLifecyclePolicy } from '../mcp-lifecycle.ts'
 import { McpLifecycleControl } from './McpLifecycleControl.tsx'
 import { saveFailureMessage } from './McpOptimizeSection.tsx'
@@ -25,8 +25,7 @@ import css from './McpOptimizeSection.module.css'
 
 /** Full component props, plus the loading mode the page is showing. */
 export type McpLifecycleSectionProps =
-  PropsRuntime<'settings.section'>
-  & PropsLocale<'settings.mcpManager'>
+  PropsLocale<'settings.mcpManager'>
   & InjectFace<McpSectionFace>
   & {
     /**

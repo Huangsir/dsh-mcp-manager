@@ -25,7 +25,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { mcpPresetName } from './preset-name.ts'
-import { McpSection } from './McpSection.tsx'
+import { McpSection, McpPanelIcon, McpPanel } from './McpSection.tsx'
 import { en, NS, zh, type McpSectionKey } from './locales.ts'
 import {
   MCP_SETTINGS_NS,
@@ -68,6 +68,11 @@ export type { McpSectionFace, McpSectionState, McpServer } from './settings-cont
 export { NS } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
+  // These two shell slots are supplied by DSH's layout and sidebar plugins.
+  interface SlotMap {
+    'main': { kind: 'keyed'; scope: 'root' }
+    'sidebar.panellist': { kind: 'list'; scope: 'root'; owner: { size: number; active: boolean } }
+  }
   interface LocaleNamespaceMap {
     /** This plugin's MCP management settings copy. */
     'settings.mcpManager': McpSectionKey
@@ -173,17 +178,54 @@ export async function apply(ctx: Context): Promise<void> {
   )
   ctx.effect(() => () => { controller.dispose() }, 'ui-mcp-manager: settings form')
 
-  // One nav entry for the whole plugin, and the two questions live as in-page
-  // tabs inside it: which servers exist (roster) and how much of a tool list
-  // enters context (budget). The shell's nav is a flat list with no grouping, so
-  // a second `settings.section` would read as a second plugin — which is what it
-  // used to do, order 15 tying with the built-in Plugins section.
+  const face = controller.inject()
+  const store = face.hooks.mcpSettings
+  const label = () => t('nav')
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
-    id: 'mcp-manager-ui',
+    id: MCP_SETTINGS_NS,
     order: 14,
-    label: () => t('nav'),
+    label,
     locale: NS,
-    inject: () => controller.inject(),
+    inject: () => face,
   }, McpSection))
+
+  // Only offer the navigation row while its target exists. The settings
+  // dialog stays available even when the main panel is selected.
+  ctx.slots.inject('main', () => {
+    let remove: (() => void) | undefined
+    const sync = () => {
+      if (store.getSnapshot().position !== 'sidebar') {
+        const dispose = remove
+        remove = undefined
+        dispose?.()
+        return
+      }
+      if (remove) return
+      const panel = ctx.slots.register({ name: 'main', key: MCP_SETTINGS_NS, locale: NS, inject: () => face }, McpPanel)
+      let row: () => void
+      try {
+        row = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist', id: MCP_SETTINGS_NS, order: 3, label,
+        }, McpPanelIcon))
+      } catch (error) {
+        panel()
+        throw error
+      }
+      remove = () => {
+        const layout = ctx.get('layout') as { panelInfo: { getSnapshot(): { activePanelId: string | null } }; selectPanel(id: null): void } | undefined
+        if (layout?.panelInfo.getSnapshot().activePanelId === MCP_SETTINGS_NS) layout.selectPanel(null)
+        row()
+        panel()
+      }
+    }
+    sync()
+    const unsubscribe = store.subscribe(sync)
+    return () => {
+      unsubscribe()
+      const dispose = remove
+      remove = undefined
+      dispose?.()
+    }
+  })
 }
