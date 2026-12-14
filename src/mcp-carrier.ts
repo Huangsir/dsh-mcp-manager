@@ -30,6 +30,20 @@ import type { McpToolAnnotations } from './mcp-optimize.ts'
 /** How one loaded row's tools reach the model once a session loads it. */
 export type McpCarrier = 'native' | 'proxy'
 
+/**
+ * One resource operation the host's shared resource tools ask for.
+ *
+ * The shape is that of `McpResourceRequest` in `@deepseek-ai/dsh-mcp-resources`,
+ * which the host's `list_mcp_resources`, `list_mcp_resource_templates` and
+ * `read_mcp_resource` build from the model's arguments. It is restated here
+ * because the plugin resolves that package from the host at runtime and
+ * carries no build-time dependency on it. A cursor is the server's own and is
+ * passed back as it came.
+ */
+export type McpResourceRequest =
+  | { readonly method: 'resources/list' | 'resources/templates/list'; readonly cursor?: string }
+  | { readonly method: 'resources/read'; readonly uri: string }
+
 /** One MCP tool as the SDK client reports it. */
 export interface LazyTool {
   readonly name: string
@@ -76,6 +90,19 @@ export interface LazyClient {
     resultSchema?: unknown,
     options?: { signal?: AbortSignal },
   ): Promise<unknown>
+  /**
+   * The capabilities the server advertised at `initialize`, or undefined
+   * before it answered. A server that did not advertise `resources` is asked
+   * nothing for a list: it would only answer `Method not found`, where the
+   * host's own client answers the empty page.
+   */
+  getServerCapabilities(): { readonly resources?: unknown } | undefined
+  /** List one page of the server's resources; `cursor` continues a listing. */
+  listResources(params?: { cursor?: string }, options?: { signal?: AbortSignal }): Promise<unknown>
+  /** List one page of the server's resource templates; `cursor` continues a listing. */
+  listResourceTemplates(params?: { cursor?: string }, options?: { signal?: AbortSignal }): Promise<unknown>
+  /** Read one resource by its URI, as the server lists or templates it. */
+  readResource(params: { uri: string }, options?: { signal?: AbortSignal }): Promise<unknown>
   close(): Promise<void>
   /**
    * Listener for notifications this client has no dedicated handler for. The

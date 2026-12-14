@@ -53,9 +53,10 @@ export { flattenSpec, parseSpecText, parseSpecValue, secretKeys, serverNameFromC
 export { carrierFor } from './mcp-carrier.ts'
 export type { McpCarrier } from './mcp-carrier.ts'
 export { MCP_LOADING_MODES, parseMcpLoadingMode, registerMcpTools } from './lazy-mcp.ts'
-export type { McpLoadingMode, McpRowReaders, McpToolRegistration } from './lazy-mcp.ts'
+export type { McpLoadingMode, McpResourceProvider, McpResourceRegistry, McpRowReaders, McpToolRegistration } from './lazy-mcp.ts'
 export { connectLazy, listAllTools } from './lazy-mcp.ts'
 export type { McpDiscovery } from './lazy-mcp.ts'
+export type { McpResourceRequest } from './mcp-carrier.ts'
 export { McpCatalog } from './mcp-catalog.ts'
 export type { McpCatalogEntry, McpCatalogRecord, McpCatalogStat, CatalogTool } from './mcp-catalog.ts'
 export {

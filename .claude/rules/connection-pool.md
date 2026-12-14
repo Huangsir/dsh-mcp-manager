@@ -6,7 +6,7 @@ paths:
   - "src/mcp-carrier.ts"
 ---
 
-> 覆盖：宿主级常驻池的去重键、claim 引用计数、`mcp_unload` 三分支返回值、存活语义、**stdio 连接的自动关闭（空闲超时 / 即用即停 / 常驻）**、**传输层掉线的感知与恢复**、**服务器重启后把会话与工具目录同步到新连接（D61）**与凭据纪律，以及「按需工具注册不要放 preset 作用域」的实测坑。何时读：改池、常驻/释放语义、自动关闭策略、掉线恢复、重启后的工具同步、模式切换时的连接回收，或排查「重复起子进程 / 连接不释放 / 进程到期不退 / 崩溃后工具永久失效」时。
+> 覆盖：宿主级常驻池的去重键、claim 引用计数、`mcp_unload` 三分支返回值、存活语义、**stdio 连接的自动关闭（空闲超时 / 即用即停 / 常驻）**、**传输层掉线的感知与恢复**、**服务器重启后把会话与工具目录同步到新连接（D61）**、**资源请求与业务调用记同一本账（D64）**与凭据纪律，以及「按需工具注册不要放 preset 作用域」的实测坑。何时读：改池、常驻/释放语义、自动关闭策略、掉线恢复、重启后的工具同步、模式切换时的连接回收，或排查「重复起子进程 / 连接不释放 / 进程到期不退 / 崩溃后工具永久失效」时。
 
 # 按需连接池(src/mcp-pool.ts)
 
@@ -61,7 +61,7 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
 - **三种方式**:`idle`(空闲超时,默认 300 秒)、`per-call`(即用即停)、`keep-alive`(常驻,即原行为)。设置字段
   `lifecycle = { stdio: {…}, overrides: { <rowKey>: {…} } }`:统一默认 + 单台覆盖,读取时收敛坏的值(`parseMcpLifecycle`)。
   **只有 stdio 行会被停**:HTTP 没有进程可停,`connectionLifecycle` 对它恒答常驻;`eager` 不走池,设置页显示这一档时不显示自动关闭分组(D42)。
-- **决定点只有一个:`settle(connection)`**,在三种时刻被调——连接打开后、一次调用结束后(`callTool` 的 `finally`)、
+- **决定点只有一个:`settle(connection)`**,在三种时刻被调——连接打开后、一次调用结束后(`callTool` 与 `requestResource` 共用的 `onConnection` 里的 `finally`)、
   以及 `reconcilePolicies()`。它:有调用在进行(`inFlight > 0`)或连接已结束 → 什么都不做(这次调用的结束会再决定一次);
   已无人持有(`unclaimed`)→ 直接关;策略是常驻 → 不排定时器;否则按「空闲秒数 − 距上次调用结束已过去的时间」排一个
   定时器(`per-call` 就是静默期 0)。**计时从上一次调用结束(或打开)起算。**
@@ -72,6 +72,12 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
   再经 `followReplacedConnection` 把仍指向旧连接的**所有会话视图**改指向新的(见下面「重启后的同步」);
   `nativeDefinitions(...)` 因此收的是调用回调
   (`invoke`),不是连接。
+- **资源请求同理走 `pool.requestResource(connection, request, signal)`**(2026-12-14,D64),不要自己拿
+  `connection.client.listResources` / `readResource`:它与 `callTool` 共用私有的 `onConnection`,维护同一份 `inFlight`、清掉并重排
+  同一个定时器、把取消信号传下去,所以「请求进行中不关闭」与「结束后重排定时器」对资源请求同样成立,休眠连接由读取唤醒也走
+  同一套;资源请求同样算一次活动,空闲计时从它结束起算。服务器未声明 `resources` 能力时 `resources/list` 与
+  `resources/templates/list` 直接回空页、不联网(发过去只会得到 `-32601 Method not found`;宿主自己的 mcp-client 也是回空),
+  `resources/read` 照发。
 - **主动关闭不夺走 claim**:定时器到点时若 `claims.size === 0` 就 `close`(移出池);否则只 `connection.dispose()`,
   **条目留着**,连接呈休眠(`closed` 为真、`lost` 为假)。下一次 `acquire` 发现条目里的连接已结束且不是丢失,就把它的
   **同一个 `claims` Set** 交给新连接——末位释放才停的语义因此不变,对休眠连接 `release` 会去关"现在正在跑的那条"
@@ -96,7 +102,7 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
 - **已定取舍**:`per-call` 下 `mcp_load` 一返回进程就停;重开沿用视图加载时的配置,不追溯;重开后按「首次连接」的同一规则
   刷新目录,并把所有还指着休眠连接的会话同步到新连接(2026-12-11 起,D61;此前是「不强制刷新各会话的工具集」)。
 - **定时器要清**:`close` 与 `dispose` 都清 `idleTimer`(`tests/mcp-pool.spec.ts` 的「leaves no timer behind」守着);
-  `callTool` 开始时清、结束时重排。新增结束连接的路径时照样清,否则池销毁后还会残留一个回调。
+  `callTool` 与 `requestResource` 开始时清、结束时重排。新增结束连接的路径时照样清,否则池销毁后还会残留一个回调。
 
 **坑(实测):不要把注册放在 preset 作用域。** 曾把按需工具做成 preset 行(`inject: ['tools']`,在 preset 的
 standing 作用域里 `ctx.tools.register`),结果 **preset 每 ~5 秒被重挂一次**(MCP 子进程反复重启)。

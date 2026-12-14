@@ -23,8 +23,9 @@ paths:
 - `dynamic`(默认):允许的行**默认不挂载**(见「预加载闸门」);`mcp_load` 用 MCP SDK 直连一条**共享连接**
   (宿主级常驻池,见 [rules/connection-pool.md](connection-pool.md) 的「按需连接池」),再用 harness 的适配器把**可见工具**原生注册进
   **调用方 agent 的作用域**。
-- `lazy`:允许的行**默认不挂载**;**用 MCP SDK 直连、完全不注册工具**;`mcp_load` 把工具 schema 作为结果
-  返回,模型用固定的 `mcp_call` 代理调用 → **工具列表永不变,请求缓存前缀零失效**。
+- `lazy`:允许的行**默认不挂载**;**用 MCP SDK 直连、不注册业务工具**;`mcp_load` 把工具 schema 作为结果
+  返回,模型用固定的 `mcp_call` 代理调用 → **业务工具不进工具列表**;工具列表只在会话首次获得、最后失去宿主的三个
+  共享资源工具时各变一次(见下面「资源登记」与 D64),加载本身不影响请求缓存前缀。
 
 三种取值对**两个平面**都生效:preset 行与全局行(见「预加载闸门」)。`eager` 下全局行由组合挂载;`dynamic`/`lazy` 下
 启动不拉起,可由 `mcp_load` 按需加载并与其他会话共用同一条连接;工具过滤对全局行仍不生效(见「工具过滤」第 3 条)。
@@ -37,7 +38,7 @@ paths:
 
 | 模式 | 载体 | 说明 |
 |---|---|---|
-| `lazy` | `proxy` | 代理通道,不注册任何工具 |
+| `lazy` | `proxy` | 代理通道,不注册业务工具 |
 | `dynamic` | `native` | 插件只注册可见工具(规则与 `query`/`tool` 只决定可见集合) |
 | `eager` | `undefined` | 整台由 harness 的 mcp-client 挂载,不注册按需工具;规则不生效并 warn |
 
@@ -69,7 +70,7 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
    那会打在一条已停掉的连接上,还绕开 `inFlight` 计数与空闲定时器 ——「调用进行中不关闭」靠的就是这份计数。
 
 **`mcp_call` 只服务 `proxy`**:其余载体的行调用它会直接报错让模型按名字调。因为 `dynamic` 下的工具是原生注册的,
-它**只在 `lazy` 下注册** —— 那个模式不注册任何工具,代理是唯一的调用通道。
+它**只在 `lazy` 下注册** —— 那个模式不注册业务工具,代理是唯一的业务调用通道。
 
 **工具定义用 harness 的适配器,不要自己写。** `createMcpToolDefinition` 负责上游 schema、canonical 结果校验、
 `isError`、图片落盘与 PTC 投影;自己拼一个只会得到一个更弱的定义。它在老版本 harness 上不存在时,`native` 载体
@@ -85,14 +86,30 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
 要"绑到 agent 且它的子代理也能用",用 preset 行;要"只给这一个会话",用 `mcp_load`。
 
 `mcp_load` / `mcp_unload`(+ `lazy` 下的 `mcp_call`、优化页开启时的 `mcp_search`)让一个会话**按需启动**某台 MCP,
-省掉工具 schema 的 token。**服务器清单不做成工具,而是进系统提示**(见 [rules/context-budget.md](context-budget.md) 的「按需清单」),所以工具面最多四个:
+省掉工具 schema 的 token。**服务器清单不做成工具,而是进系统提示**(见 [rules/context-budget.md](context-budget.md) 的「按需清单」),所以插件自己注册的工具面最多四个(宿主的三个共享资源工具由宿主注册,见下面「资源登记」):
 
 - `mcp_load` / `mcp_unload`:两种按需模式下都注册;`mcp_load` 还收 `query` / `tool` / `detail` / `cursor` / `limit`(见「优化策略」);
-- `mcp_call`:**只在 `lazy` 下注册** —— 那个模式不注册任何工具,它是唯一的调用通道;`dynamic` 下加载进来的工具
+- `mcp_call`:**只在 `lazy` 下注册** —— 那个模式不注册业务工具,它是唯一的业务调用通道;`dynamic` 下加载进来的工具
   按 `mcp__<server>__<tool>` 名字直接调;
 - `mcp_search`:**只在优化设置的 `search` 打开时注册**。它是否注册会改变请求前缀,所以 `index.ts` 用
   `mcpRegistrationKey(policy)` 判断,值变了才重建整个注册(和加载模式同一条路径);
 - `eager`:一个按需工具都不注册,也没有清单段(那时工具本来就在请求里)。
+
+**资源登记(D64):三个共享资源工具由宿主注册,插件只登记服务器。** `dynamic` / `lazy` 下 `mcp_load` 成功后(新建视图在认领
+检查之后、发布视图之前;已有视图含主动注册建出来的),`lazy-mcp.ts` 的 `registerResources(agent, view)` 经
+`agent.ctx.get('mcpResources')` 调宿主服务的 `register(serverName, provider)`:宿主在**该 agent 作用域**首次登记时注册
+`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`、末次撤销时移除,多台服务器共用一套;没有资源能力的
+服务器也登记。四条要记住的事:
+
+1. **作用域取自调用方 ctx**:必须用 `agent.ctx`,不要用插件 root ctx(理由同上面 `native` 载体第 1 条),否则变成全局登记。
+2. **一个视图只登记一次**(`view.resources` 存着撤销函数):并行加载、主动注册的视图再被显式加载都不重复;登记被拒时撤掉这次
+   加载的注册、释放认领、重抛,不留视图。
+3. **撤销跟着 `releaseView` 走**:`mcp_unload`、Agent 销毁、连接丢失、切换加载方式都经它,先撤工具定义再撤资源登记。
+4. **请求走 `requestResource(view, request, signal)`**:与 `callUpstream` 共用 `liveConnectionFor`(首次连接、休眠唤醒同一套),
+   再 `pool.requestResource`(见 [rules/connection-pool.md](connection-pool.md) 的「自动关闭」)。服务器未声明 `resources` 能力时
+   列举直接回空页、不联网,读取照发。失败抛 `MCP <method> on "<server>" failed: <原因>`,原因里与本行 `env`(stdio)或
+   `headers`(HTTP)的值相同的片段替换为 `[redacted]`,不附 cause;已取消时抛 abort。宿主没有 `mcpResources` 服务时跳过登记,
+   按需加载照常可用,不注册替代工具。
 
 - 被**禁用**的 composition 行完全不参与:工具不进目录,也不能 `mcp_load`。
 - `mcp_load` 走 **SDK 直连 + 调用方 agent 注册**:连接来自宿主级常驻池([rules/connection-pool.md](connection-pool.md)),工具注册落进 `agent.ctx.get('tools')`,

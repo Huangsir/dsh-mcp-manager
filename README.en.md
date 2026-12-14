@@ -36,7 +36,7 @@ dsh plugin --profile web update dsh-mcp-manager
 | Connection timing | Loads all enabled MCP servers when dsh starts | On demand | On demand |
 | Model invocation | Calls tools directly | Registers the server's tools in the current session after loading (named `mcp__server__tool`), called directly by dsh | Forwarded through `mcp_call` |
 | Context usage | Carries all tool definitions | Carries loaded tool definitions | Reads tool listings and argument schemas on demand |
-| Request cache | Fixed tool list | Tool list changes when tools are loaded | Fixed tool list |
+| Request cache | Fixed tool list | Tool list changes when tools are loaded | Business tools stay out of the list; it changes once when the session first gains the resource tools and once when it loses the last |
 
 ### The server list in the system prompt
 
@@ -49,6 +49,22 @@ With on-demand loading the model does not start out knowing any tools—only whi
 
 - Row descriptions are not written into the system prompt, keeping it compact; the accompanying guidance explicitly tells the model that upstream tools are not listed individually, to call `mcp_search` (when enabled) or `mcp_load` before falling back to a shell CLI or raw HTTP, to pass the user's original natural-language request directly, and to retry with different wording or inspect a likely server with `mcp_load` on a miss
 - Row descriptions configured in the settings page are used exclusively by `mcp_search` and proactive registration (see [Server row descriptions](#server-row-descriptions)); `mcp_load(query)` does not read them
+
+### Server resources
+
+In **Dynamic insert** and **Lazy loading**, once a session has loaded a server with `mcp_load`, dsh's three shared resource tools are available in that session, taking the server name as the `server` argument:
+
+| Tool | What it does |
+| --- | --- |
+| `list_mcp_resources` | Lists the resources the server offers |
+| `list_mcp_resource_templates` | Lists the server's resource templates |
+| `read_mcp_resource` | Reads a resource's contents by URI |
+
+- They are the same tools as under **Load all**: one set shared by every server, however many are loaded. dsh's system prompt lists the server names the session can read
+- Listing and reading both reach the server only when the model asks; no business tool call is needed first. A server without resource support is included too: its lists come back empty and a read fails with the error the server gives
+- Resource requests use the same connection as tool calls: a local server stopped by auto-close is started again by a read, and a read in progress is not cut off by auto-close
+- The session's registration goes away on `mcp_unload`, a lost connection, a loading-mode switch or the end of the session; another session still using that server is not affected
+- When dsh does not provide its resource service, on-demand loading works as before without the three tools; the plugin registers no tool in their place
 
 ### Proactive registration
 
