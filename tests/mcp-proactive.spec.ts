@@ -195,6 +195,21 @@ describe('selectProactiveTools', () => {
     expect(hits.length).toBeGreaterThan(0)
     expect(hits.length).toBeLessThanOrEqual(10)
   })
+
+  it('carries each server\u2019s recorded instructions to its matches, and leaves them absent for a server whose record has none', () => {
+    const tools: LazyTool[] = [{ name: 'get_doc', description: 'Get a doc' }]
+    const recorded: ProactiveServerCandidate = { ...makeServer('row-a', 'recorded', tools), instructions: '### MCP server: recorded\n\nRead first.' }
+    const none: ProactiveServerCandidate = { ...makeServer('row-b', 'none', tools), instructions: '' }
+    const legacy = makeServer('row-c', 'legacy', tools)
+
+    const matches = selectProactiveTools('get doc', [recorded, none, legacy], MCP_OPTIMIZE_DEFAULTS)
+    expect(matches.map(match => match.serverName).sort()).toEqual(['legacy', 'none', 'recorded'])
+    expect(matches.find(match => match.serverName === 'recorded')?.instructions).toBe('### MCP server: recorded\n\nRead first.')
+    // `''` is a record of its own: the server was asked, and said nothing.
+    expect(matches.find(match => match.serverName === 'none')?.instructions).toBe('')
+    // Never recorded reads as absent, which is what tells `auto` to hold back.
+    expect('instructions' in (matches.find(match => match.serverName === 'legacy') ?? {})).toBe(false)
+  })
 })
 
 describe('renderProactiveHints', () => {
@@ -231,5 +246,33 @@ describe('renderProactiveHints', () => {
     const without = renderProactiveHints([match], false)
     expect(without).not.toContain('mcp_search')
     expect(without).toContain('mcp_load')
+  })
+
+  it('says when tools were held back because the catalogue never recorded their server\u2019s instructions', () => {
+    const match: ProactiveToolMatch = {
+      name: 'get_doc',
+      rowKey: 'global:docs',
+      serverName: 'docs',
+      publicName: 'mcp__docs__get_doc',
+      config: {} as McpEntryConfig,
+      filter: NO_TOOL_FILTER,
+      tool: { name: 'get_doc' },
+    }
+    const held = renderProactiveHints([match], true, true)
+    // The same lines, so the model knows what there is and where.
+    expect(held).toContain('- `docs` · `get_doc`')
+    expect(held).toContain('mcp_load')
+    expect(held).toContain('mcp_search')
+    // Another head: these were not added, and why, and that loading brings
+    // the instructions along.
+    expect(held).not.toContain('load one with')
+    expect(held).toContain('were not added to this request')
+    expect(held).toContain('instructions')
+    // Without the flag the match reads as the hint it always was.
+    expect(renderProactiveHints([match], true)).toContain('load one with')
+    // A hint never names a tool the session cannot call, and nothing held
+    // back is nothing to say.
+    expect(renderProactiveHints([match], false, true)).not.toContain('mcp_search')
+    expect(renderProactiveHints([], true, true)).toBe('')
   })
 })

@@ -70,9 +70,12 @@
  * tool results, it matches the recent conversation against what the local
  * catalogue remembers (`mcp-proactive.ts`). Both moments come before a step
  * fixes its tool list, so the match is synchronous and starts no server:
- * `auto` registers the matched tools from the catalogue at once and the first
- * real call opens the connection; `hint` only names them in the context. The
- * setting is `optimize.proactive`, read at every match.
+ * `auto` registers the matched tools from the catalogue at once, together
+ * with the instructions the catalogue recorded for their server, and the first
+ * real call opens the connection; `hint` only names them in the context. A
+ * server whose instructions the catalogue never recorded — a catalogue written
+ * before instructions were kept — is only named, under `auto` too, until a
+ * load connects it. The setting is `optimize.proactive`, read at every match.
  *
  * @module dsh-mcp-manager/lazy-mcp
  */
@@ -227,10 +230,17 @@ interface LoadedView {
   definitions: Map<string, () => void>
   /**
    * The disposer of this session's section for the server's instructions,
-   * absent until the view holds a connection. One per session and server: a
-   * later load, however it widens the view, registers no second one.
+   * absent until the view holds a connection or the catalogue's record of
+   * them. One per session and server: a later load, however it widens the
+   * view, registers no second one.
    */
   instructions?: () => void
+  /**
+   * The server's instructions as the catalogue recorded them when proactive
+   * registration built this view. The section reads them until the first real
+   * call connects; what the connection then says replaces them, `''` included.
+   */
+  catalogueInstructions?: string
   /** Whether the server's own listing could not be read to its end. */
   truncated: boolean
   /** The subset this view was loaded with, or undefined when it took everything. */
@@ -743,14 +753,16 @@ export function registerMcpTools(
    *   until that step ends. One claim event carries one message, so they are
    *   matched together; a step that ran has written them into its history by
    *   the time it ends, which is why none is carried past it.
-   * - `proactiveHints`: the text `hint` mode last handed the system prompt.
+   * - `proactiveHints`: the hint the last match wrote for a session, with the
+   *   setting it was written under (`hint`, or `auto` for tools it held back):
+   *   the context shows it only while that setting stands.
    * - `proactiveAgentOf`: the agent behind a session, for the step events that
    *   name only a session.
    * - `proactiveDirty`: the sessions whose step added tool results, which is
    *   what makes a step's end worth a match.
    */
   const proactiveClaimed = new Map<string, ProactiveMessage[]>()
-  const proactiveHints = new Map<string, string>()
+  const proactiveHints = new Map<string, { under: 'hint' | 'auto'; text: string }>()
   const proactiveAgentOf = new WeakMap<object, ProactiveAgent>()
   const proactiveDirty = new WeakSet<object>()
   /** In-flight search indexing by row key, so parallel searches share one connect. */
@@ -838,7 +850,7 @@ export function registerMcpTools(
           tools: live.tools,
           truncated: live.truncated,
           ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
-        }, view.config, epoch)
+        }, view.config, epoch, live.instructions)
       }
       // Everything from here to the return is synchronous: nothing can widen
       // or unload the view in between.
@@ -997,7 +1009,7 @@ export function registerMcpTools(
       tools: live.tools,
       truncated: live.truncated,
       ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
-    }, head.config, epoch)
+    }, head.config, epoch, live.instructions)
     for (const holder of replaced) {
       holder.connection = live
       reconcileLiveListing(holder, live)
@@ -1087,16 +1099,21 @@ export function registerMcpTools(
     callUpstream(view, name, args, options.signal)
 
   /**
-   * Publish the instructions of the server a view holds a connection to.
+   * Publish the instructions of the server a view holds, or that the catalogue
+   * recorded for it.
    *
    * Registered once per session and server, through the prompt registry the
    * session's own context reaches, so the section is that session's alone. Its
-   * text is read from the connection the view holds at each assembly: a server
-   * the pool started again answers with what it says now, and the Harness
-   * replaces the earlier text and notices the change, as it does for a mounted
-   * server. Without a prompt registry in the session's scope the tools still
-   * load; only the instructions are missing, as the inventory is.
-   * @param view - a view that holds a connection.
+   * text is read at each assembly from the connection the view holds, and
+   * until it holds one from what the catalogue recorded — which is all a view
+   * proactive registration built has, and what lets the step that got the
+   * tools get their instructions in the same step. A connection's answer is
+   * final, `''` for a server that says nothing; and a server the pool started
+   * again answers with what it says now, and the Harness replaces the earlier
+   * text and notices the change, as it does for a mounted server. Without a
+   * prompt registry in the session's scope the tools still load; only the
+   * instructions are missing, as the inventory is.
+   * @param view - the view that holds, or is about to hold, the server.
    */
   const publishInstructions = (view: LoadedView): void => {
     if (view.instructions !== undefined) return
@@ -1105,7 +1122,7 @@ export function registerMcpTools(
     view.instructions = registerInstructionsSection(
       registry,
       view.serverName,
-      () => view.connection?.instructions ?? '',
+      () => view.connection?.instructions ?? view.catalogueInstructions ?? '',
     )
   }
 
@@ -1409,9 +1426,22 @@ export function registerMcpTools(
    * declared expired is refreshed at once. Explicit refreshes and connection
    * tests write their own results directly: the user asked for those, so the
    * window does not hold them back.
+   *
+   * The instructions come along with the tools, and are the one thing the
+   * window does not cover: a record that holds none — written before
+   * instructions were kept — or other ones than this connection read is
+   * written at once, since the next proactive match publishes what the record
+   * says. Nothing is read from the server for it: the instructions are what
+   * the connection already said when it initialized.
+   * @param key - the row key the record is bound to.
+   * @param discovery - the listing the connection read.
+   * @param config - the row's resolved connection config.
+   * @param epoch - the catalogue epoch read before the connection was asked for.
+   * @param instructions - the attributed instructions the connection read; `''`
+   *   when the server gave none.
    */
-  const remember = (key: string, discovery: McpDiscovery, config: McpEntryConfig, epoch: number): void => {
-    if (catalog.freshForAutoRefresh(config)) {
+  const remember = (key: string, discovery: McpDiscovery, config: McpEntryConfig, epoch: number, instructions: string): void => {
+    if (catalog.freshForAutoRefresh(config, Date.now(), instructions)) {
       // The record stays as it is, but this row still has to point at it: a
       // record the settings page wrote, or one restored from disk, carries no
       // row key, and `invalidate` for a server that changed or died finds it by
@@ -1419,7 +1449,7 @@ export function registerMcpTools(
       catalog.bind(key, config)
       return
     }
-    catalog.remember(config, discovery, key, Date.now(), epoch)
+    catalog.remember(config, { ...discovery, instructions }, key, Date.now(), epoch)
   }
 
 
@@ -1431,16 +1461,28 @@ export function registerMcpTools(
    * session already holds only gains the tools it was missing, and a name
    * another owner registered in the session's scope is left to that owner —
    * the registry refuses a duplicate.
+   *
+   * A server the session holds no view of is registered with its
+   * instructions: the section reads the catalogue's record of them until the
+   * first call connects. A record that holds none was written before
+   * instructions were kept, so that server's tools are left out whole and
+   * handed back, for the caller to name in the context instead; the session
+   * already on such a server keeps it, and reads what its connection says.
+   *
    * @param agent - the session the tools are registered for.
    * @param matches - what the match selected, most relevant first.
+   * @returns the matches left out, because the catalogue never recorded their
+   *   server's instructions.
    */
-  const registerProactiveMatchesSync = (agent: ProactiveAgent, matches: readonly ProactiveToolMatch[]): void => {
-    if (adapter === undefined || matches.length === 0) return
+  const registerProactiveMatchesSync = (agent: ProactiveAgent, matches: readonly ProactiveToolMatch[]): ProactiveToolMatch[] => {
+    if (adapter === undefined || matches.length === 0) return []
     const registry = agent.ctx.get('tools') as ToolRegistry | undefined
-    if (registry === undefined) return
+    if (registry === undefined) return []
     const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
     const foreign = new Set(registeredToolNames(registry, scope))
     const perAgent = viewsFor(agent.id)
+    /** The matches left out: every server's instructions were recorded but theirs. */
+    const held: ProactiveToolMatch[] = []
     /** Each server's matches, keeping the match order inside a server. */
     const groups = new Map<string, ProactiveToolMatch[]>()
     for (const match of matches) {
@@ -1488,6 +1530,12 @@ export function registerMcpTools(
       const free = group.filter(match => !foreign.has(match.publicName))
       if (free.length === 0) continue
       const head = free[0]!
+      // One server, one record: the group's first match says what it holds.
+      const recorded = head.instructions
+      if (recorded === undefined) {
+        held.push(...free)
+        continue
+      }
       const admitted = new Set(free.map(match => match.tool.name))
       const view: LoadedView = {
         agentId: agent.id,
@@ -1500,8 +1548,10 @@ export function registerMcpTools(
         claimId: undefined,
         filter: head.filter,
         // The catalogue's copy of the server. Its own listing replaces these
-        // three fields when the first call connects.
+        // fields, and its connection's answer the instructions, when the
+        // first call connects.
         tools: free.map(match => match.tool),
+        catalogueInstructions: recorded,
         hidden: 0,
         truncated: false,
         definitions: new Map<string, () => void>(),
@@ -1519,8 +1569,13 @@ export function registerMcpTools(
       }
       perAgent.set(serverName, view)
       agents.set(agent.id, agent)
+      // Tools and instructions reach the step together: the section is
+      // registered before the step's prompt is assembled, as the tools are
+      // before its tool list is fixed.
+      publishInstructions(view)
       bindAgentScope(agent)
     }
+    return held
   }
 
   /**
@@ -1531,7 +1586,9 @@ export function registerMcpTools(
    * it reads only what a refresh prepared and what the catalogue remembers: no
    * declaration is fetched and no server is started. A server the catalogue
    * holds nothing fresh for is simply not a candidate. `auto` registers what
-   * matched; `hint` only names it in the context.
+   * matched, with the instructions the catalogue recorded for it, and names in
+   * the context the servers whose instructions it never recorded; `hint` only
+   * names everything it matched in the context.
    * @param agent - the session about to run a step.
    * @param claimed - the messages claimed for that step, not yet in its history.
    */
@@ -1562,18 +1619,25 @@ export function registerMcpTools(
         tools: entry.tools,
         filter: readers.filterFor(row.key),
         ...(description === undefined ? {} : { description }),
+        ...(entry.instructions === undefined ? {} : { instructions: entry.instructions }),
       })
     }
     const matches = selectProactiveTools(query, candidates, policy)
     if (policy.proactive === 'auto') {
-      registerProactiveMatchesSync(agent, matches)
+      // Held-back tools are named as a hint would name them: under `auto`
+      // nothing else would tell the step what it was left without.
+      const hint = renderProactiveHints(registerProactiveMatchesSync(agent, matches), searchEnabled, true)
+      if (hint !== '') {
+        proactiveHints.set(agent.id, { under: 'auto', text: hint })
+        bindAgentScope(agent)
+      }
       return
     }
     // A hint names `mcp_search` only where that tool is registered to answer.
     const hint = renderProactiveHints(matches, searchEnabled)
     if (hint === '') return
     // Ending the session drops the hint whatever this match went on to name.
-    proactiveHints.set(agent.id, hint)
+    proactiveHints.set(agent.id, { under: 'hint', text: hint })
     bindAgentScope(agent)
   }
 
@@ -1637,8 +1701,12 @@ export function registerMcpTools(
       interpolate: false,
       text: context => {
         const agent = context.agent
-        if (agent === undefined || policyNow().proactive !== 'hint') return ''
-        return proactiveHints.get(agent.id) ?? ''
+        if (agent === undefined) return ''
+        // A hint is shown only under the setting it was written for: one
+        // `hint` mode wrote is not shown once the setting says `auto`, a
+        // held-back one is not shown under `hint`, and `off` shows none.
+        const hint = proactiveHints.get(agent.id)
+        return hint !== undefined && hint.under === policyNow().proactive ? hint.text : ''
       },
     })
     if (hints !== undefined) registrations.push(hints)
@@ -1882,7 +1950,7 @@ export function registerMcpTools(
           tools: connection.tools,
           truncated: connection.truncated,
           ...connection.ttlMs === undefined ? {} : { ttlMs: connection.ttlMs },
-        }, config, epoch)
+        }, config, epoch, connection.instructions)
       }
       const selection = admittedTools(connection.tools, filter, narrowing, policy)
       // A narrowing that admits nothing must not leave a view behind: an empty
@@ -2141,10 +2209,10 @@ export function registerMcpTools(
             const config = configs.get(row.key)
             if (config === undefined) return
             const epoch = requestEpoch
-            const { client, tools: listed, truncated, ttlMs } = await connectLazyWithin(config, SEARCH_INDEX_TIMEOUT_MS)
+            const { client, instructions, tools: listed, truncated, ttlMs } = await connectLazyWithin(config, SEARCH_INDEX_TIMEOUT_MS)
             try {
               const discovery = { tools: listed, truncated, ...ttlMs === undefined ? {} : { ttlMs } }
-              remember(row.key, discovery, config, epoch)
+              remember(row.key, discovery, config, epoch, instructions)
               if (epoch === catalog.epoch) discoveredNow.set(row.key, discovery)
             } finally {
               await client.close().catch(() => {})

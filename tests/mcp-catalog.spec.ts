@@ -148,6 +148,48 @@ describe('durable MCP catalogue', () => {
   })
 })
 
+describe('server instructions kept with a record', () => {
+  it('keeps three states apart: never recorded, recorded as none, and recorded text', () => {
+    const catalog = new McpCatalog()
+    // Never recorded, as a catalogue written before instructions were kept reads.
+    catalog.remember(local, record)
+    expect(catalog.peek(local)?.instructions).toBeUndefined()
+    // Recorded as none: the server was asked and said nothing.
+    catalog.remember(local, { ...record, instructions: '' })
+    expect(catalog.peek(local)?.instructions).toBe('')
+    // Recorded text, attributed to the server the way it is published.
+    catalog.remember(local, { ...record, instructions: '### MCP server: local\n\nRead me.' })
+    expect(catalog.peek(local)?.instructions).toBe('### MCP server: local\n\nRead me.')
+  })
+
+  it('restores a record with its instructions, and one written without them', async () => {
+    const db = storage()
+    const first = new McpCatalog(db)
+    first.remember(local, { ...record, instructions: '### MCP server: local\n\nRead me.' }, undefined, 1000)
+    first.remember(remote, record, undefined, 1000)
+    await first.flush()
+    const after = new McpCatalog(db)
+    await after.restore()
+    expect(after.peek(local)?.instructions).toBe('### MCP server: local\n\nRead me.')
+    expect(after.peek(remote)?.instructions).toBeUndefined()
+  })
+
+  it('drops a stored record whose instructions are not a string, and says so', async () => {
+    const warn = vi.fn()
+    const catalog = new McpCatalog({
+      load: async () => ({
+        version: 1,
+        entries: [{ identity: catalogIdentity(local), label: 'local', transport: 'stdio',
+          entry: { ...record, transport: 'stdio', fetchedAt: 1000, instructions: 42 } }],
+      }),
+      save: async () => {},
+    }, warn)
+    await catalog.restore()
+    expect(catalog.size).toBe(0)
+    expect(warn).toHaveBeenCalled()
+  })
+})
+
 describe('automatic refresh window', () => {
   it('leaves a record alone for ten minutes after it was written, and counts it as due after that', () => {
     const catalog = new McpCatalog()
@@ -177,5 +219,29 @@ describe('automatic refresh window', () => {
     expect(catalog.freshForAutoRefresh(local, 2_000)).toBe(true)
     expect(catalog.stats(2_000)[0]?.key).toBe('row')
     expect(catalog.peek(local, 2_000)).toBeDefined()
+  })
+
+  it('counts a record due at once while it holds no instructions, or other ones than the connection refreshing it', () => {
+    const catalog = new McpCatalog()
+    // Written a moment ago by a catalogue that kept no instructions: the
+    // window does not hold back the record that fills them in.
+    catalog.remember(local, record, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh(local, 1_500, '')).toBe(false)
+    expect(catalog.freshForAutoRefresh(local, 1_500, 'Read me.')).toBe(false)
+    // A reader that brings no instructions of its own still finds it recent.
+    expect(catalog.freshForAutoRefresh(local, 1_500)).toBe(true)
+
+    // Recorded as none: fresh for a connection that confirms none, due for one that brings text.
+    catalog.remember(local, { ...record, instructions: '' }, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh(local, 1_500, '')).toBe(true)
+    expect(catalog.freshForAutoRefresh(local, 1_500, 'Read me.')).toBe(false)
+
+    // Recorded text: fresh while the server says the same, due once it changes or withdraws it.
+    catalog.remember(local, { ...record, instructions: 'Read me.' }, 'row', 1_000)
+    expect(catalog.freshForAutoRefresh(local, 1_500, 'Read me.')).toBe(true)
+    expect(catalog.freshForAutoRefresh(local, 1_500, 'Now read this instead.')).toBe(false)
+    expect(catalog.freshForAutoRefresh(local, 1_500, '')).toBe(false)
+    // The window still closes on an unchanged record.
+    expect(catalog.freshForAutoRefresh(local, 1_000 + 10 * 60_000, 'Read me.')).toBe(false)
   })
 })

@@ -221,6 +221,29 @@ describe('SQLite MCP catalogue storage', () => {
     expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThanOrEqual(32 * 1024 * 1024)
   })
 
+  it('keeps the instructions a record carries, in the same schema version, and leaves the field out when it has none', async () => {
+    const filename = path('instructions')
+    const text = record('with-text')
+    const withText = { ...text, entry: { ...text.entry, instructions: '### MCP server: with-text\n\nRead me.' } }
+    const none = record('with-none')
+    const withNone = { ...none, entry: { ...none.entry, instructions: '' } }
+    const legacy = record('legacy')
+    await databaseCatalogStorage(filename).save(snapshot(withText, withNone, legacy))
+    expect(await databaseCatalogStorage(filename).load()).toEqual(snapshot(withText, withNone, legacy))
+    await inspect(filename, db => { expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1) })
+  })
+
+  it('rejects a record whose instructions are not a string before touching the database', async () => {
+    const filename = path('bad-instructions')
+    const storage = databaseCatalogStorage(filename)
+    const original = record('original')
+    await storage.save(snapshot(original))
+    const before = await readFile(filename)
+    const bad = { ...original, entry: { ...original.entry, instructions: { text: 'not a string' } } }
+    await expect(storage.save(snapshot(bad))).rejects.toThrow('invalid catalogue record')
+    expect(await readFile(filename)).toEqual(before)
+  })
+
   it('isolates profiles below the Host-owned cache directory', () => {
     const first = catalogDatabasePath({ home: root, dir: join(root, 'profile-a') })
     const second = catalogDatabasePath({ home: root, dir: join(root, 'profile-b') })

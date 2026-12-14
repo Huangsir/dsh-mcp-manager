@@ -31,11 +31,20 @@ export interface McpCatalogEntry<T extends CatalogTool> {
   readonly truncated: boolean
   readonly transport: McpEntryConfig['transport']
   readonly serverTtlMs?: number
+  /**
+   * The server's attributed instructions as the discovery that wrote this
+   * record read them: `''` when it confirmed the server gives none, and
+   * absent when it recorded none — a catalogue written before instructions
+   * were kept, which reads as "never recorded".
+   */
+  readonly instructions?: string
 }
 export interface McpCatalogRecord<T extends CatalogTool> {
   readonly tools: readonly T[]
   readonly truncated: boolean
   readonly ttlMs?: number
+  /** The server's attributed instructions; see {@link McpCatalogEntry.instructions}. */
+  readonly instructions?: string
 }
 export interface McpCatalogStat {
   readonly key: string
@@ -82,6 +91,7 @@ export function validCatalogRecord(value: unknown): value is StoredRecord<Catalo
     && typeof entry.truncated === 'boolean' && Array.isArray(entry.tools)
     && entry.tools.every(validTool)
     && (entry.serverTtlMs === undefined || (Number.isFinite(entry.serverTtlMs) && entry.serverTtlMs >= 0))
+    && (entry.instructions === undefined || typeof entry.instructions === 'string')
 }
 
 const MAX_CATALOG_SERVERS = 500
@@ -129,6 +139,7 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
     const entry: McpCatalogEntry<T> = {
       tools: record.tools, fetchedAt: now, truncated: record.truncated, transport: config.transport,
       ...config.transport === 'stdio' || record.ttlMs === undefined ? {} : { serverTtlMs: record.ttlMs },
+      ...record.instructions === undefined ? {} : { instructions: record.instructions },
     }
     this.records.delete(identity)
     this.records.set(identity, { identity, label: config.serverName, transport: config.transport, entry })
@@ -194,10 +205,19 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
    * {@link CATALOG_AUTO_REFRESH_MS} ago, and the server has not declared it
    * expired: an HTTP server's own TTL is answered first, so a record that
    * expired inside the window counts as due at once. Reads change nothing.
+   *
+   * A refresh that brings the instructions its connection read (`instructions`,
+   * `''` for a server that gave none) is also held back only while the record
+   * says the same: one that recorded none — a catalogue written before
+   * instructions were kept — or different ones is due at once, so the next
+   * proactive match reads the server's instructions, not a gap. A reader that
+   * brings none, like the settings page asking whether a save may skip its
+   * listing, is answered by time and TTL alone.
    */
-  freshForAutoRefresh(config: McpEntryConfig, now = Date.now()): boolean {
+  freshForAutoRefresh(config: McpEntryConfig, now = Date.now(), instructions?: string): boolean {
     const entry = this.records.get(catalogIdentity(config))?.entry
     return entry !== undefined && !this.expired(entry, now) && now - entry.fetchedAt < CATALOG_AUTO_REFRESH_MS
+      && (instructions === undefined || entry.instructions === instructions)
   }
 
   private expired(entry: McpCatalogEntry<T>, now: number): boolean {

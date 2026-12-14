@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LazyTool } from '../src/mcp-carrier.ts'
-import { McpCatalog } from '../src/mcp-catalog.ts'
-import type { McpEntryConfig } from '../src/mcp-config.ts'
+import { McpCatalog, type McpCatalogStorage } from '../src/mcp-catalog.ts'
+import { mcpEntryConfig, type McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_CLIENT_MODULE } from '../src/mcp-authoring.ts'
 import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
 import { createMcpConnectionPool } from '../src/mcp-pool.ts'
@@ -145,12 +145,14 @@ const ofBytes = (server: string, bytes: number): string => 'x'.repeat(bytes - Bu
  * @param options.rows - the composition rows the fake Loader declares.
  * @param options.policy - the stored optimization policy.
  * @param options.lifecycle - the auto-close policy the pool reads for a connection.
+ * @param options.catalog - the discovery catalogue the registration remembers in.
  */
 function harness(options: {
   mode?: 'dynamic' | 'lazy'
   rows?: readonly RowSpec[]
   policy?: Record<string, unknown>
   lifecycle?: () => McpLifecyclePolicy
+  catalog?: McpCatalog<LazyTool>
 }) {
   const rows = options.rows ?? [{ serverName: 'alpha' }]
   const definitions = new Map<string, { name: string; execute(args: unknown, exec: unknown): Promise<never> }>()
@@ -232,6 +234,7 @@ function harness(options: {
     onConnectionLost: connection => { lost(connection) },
     warn: () => {},
   })
+  const catalog = options.catalog ?? new McpCatalog<LazyTool>()
   const registration = registerMcpTools(
     rootCtx,
     options.mode ?? 'dynamic',
@@ -243,7 +246,7 @@ function harness(options: {
     },
     pool,
     undefined,
-    new McpCatalog<LazyTool>(),
+    catalog,
   )
   changed = connection => { registration.toolsChanged(connection) }
   lost = connection => { registration.connectionLost(connection) }
@@ -280,6 +283,7 @@ function harness(options: {
     text,
     endAgent,
     registration,
+    catalog,
     registered: () => [...definitions.keys()],
     /** One native tool definition the way the harness adapter built it. */
     native: (name: string): { call(args: Record<string, unknown>, execution: { signal: AbortSignal }): Promise<unknown> } | undefined =>
@@ -616,6 +620,9 @@ describe('what does not count as loading the server', () => {
     expect(sdk.clients).toHaveLength(1)
     expect(sdk.clients[0]?.closed).toBe(1)
     expect(h.ever('agent-1', 'mcp:alpha')).toEqual([])
+    // Indexing is a discovery like any other: the catalogue keeps the
+    // instructions it read, for a later proactive match to publish.
+    expect(h.catalog.get('global:alpha')?.instructions).toBe(attributed('alpha', 'Read this before uploading.'))
 
     expect(await h.run('mcp_load', { server: 'alpha', tool: 'upload_7' })).toMatchObject({
       total: 1, shown: 1, loaded: 1, hidden: 999,
@@ -623,5 +630,96 @@ describe('what does not count as loading the server', () => {
     expect(h.registered().filter(name => name.startsWith('mcp__alpha__'))).toEqual(['mcp__alpha__upload_7'])
     expect(h.live('agent-1', 'mcp:alpha')).toHaveLength(1)
     expect(h.text('agent-1', 'mcp:alpha')).toBe(attributed('alpha', 'Read this before uploading.'))
+  })
+})
+
+describe('instructions kept with the catalogue', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+
+  /** The connection config the fake declaration of `alpha` resolves to. */
+  const alphaConfig = mcpEntryConfig({ type: 'stdio', command: 'run-alpha' }, 'alpha')
+  /** The record key a load of `alpha` writes under. */
+  const alphaKey = 'global:alpha'
+  /** One tool, as a catalogue record holds it. */
+  const one = tools('a')
+  /** A harness whose server stops after every call, so the next call starts it again. */
+  const perCallHarness = () => harness({ mode: 'lazy', lifecycle: () => ({ mode: 'per-call', idleTimeoutSec: 60 }) })
+
+  it('records the instructions an explicit load read, filling in a record written moments ago without them', async () => {
+    setToolPages([one])
+    const h = harness({ mode: 'dynamic' })
+    // A catalogue written before instructions were kept, a moment ago: inside
+    // the ten minutes that otherwise leave a record alone.
+    h.catalog.remember(alphaConfig, { tools: one, truncated: false }, alphaKey, Date.now())
+    sdk.instructions = 'Read the DAM skill before uploading.'
+
+    await h.run('mcp_load', { server: 'alpha' })
+
+    expect(h.catalog.get(alphaKey)?.instructions).toBe(attributed('alpha', 'Read the DAM skill before uploading.'))
+    // The next proactive match finds them by the row, with no extra connection.
+    expect(h.catalog.peek(alphaConfig)?.instructions).toBe(attributed('alpha', 'Read the DAM skill before uploading.'))
+    expect(sdk.clients).toHaveLength(1)
+  })
+
+  it('records that the server gives no instructions, so a later match need not hold its tools back', async () => {
+    setToolPages([one])
+    const h = harness({ mode: 'dynamic' })
+    h.catalog.remember(alphaConfig, { tools: one, truncated: false }, alphaKey, Date.now())
+
+    await h.run('mcp_load', { server: 'alpha' })
+
+    expect(h.catalog.get(alphaKey)?.instructions).toBe('')
+  })
+
+  it('leaves the record alone while the restarted server says the same, and rewrites it when it changes', async () => {
+    setToolPages([one])
+    const h = perCallHarness()
+    sdk.instructions = 'First wording.'
+    await h.run('mcp_load', { server: 'alpha' })
+    const written = h.catalog.get(alphaKey)?.fetchedAt
+    expect(h.catalog.get(alphaKey)?.instructions).toBe(attributed('alpha', 'First wording.'))
+
+    // The process stops and starts again, saying the same: ordinary throttling holds.
+    await vi.advanceTimersByTimeAsync(1)
+    await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })
+    expect(h.catalog.get(alphaKey)?.fetchedAt).toBe(written)
+    expect(h.catalog.get(alphaKey)?.instructions).toBe(attributed('alpha', 'First wording.'))
+
+    // It changes what it says: written at once, inside the window.
+    await vi.advanceTimersByTimeAsync(1)
+    sdk.instructions = 'Second wording, after the restart.'
+    await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })
+    expect(h.catalog.get(alphaKey)?.fetchedAt).toBeGreaterThan(written!)
+    expect(h.catalog.get(alphaKey)?.instructions).toBe(attributed('alpha', 'Second wording, after the restart.'))
+
+    // It withdraws them: a change too.
+    await vi.advanceTimersByTimeAsync(1)
+    sdk.instructions = undefined
+    await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })
+    expect(h.catalog.get(alphaKey)?.instructions).toBe('')
+    // The session's own section follows the connection, as before.
+    expect(h.text('agent-1', 'mcp:alpha')).toBe('')
+  })
+
+  it('carries the instructions through a reopened catalogue', async () => {
+    let disk: unknown
+    const db: McpCatalogStorage = { load: async () => disk, save: async next => { disk = structuredClone(next) } }
+    setToolPages([one])
+    const h = harness({ mode: 'dynamic', catalog: new McpCatalog<LazyTool>(db) })
+    sdk.instructions = 'Read the DAM skill before uploading.'
+    await h.run('mcp_load', { server: 'alpha' })
+    await h.catalog.flush()
+
+    // What a host restart reads back: the same tools, and the same instructions.
+    const reopened = new McpCatalog<LazyTool>(db)
+    await reopened.restore()
+    expect(reopened.peek(alphaConfig)?.tools.map(tool => tool.name)).toEqual(['a'])
+    expect(reopened.peek(alphaConfig)?.instructions).toBe(attributed('alpha', 'Read the DAM skill before uploading.'))
+    // A record of the old shape — no instructions — still loads, as never recorded.
+    delete (disk as { entries: { entry: Record<string, unknown> }[] }).entries[0]!.entry.instructions
+    const legacy = new McpCatalog<LazyTool>(db)
+    await legacy.restore()
+    expect(legacy.size).toBe(1)
+    expect(legacy.peek(alphaConfig)?.instructions).toBeUndefined()
   })
 })

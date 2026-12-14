@@ -16,11 +16,14 @@ const sdk = vi.hoisted(() => ({
   tools: null as null | { name: string; description: string; inputSchema: { type: string } }[],
   /** The `nextCursor` every page hands back; absent, a page is the last one. */
   next: undefined as string | undefined,
+  /** What the server hands out as its instructions when it is connected; `undefined`: none. */
+  instructions: undefined as string | undefined,
 }))
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({ Client: class {
   closed = 0
   constructor() { sdk.clients.push(this) }
   async connect() { if (sdk.fail) throw new Error('fixture refused') }
+  getInstructions(): string | undefined { return sdk.instructions }
   async listTools() {
     return { tools: sdk.tools ?? [{ name: 'probe_tool', description: 'A tool', inputSchema: { type: 'object' } }], ...sdk.next === undefined ? {} : { nextCursor: sdk.next } }
   }
@@ -36,7 +39,7 @@ function manager(catalog: McpCatalog<LazyTool>) {
   ctx.provide('loader', {} as never)
   return new McpManager(ctx, { reconcile: async () => {} } as never, () => [], {} as never, () => 'dynamic', catalog as never)
 }
-beforeEach(() => { sdk.clients.length = 0; sdk.fail = false; sdk.tools = null; sdk.next = undefined })
+beforeEach(() => { sdk.clients.length = 0; sdk.fail = false; sdk.tools = null; sdk.next = undefined; sdk.instructions = undefined })
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
 
 describe('connection probe database persistence', () => {
@@ -98,6 +101,26 @@ describe('connection probe database persistence', () => {
     expect(result.truncated).toBe(true)
     expect(sdk.clients[0]?.closed).toBe(1)
   })
+
+  it('keeps the server\'s instructions with the record a probe writes, across a restart', async () => {
+    const filename = join(root, 'instructions.sqlite')
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(filename))
+    const spec = { type: 'stdio' as const, command: 'node', args: ['fixture'] }
+    sdk.instructions = 'Read the skill before uploading.'
+    await manager(catalog).listMcpTools({ serverName: 'fixture', spec })
+    expect(catalog.peek(mcpEntryConfig(spec, 'fixture'))?.instructions).toBe('### MCP server: fixture\n\nRead the skill before uploading.')
+
+    // A probe of a server that gives none records exactly that, not a gap.
+    const quiet = { type: 'stdio' as const, command: 'node', args: ['quiet'] }
+    sdk.instructions = undefined
+    await manager(catalog).listMcpTools({ serverName: 'quiet', spec: quiet })
+    expect(catalog.peek(mcpEntryConfig(quiet, 'quiet'))?.instructions).toBe('')
+
+    const restarted = new McpCatalog<LazyTool>(databaseCatalogStorage(filename))
+    await restarted.restore()
+    expect(restarted.peek(mcpEntryConfig(spec, 'fixture'))?.instructions).toBe('### MCP server: fixture\n\nRead the skill before uploading.')
+    expect(restarted.peek(mcpEntryConfig(quiet, 'quiet'))?.instructions).toBe('')
+  })
 })
 
 describe('explicit server catalogue refresh', () => {
@@ -138,6 +161,26 @@ describe('explicit server catalogue refresh', () => {
     expect(failed.refreshed).toBe(0)
     expect(failed.failed[0]?.serverName).toBe('cloud')
     expect(catalog.getFor('remote', cloud)?.tools[0]?.name).toBe('probe_tool')
+  })
+
+  it('keeps the instructions the refreshed server gives, replacing what an earlier record held', async () => {
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh-instructions.sqlite')))
+    const local = mcpEntryConfig({ type: 'stdio', command: 'do-not-run' }, 'local')
+    // A record from before instructions were kept, a moment ago: an explicit
+    // refresh is the user asking, so the window does not hold it back.
+    catalog.remember(local, { tools: [{ name: 'local_saved' }], truncated: false }, 'local', Date.now())
+    const ctx = new Context(); contexts.push(ctx)
+    ctx.provide('loader', { entries: () => [] } as never)
+    const external = { rows: () => [{ owner: 'fixture', serverName: 'local', config: local }] }
+    const service = new McpManager(ctx, { reconcile: async () => {}, suppressedEntryIds: () => [] } as never, () => [], external as never, () => 'dynamic', catalog as never)
+
+    sdk.instructions = 'Refreshed wording.'
+    expect(await service.refreshCatalog({})).toEqual({ refreshed: 1, failed: [] })
+    expect(catalog.getFor('local', local)?.instructions).toBe('### MCP server: local\n\nRefreshed wording.')
+
+    sdk.instructions = undefined
+    expect(await service.refreshCatalog({})).toEqual({ refreshed: 1, failed: [] })
+    expect(catalog.getFor('local', local)?.instructions).toBe('')
   })
 
   it('re-discovers a refreshed HTTP row in full', async () => {

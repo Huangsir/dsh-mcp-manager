@@ -22,6 +22,7 @@ interface RecordValue {
     readonly truncated: boolean
     readonly transport: Transport
     readonly serverTtlMs?: number
+    readonly instructions?: string
   }
 }
 interface EncodedRecord {
@@ -62,6 +63,9 @@ function encodeRecord(value: unknown): EncodedRecord {
       truncated: candidate.entry.truncated,
       transport: candidate.transport,
       ...candidate.entry.serverTtlMs === undefined ? {} : { serverTtlMs: candidate.entry.serverTtlMs },
+      // Server text the discovery read, not configuration: it is what a
+      // proactive registration publishes, so it is kept as it was written.
+      ...candidate.entry.instructions === undefined ? {} : { instructions: candidate.entry.instructions },
     },
   }
   const json = JSON.stringify(record)

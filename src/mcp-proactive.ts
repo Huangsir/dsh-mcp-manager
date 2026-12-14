@@ -56,6 +56,13 @@ export interface ProactiveServerCandidate {
   readonly filter: McpToolFilter
   /** The row description, which may lift this row's tools; absent when none. */
   readonly description?: string
+  /**
+   * The server's attributed instructions as the catalogue recorded them:
+   * `''` when it confirmed the server gives none, absent when it recorded
+   * none — a server whose tools `auto` does not register, since the step
+   * would get them without the instructions it has to read first.
+   */
+  readonly instructions?: string
 }
 
 /** A cached tool a cue matched, together with the row it comes from. */
@@ -66,6 +73,8 @@ export interface ProactiveToolMatch extends PolicyTool {
   readonly config: McpEntryConfig
   readonly filter: McpToolFilter
   readonly tool: LazyTool
+  /** The server's recorded instructions; see {@link ProactiveServerCandidate.instructions}. */
+  readonly instructions?: string
 }
 
 /**
@@ -197,6 +206,7 @@ export function selectProactiveTools(
         config: server.config,
         filter: server.filter,
         tool,
+        ...(server.instructions === undefined ? {} : { instructions: server.instructions }),
       })
     }
     return { tools, ...(server.description === undefined ? {} : { description: server.description }) }
@@ -206,12 +216,17 @@ export function selectProactiveTools(
 
 /**
  * Render the hint that names matched tools the session has not loaded.
+ *
  * @param matches - the tools a match selected.
  * @param search - whether `mcp_search` is registered in this tool set; a hint
  *   never names a tool the session cannot call.
+ * @param heldBack - whether `auto` left these tools out on purpose, because the
+ *   catalogue never recorded their server's instructions. The lines are the
+ *   same; the head says that they were not added, and that a load brings the
+ *   instructions along.
  * @returns the hint text, empty when there is nothing to name.
  */
-export function renderProactiveHints(matches: readonly ProactiveToolMatch[], search: boolean): string {
+export function renderProactiveHints(matches: readonly ProactiveToolMatch[], search: boolean, heldBack = false): string {
   if (matches.length === 0) return ''
   const lines = matches.map(match => {
     const description = (match.description ?? '').replace(/\s+/g, ' ').trim()
@@ -220,9 +235,14 @@ export function renderProactiveHints(matches: readonly ProactiveToolMatch[], sea
       : description
     return `- \`${match.serverName}\` · \`${match.name}\`${clipped === '' ? '' : ` — ${clipped}`}`
   })
+  const wider = search ? '; search wider with `mcp_search`' : ''
   return [
-    'MCP tools that match the recent conversation, from the local catalogue '
-      + `(load one with \`mcp_load({ server, tool })\`${search ? '; search wider with `mcp_search`' : ''}):`,
+    heldBack
+      ? 'MCP tools that match the recent conversation, from the local catalogue, that were not added to this request: '
+        + 'the catalogue has no instructions recorded for their server yet. Load one with `mcp_load({ server, tool })`, '
+        + `which adds it together with the instructions its server gives${wider}:`
+      : 'MCP tools that match the recent conversation, from the local catalogue '
+        + `(load one with \`mcp_load({ server, tool })\`${wider}):`,
     ...lines,
   ].join('\n')
 }

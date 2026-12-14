@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { LazyTool } from '../src/mcp-carrier.ts'
-import { McpCatalog } from '../src/mcp-catalog.ts'
+import { McpCatalog, type McpCatalogStorage } from '../src/mcp-catalog.ts'
 import { mcpEntryConfig, type McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_CLIENT_MODULE } from '../src/mcp-authoring.ts'
 import { ExternalMcpRegistry, type ExternalMcpDefinition } from '../src/external-mcp.ts'
@@ -519,6 +519,9 @@ function harness(options: {
       if (record === undefined) return ''
       return typeof record.text === 'function' ? record.text() : record.text
     },
+    /** How many times one session's scope was asked for a section of that name, live or retired. */
+    sectionCount: (who: FakeAgent, name: string): number =>
+      (agentPrompts.get(who)?.records ?? []).filter(entry => entry.name === name).length,
     /** Register a tool in one session's scope that this plugin does not own. */
     preregister: (who: FakeAgent, name: string): NativeDefinition => {
       const definition: NativeDefinition = { name, call: async () => 'foreign' }
@@ -534,12 +537,22 @@ function harness(options: {
     /**
      * Remember what one server published, as an earlier load or search would
      * have, and have the live server list the same tools — or, given a fourth
-     * argument, something else.
+     * argument, something else. The record says the server gives no
+     * instructions, as a discovery by this build would; `seedLegacy` writes one
+     * that recorded none.
      */
-    seed: (serverName: string, tools: readonly LazyTool[], ttlMs?: number, live?: readonly LazyTool[]): void => {
+    seed: (serverName: string, tools: readonly LazyTool[], ttlMs?: number, live?: readonly LazyTool[], instructions = ''): void => {
       // One page map serves every server of a test, so a test seeds one server.
       sdk.pages.set('', { tools: [...live ?? tools] })
-      catalog.remember(configOf(serverName, options.http), { tools, truncated: false, ...ttlMs === undefined ? {} : { ttlMs } })
+      catalog.remember(configOf(serverName, options.http), { tools, truncated: false, ...ttlMs === undefined ? {} : { ttlMs }, instructions })
+    },
+    /**
+     * Remember what one server published the way a catalogue written before
+     * instructions were kept did: tools, and no instructions at all.
+     */
+    seedLegacy: (serverName: string, tools: readonly LazyTool[], live?: readonly LazyTool[]): void => {
+      sdk.pages.set('', { tools: [...live ?? tools] })
+      catalog.remember(configOf(serverName, options.http), { tools, truncated: false })
     },
     /** How many times the plugin asked the pool for a connection so far. */
     acquires: (): number => acquires,
@@ -611,7 +624,7 @@ afterEach(async () => {
 })
 
 describe('proactive registration: calling a registered tool', () => {
-  it('publishes the server\'s instructions once its first call has loaded it, and retires them with the unload', async () => {
+  it('reads the server\u2019s instructions into the section its catalogue record opened, once the first call has loaded it, and retires them with the unload', async () => {
     const h = harness()
     h.seed('alpha', [YAPI, CONSUL])
     await h.registration.refresh()
@@ -619,15 +632,20 @@ describe('proactive registration: calling a registered tool', () => {
 
     h.claim(who, YAPI_CUE)
     expect(h.names(who)).toEqual([YAPI_NAME])
-    // A registration from the catalogue started no server, so nothing has
-    // been loaded and the server has said nothing yet.
-    expect(h.sections(who)).toEqual([])
+    // The catalogue recorded that the server gives no instructions, so the
+    // section the registration opened says nothing yet — and no server has
+    // been started to ask.
+    expect(h.sections(who)).toEqual(['mcp:alpha'])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe('')
     expect(sdk.clients).toHaveLength(0)
 
     sdk.instructions = 'Read the skill before the first call.'
     expect(await h.step(who).call(YAPI_NAME)).toEqual({ content: [{ type: 'text', text: 'called yapi_get_interface' }] })
-    expect(h.sections(who)).toEqual(['mcp:alpha'])
+    // The same section, now reading what the connection says.
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
     expect(h.sectionText(who, 'mcp:alpha')).toBe('### MCP server: alpha\n\nRead the skill before the first call.')
+    // The catalogue, which had said none, is brought up to date by that connection.
+    expect(h.catalog.peek(configOf('alpha'))?.instructions).toBe('### MCP server: alpha\n\nRead the skill before the first call.')
 
     await h.run('mcp_unload', { server: 'alpha' }, who)
     expect(h.sections(who)).toEqual([])
@@ -695,6 +713,226 @@ describe('proactive registration: calling a registered tool', () => {
     await expect(h.native(who, YAPI_NAME).call({}, { signal: new AbortController().signal }))
       .rejects.toThrow(/invalid params/)
     expect(sdk.clients[0]?.calls).toHaveLength(1)
+  })
+})
+
+/** The attributed text of one server's instructions, the way a catalogue record holds it. */
+const attributed = (server: string, text: string): string => `### MCP server: ${server}\n\n${text}`
+/** A DAM-like tool, whose server is the one that asks to be read first. */
+const DAM: LazyTool = { name: 'dam_upload', description: 'Upload an asset to DAM' }
+const DAM_NAME = 'mcp__alpha__dam_upload'
+/** A cue only the DAM tool shares words with. */
+const DAM_CUE = '把这张图 dam upload 上传上去'
+
+describe('proactive registration: the server\u2019s instructions from the catalogue', () => {
+  it('registers a matched tool together with the instructions the catalogue recorded, in the same step and without connecting', async () => {
+    const h = harness()
+    h.seed('alpha', [DAM], undefined, undefined, attributed('alpha', 'Read skill://dam-mcp/SKILL.md before uploading.'))
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    // Synchronous, like the registration: the step fixes its tools and its
+    // prompt right after the claim.
+    h.claim(who, DAM_CUE)
+    expect(h.names(who)).toEqual([DAM_NAME])
+    expect(h.sections(who)).toEqual(['mcp:alpha'])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Read skill://dam-mcp/SKILL.md before uploading.'))
+    // Nothing is held back, so there is no hint, and no server was started.
+    expect(h.hintFor(who)).toBe('')
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('holds back the tools of a server whose instructions the catalogue never recorded, and says so under direct registration', async () => {
+    const h = harness()
+    h.seedLegacy('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+    // The hint is a runtime context the step sees, and names the way in.
+    const hint = h.hintFor(who)
+    expect(hint).toContain('`alpha` · `yapi_get_interface`')
+    expect(hint).toContain('`alpha` · `consul_list`')
+    expect(hint).toContain('mcp_load')
+    expect(hint).toContain('mcp_search')
+    expect(sdk.clients).toHaveLength(0)
+
+    // Still searchable, from the catalogue directly: a search answers without connecting.
+    const found = await h.run('mcp_search', { query: 'yapi', server: 'alpha' }, who)
+    expect(found).toMatchObject({ indexed: 1, total: 1, hits: [{ server: 'alpha', tool: 'yapi_get_interface' }] })
+    expect(sdk.clients).toHaveLength(0)
+
+    // An explicit load is what brings the tools in, with the instructions the
+    // server gives now.
+    sdk.instructions = 'Read the skill before the first call.'
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'yapi_get_interface' }, who)).toMatchObject({ loaded: 1 })
+    expect(h.names(who)).toEqual([YAPI_NAME])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Read the skill before the first call.'))
+    expect(sdk.clients).toHaveLength(1)
+
+    // The catalogue knows now, so the next match adds the other tool directly, the hint goes, and the
+    // instructions are not registered a second time.
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    expect(h.hintFor(who)).toBe('')
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Read the skill before the first call.'))
+    expect(sdk.clients).toHaveLength(1)
+  })
+
+  it('decides per server: recorded text is published, recorded none is an empty section, never recorded is only hinted', async () => {
+    const BETA: LazyTool = { name: 'beta_record', description: 'Upload an asset record to Beta' }
+    const GAMMA: LazyTool = { name: 'gamma_upload', description: 'Upload an asset to Gamma' }
+    const h = harness({ rows: ['alpha', 'beta', 'gamma'] })
+    h.seed('alpha', [DAM], undefined, undefined, attributed('alpha', 'Alpha asks to be read first.'))
+    h.seed('beta', [BETA])
+    h.seedLegacy('gamma', [GAMMA])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, 'upload an asset to dam, to beta record and to gamma')
+    expect(h.names(who)).toEqual([DAM_NAME, 'mcp__beta__beta_record'].sort())
+    // One section per registered server, in whatever order they matched.
+    expect(h.sections(who).sort()).toEqual(['mcp:alpha', 'mcp:beta'])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Alpha asks to be read first.'))
+    expect(h.sectionText(who, 'mcp:beta')).toBe('')
+    // One server missing its record holds back that server alone.
+    const hint = h.hintFor(who)
+    expect(hint).toContain('`gamma` · `gamma_upload`')
+    expect(hint).not.toContain('dam_upload')
+    expect(hint).not.toContain('beta_record')
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('keeps the instructions of the connection a session already holds, whatever the catalogue says since', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    sdk.instructions = 'What the running server says.'
+    await h.run('mcp_load', { server: 'alpha', tool: 'yapi_get_interface' }, who)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'What the running server says.'))
+
+    // The catalogue is rewritten meanwhile, as a settings-page refresh of a
+    // server that changed its wording would write it.
+    h.catalog.remember(configOf('alpha'), { tools: [YAPI, CONSUL], truncated: false, instructions: attributed('alpha', 'What a later refresh heard.') }, 'global:alpha', Date.now())
+
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    // The session is on the server it connected to: that is whose
+    // instructions it reads, in the one section it already had.
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'What the running server says.'))
+    expect(h.hintFor(who)).toBe('')
+    expect(sdk.clients).toHaveLength(1)
+  })
+
+  it('adds to a view built from the catalogue without a second section, and lets mcp_load take it over', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL], undefined, undefined, attributed('alpha', 'Cached wording.'))
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, YAPI_CUE)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Cached wording.'))
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Cached wording.'))
+    expect(sdk.clients).toHaveLength(0)
+
+    // An explicit load connects the view: the same section reads the
+    // connection, and the catalogue, which lagged, is brought up to date.
+    sdk.instructions = 'Live wording.'
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ loaded: 2 })
+    expect(sdk.clients).toHaveLength(1)
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Live wording.'))
+    expect(h.catalog.peek(configOf('alpha'))?.instructions).toBe(attributed('alpha', 'Live wording.'))
+
+    h.claim(who, BOTH_CUE)
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Live wording.'))
+  })
+
+  it('reads what a reopened catalogue recorded, with no connection of its own', async () => {
+    let disk: unknown
+    const db: McpCatalogStorage = { load: async () => disk, save: async next => { disk = structuredClone(next) } }
+    const earlier = new McpCatalog<LazyTool>(db)
+    earlier.remember(configOf('alpha'), { tools: [DAM], truncated: false, instructions: attributed('alpha', 'Read after the restart.') })
+    await earlier.flush()
+    const reopened = new McpCatalog<LazyTool>(db)
+    await reopened.restore()
+    const h = harness({ catalog: reopened })
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, DAM_CUE)
+    expect(h.names(who)).toEqual([DAM_NAME])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Read after the restart.'))
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('publishes no instructions while it only hints, whether recorded or not', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [DAM], undefined, undefined, attributed('alpha', 'Cached wording.'))
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, DAM_CUE)
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+    expect(h.hintFor(who)).toContain('`alpha` · `dam_upload`')
+
+    // A server never recorded is hinted the same way: a hint is a hint.
+    const legacy = harness({ policy: { proactive: 'hint' } })
+    legacy.seedLegacy('alpha', [DAM])
+    await legacy.registration.refresh()
+    const other = legacy.agent('agent-2')
+    legacy.claim(other, DAM_CUE)
+    expect(legacy.hintFor(other)).toBe(h.hintFor(who))
+    expect(legacy.sections(other)).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('forgets a held-back hint at the next match that has nothing held back', async () => {
+    const h = harness()
+    h.seedLegacy('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).not.toBe('')
+
+    // The catalogue is filled in meanwhile, by another session's load; this
+    // session's next step reads it and registers what it matched.
+    h.catalog.remember(configOf('alpha'), { tools: [YAPI], truncated: false, instructions: '' })
+    who.session.messages.push(said(YAPI_CUE), toolResult('接口定义读到了'))
+    h.sessionEvent(who, resultAppended)
+    h.sessionEvent(who, stepEnd)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+    expect(h.hintFor(who)).toBe('')
+    expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('shows a held-back hint under auto alone, and drops it when the session ends', async () => {
+    const h = harness()
+    h.seedLegacy('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).not.toBe('')
+
+    // It is not a `hint`-mode hint: that setting writes its own.
+    h.setPolicy({ proactive: 'hint' })
+    expect(h.hintFor(who)).toBe('')
+    h.setPolicy({ proactive: 'off' })
+    expect(h.hintFor(who)).toBe('')
+    h.setPolicy({ proactive: 'auto' })
+    expect(h.hintFor(who)).not.toBe('')
+
+    h.endSession(who)
+    expect(h.hintFor(who)).toBe('')
   })
 })
 
@@ -1082,9 +1320,9 @@ describe('proactive registration: what it may offer', () => {
       ],
       scopeOf: agentId => agentId === 'in-a' ? scopeA : agentId === 'in-b' ? scopeB : undefined,
     })
-    h.catalog.remember(configOf('alpha'), { tools: [YAPI], truncated: false })
-    h.catalog.remember(configOf('beta'), { tools: [{ name: 'beta_record', description: 'Read one Beta record' }], truncated: false })
-    h.catalog.remember(configOf('gamma'), { tools: [{ name: 'gamma_search', description: 'Search Gamma entries' }], truncated: false })
+    h.catalog.remember(configOf('alpha'), { tools: [YAPI], truncated: false, instructions: '' })
+    h.catalog.remember(configOf('beta'), { tools: [{ name: 'beta_record', description: 'Read one Beta record' }], truncated: false, instructions: '' })
+    h.catalog.remember(configOf('gamma'), { tools: [{ name: 'gamma_search', description: 'Search Gamma entries' }], truncated: false, instructions: '' })
     await h.registration.refresh()
 
     const BETA_NAME = 'mcp__beta__beta_record'
@@ -1127,8 +1365,8 @@ describe('proactive registration: what it may offer', () => {
     await h.external!.replace('another-plugin', { scopeKey: scopeA } as unknown as Context, supplied)
     // What the plugin was told is what an earlier load of it would have listed.
     const configOfSupplied = (serverName: string) => h.external!.rows().find(row => row.serverName === serverName)!.config
-    h.catalog.remember(configOfSupplied('omega'), { tools: [{ name: 'omega_lookup', description: 'Look up an Omega entry' }], truncated: false })
-    h.catalog.remember(configOfSupplied('delta'), { tools: [{ name: 'delta_record', description: 'Read one Delta record' }], truncated: false })
+    h.catalog.remember(configOfSupplied('omega'), { tools: [{ name: 'omega_lookup', description: 'Look up an Omega entry' }], truncated: false, instructions: '' })
+    h.catalog.remember(configOfSupplied('delta'), { tools: [{ name: 'delta_record', description: 'Read one Delta record' }], truncated: false, instructions: '' })
     await h.registration.refresh()
 
     const inA = h.agent('in-a')
@@ -1180,6 +1418,7 @@ describe('proactive registration: what it may offer', () => {
         { name: 'clickhouse_query', description: 'Run ClickHouse query' },
       ],
       truncated: false,
+      instructions: '',
     })
     await h.registration.refresh()
 
