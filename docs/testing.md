@@ -2199,3 +2199,16 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 没有做的（未验证项）：
   - `pnpm run test:harness` 未跑——默认宿主 checkout `../../deepseek-harness` 不存在。
   - **真实隔离 DSH 环境中的宿主工具注入与模型实际调用未验证**：只读核查确认独立空 `DSH_HOME` 下没有可用模型凭据与 Penpot MCP 配置，且按约束不改动日常 DSH 实例、不复用日常凭据、不向第三方发送内部链接；因此插件选中后的宿主实际注入、模型首步工具选择、是否先调 `high_level_overview` 以及是否成功读取目标画板均未实测。
+
+## 2026-12-14 显式加载时显示服务指令（D64 服务指令部分，工单 01；未升版本号）
+
+- 内容：按需加载（`dynamic` / `lazy`）的服务连接成功后，把服务指令按 mcp-client 的方式注册进加载方 agent 的系统提示。新纯模块 `src/mcp-server-context.ts`（归属标题与 `trimEnd`、UTF-8 字节上限与默认 32 768、段落名 `mcp:<服务名>`、顺序 `MCP_SERVERS`、`interpolate: false`、替换/撤回提示措辞）；`connectLazy` 连接后读一次 `getInstructions()`、归属、校验字节，超限关闭连接并抛错；连接池的 `open` 结果与 `PooledConnection` 带上 `instructions`；`LoadedView.instructions` 持有段落的 disposer，`publishInstructions` 在 `mcp_load` 新视图与 `ensureConnected` 拿到连接后各调一次（幂等），`releaseView` 先撤销段落再释放工具与 claim；`McpEntryConfig.maxInstructionBytes` 可选，`listMcpRows` 从行原始配置经 `instructionLimitOf` 读出（只认 ≥ 1 的整数）。决策见 [design-decisions.md](design-decisions.md) 的 D64。
+- 怎么验的（先红后绿）：
+  - 新增 `tests/mcp-instructions.spec.ts` 21 项（dynamic / lazy 下段落形状与文本；不代读不拦截；双花括号原文与 `trimEnd`；空指令与纯空白段落文本为空；默认、恰好等于默认、自定义、非法上限与超限拒绝且不残留；整台加宽 + 并行加载 + 50 次调用只注册一份；两个 Agent 各自发布与卸载；断连撤销并在下次加载恢复；模式切换撤销；Agent 销毁撤销；池重启后指令替换 / 为空 / 超限保留旧文；无业务工具的整台加载仍发布；收窄未命中与未知服务不注册且不动已加载的；1000 个工具只搜索不注入、精确加载 1 个不带其余定义）。
+  - `tests/mcp-proactive-runtime.spec.ts` 的 SDK 替身加 `getInstructions`，每个 agent 的 `ctx.get('systemPrompt')` 返回各自的假注册表，harness 增 `sections(who)` / `sectionText(who, name)`；新增 2 项（主动注册的条目在首次调用连上后发布、`mcp_unload` 后撤销；只给线索时不连接也不发布）。
+  - 红灯：临时去掉 `src/lazy-mcp.ts` 两处 `publishInstructions(view)` 调用点，两份规格共 17 项失败（仅「只提示不加载」保持通过）；恢复后转绿。
+- 结果（最终状态）：`pnpm run typecheck` 退出码 0；`pnpm test` **47 文件 / 684 项通过**（基线 46 / 661）；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0：`lib/index.mjs` SHA-256 `837a436e15fe7ea91dc2bdb5ef48501bf16e5127274175e00dbfc2c722c0eaac`（309299 字节）；`lib/client.js` 保持已提交版本（SHA-256 `7c1dcb09db6ec21fa6a60b89df80e38e346747e225b2444312937d1863ab6237`，256912 字节）——本工单未改客户端源码，工作树里重建只产生目录名派生的 CSS 类名哈希差异，归一化后与已提交版本逐字节一致，故未提交重建结果；`git diff --check` 退出码 0。
+- 没有做的（未验证项）：
+  - `pnpm run test:harness` 跑了但没进入测试：本机没有 harness 源码 checkout（`../../deepseek-harness` 不存在、`DSH_HARNESS_ROOT` 未设），配置加载即报 `Set DSH_HARNESS_ROOT to a Harness source checkout`，退出码 1。
+  - **真实隔离 DSH 宿主未验**：系统提示的实际装配、宿主对段落变更/撤回的增量提示、压缩重建后仍只有一份、与运行中 eager 挂载的并排对照，都只核对了已安装 `@deepseek-ai/dsh-mcp-client` 0.3.0-rc.2 的源码（`connection.ts`、`server-context.ts`），没有在宿主里跑过。
+  - 真实浏览器里的模型表现未看。

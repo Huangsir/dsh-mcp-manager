@@ -37,6 +37,8 @@ const sdk = vi.hoisted(() => ({
   listError: undefined as string | undefined,
   /** When set, every `callTool` fails with this message, standing in for an upstream error. */
   callError: undefined as string | undefined,
+  /** What a server hands out as its instructions when it is connected; `undefined`: none. */
+  instructions: undefined as string | undefined,
 }))
 
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
@@ -52,6 +54,8 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
       if (sdk.connectGate !== undefined) await sdk.connectGate
       if (sdk.connectError !== undefined) throw new Error(sdk.connectError)
     }
+
+    getInstructions(): string | undefined { return sdk.instructions }
 
     async listTools(params?: { cursor?: string }) {
       if (sdk.listError !== undefined) throw new Error(sdk.listError)
@@ -276,6 +280,34 @@ function harness(options: {
       return () => { promptContexts.delete(entry.name) }
     },
   }
+  /**
+   * Each session's own prompt registry, keyed by the session object its
+   * context resolves to: a server's instructions are registered through the
+   * session's scope alone, which is what tells one session's from another's.
+   */
+  const agentPrompts = new Map<FakeAgent, {
+    records: { name: string; disposed: boolean; text: string | (() => string) }[]
+    section(spec: { name: string; text: string | (() => string) }): () => void
+    getSectionOrder(): number
+    context(): () => void
+  }>()
+  const promptOf = (who: FakeAgent) => {
+    const existing = agentPrompts.get(who)
+    if (existing !== undefined) return existing
+    const records: { name: string; disposed: boolean; text: string | (() => string) }[] = []
+    const created = {
+      records,
+      section: (spec: { name: string; text: string | (() => string) }) => {
+        const record = { name: spec.name, disposed: false, text: spec.text }
+        records.push(record)
+        return () => { record.disposed = true }
+      },
+      getSectionOrder: (): number => 3100,
+      context: (): (() => void) => () => {},
+    }
+    agentPrompts.set(who, created)
+    return created
+  }
   const services = new Map<string, unknown>([
     ['tools', rootTools.facade(rootScope)],
     ['systemPrompt', systemPrompt],
@@ -406,8 +438,10 @@ function harness(options: {
     const created: FakeAgent = {
       id,
       ctx: {
-        scopeKey: options.scopeOf?.(id),
-        get: (name: string) => name === 'tools' ? own.facade(created) : undefined,
+      scopeKey: options.scopeOf?.(id),
+      get: (name: string) => name === 'tools'
+        ? own.facade(created)
+        : name === 'systemPrompt' ? promptOf(created) : undefined,
         effect: (setup: () => () => void) => {
           const dispose = setup()
           endings.push(dispose)
@@ -476,6 +510,15 @@ function harness(options: {
       (agentTools.get(who) ?? toolService()).definition(who, name) as NativeDefinition,
     /** Names registered in the plugin's own scope: the on-demand tools. */
     rootNames: (): string[] => rootTools.names(rootScope),
+    /** The names of the prompt sections one session's scope holds right now. */
+    sections: (who: FakeAgent): string[] =>
+      (agentPrompts.get(who)?.records ?? []).filter(record => !record.disposed).map(record => record.name),
+    /** The text of one prompt section one session's scope holds, read the way an assembly reads it. */
+    sectionText: (who: FakeAgent, name: string): string => {
+      const record = (agentPrompts.get(who)?.records ?? []).find(entry => !entry.disposed && entry.name === name)
+      if (record === undefined) return ''
+      return typeof record.text === 'function' ? record.text() : record.text
+    },
     /** Register a tool in one session's scope that this plugin does not own. */
     preregister: (who: FakeAgent, name: string): NativeDefinition => {
       const definition: NativeDefinition = { name, call: async () => 'foreign' }
@@ -559,6 +602,7 @@ beforeEach(() => {
   sdk.connectGate = undefined
   sdk.listError = undefined
   sdk.callError = undefined
+  sdk.instructions = undefined
   refused.clear()
 })
 
@@ -567,6 +611,41 @@ afterEach(async () => {
 })
 
 describe('proactive registration: calling a registered tool', () => {
+  it('publishes the server\'s instructions once its first call has loaded it, and retires them with the unload', async () => {
+    const h = harness()
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, YAPI_CUE)
+    expect(h.names(who)).toEqual([YAPI_NAME])
+    // A registration from the catalogue started no server, so nothing has
+    // been loaded and the server has said nothing yet.
+    expect(h.sections(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+
+    sdk.instructions = 'Read the skill before the first call.'
+    expect(await h.step(who).call(YAPI_NAME)).toEqual({ content: [{ type: 'text', text: 'called yapi_get_interface' }] })
+    expect(h.sections(who)).toEqual(['mcp:alpha'])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe('### MCP server: alpha\n\nRead the skill before the first call.')
+
+    await h.run('mcp_unload', { server: 'alpha' }, who)
+    expect(h.sections(who)).toEqual([])
+  })
+
+  it('publishes nothing when it only hints at a server', async () => {
+    const h = harness({ policy: { proactive: 'hint' } })
+    h.seed('alpha', [YAPI])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).not.toBe('')
+    // A hint is not a load: no server was started and no section registered.
+    expect(h.sections(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+  })
+
   it('connects only on a real call, claims once under parallel calls, and stops on mcp_unload', async () => {
     const h = harness()
     h.seed('alpha', [YAPI, CONSUL])
