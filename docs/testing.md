@@ -2257,3 +2257,34 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
   - `pnpm run test:harness` 跑不了：本机没有 harness 源码 checkout（`../../deepseek-harness` 不存在、`DSH_HARNESS_ROOT` 未设），`vitest.harness.config.ts` 加载即报 `Set DSH_HARNESS_ROOT to a Harness source checkout`，退出码 1，一项都没跑。新 harness 用例只对已安装的 0.1.7-rc.2 包验证过，未对 0.3.0 源码验证。
   - 规格里的「隔离 DSH + 本地模拟 MCP 服务、以 eager 为对照、由模型实际调用」的验收入口未执行：不改动日常实例、不复用日常凭据，也没有现成的隔离实例与模型凭据。模型是否会在调业务工具前先读规范、真实宿主上共享资源工具的装配时机与宿主权限过滤结果，都没有在宿主里看过。
   - 真实 Loader 用例里 `tools` / `systemPrompt` / `mcpResources` 仍是替身（按作用域分档的 Cordis `Service`），不是宿主的真实注册表；`dsh-mcp-resources` 不在本仓 `node_modules` 里。
+
+## 2026-12-15 代码审查后的五条修复补记，与复审发现的回滚回归修复（D64 补充；未升版本号）
+
+本节分两部分：先补记提交 `e3231ad`（`fix(on-demand): 代码审查后的五条修复（D64）`）当时没有写进本文件的读数，再记录代码复审在该提交上发现、本次修掉的一条回滚回归。
+
+### 一、补记：`e3231ad` 代码审查后的五条修复
+
+- 内容（按提交说明）：
+  1. **凭据脱敏**：`requestResource` 把 `liveConnectionFor` 也纳入脱敏的 `try`——资源读取触发的首连与休眠唤醒失败同样经 `withoutCredentials`，取消仍按取消报告。
+  2. **四处指令字节上限**：新增 `src/mcp-server-context.ts` 的 `withInstructionLimit`（规则只有一份），`mcp_load`、主动注册的 `refresh`、`mcp_search` 冷索引经 `src/lazy-mcp.ts` 的 `resolveRowConfig`，设置页 `refreshCatalog` 经 `src/mcp-remote.ts` 的 `rowDeclaration`，四处都带上行的 `maxInstructionBytes`，不再回退宿主默认的 32 768。
+  3. **两条视图创建路径的回滚**：`mcp_load` 新建视图与主动注册建视图里，`registerResources`、存视图、`bindAgentScope`、`publishInstructions` 都在「失败即整体回滚」之内——撤视图、资源登记、工具定义；`mcp_load` 另释放 claim 并重抛，主动注册记 warn、不发布视图。
+  4. **清理去重**：`disposeDefinitions(view)` / `forgetView(...)` 两个辅助函数收口四处 reverse+dispose+clear 与视图移除。
+  5. **文档同步**：测试台账更新为 48 / 742、8 个 harness spec / 29 项；AGENTS.md 的 `lazy-mcp.ts` 描述涵盖主动注册；`mcp-server-context.ts` 挂入 `loading-modes-and-carrier.md` 的 `paths`，并把资源登记与错误文本两段、D64 的三句改准。
+- 改动文件（`git show e3231ad --stat`：12 个文件，+439 / −111）：`.claude/rules/loading-modes-and-carrier.md`、`.claude/rules/testing-and-measurements.md`、`AGENTS.md`、`docs/design-decisions.md`、`lib/index.mjs`、`src/lazy-mcp.ts`、`src/mcp-remote.ts`、`src/mcp-server-context.ts`、`tests/mcp-instructions.spec.ts`、`tests/mcp-proactive-runtime.spec.ts`、`tests/mcp-probe.spec.ts`、`tests/mcp-resources.spec.ts`。
+- 怎么验的（按提交说明与 `.claude/rules/testing-and-measurements.md` 末尾的快照）：新增 6 项测试，均先红后绿（在未修复的 `src/` 上各自失败）——`tests/mcp-proactive-runtime.spec.ts` +3（增至 97 项：首连失败的资源读取不带走本行凭据、主动注册路径按行的 `maxInstructionBytes` 拒绝首连、指令段注册被拒时主动注册不留视图）、`tests/mcp-resources.spec.ts` +1（增至 18 项：指令段注册被拒时 `mcp_load` 报错、无视图、无资源登记、claim 已释放）、`tests/mcp-instructions.spec.ts` +1（增至 26 项：`mcp_search` 冷索引按行的上限拒绝）、`tests/mcp-probe.spec.ts` +1（增至 19 项：设置页刷新按行的上限拒绝）。
+- 读数（当时记录的）：`pnpm run typecheck` 退出码 0；`pnpm test` **48 文件 / 742 项通过**（在 `9173bc8` 的 736 项上 +6）；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 通过；`lib/index.mjs` SHA-256 `5ae2b9e5…`（324558 字节）；`lib/client.js` 未改、仍为 `580d085d…`（工作树里重建只得到类名哈希与 `\0dsh-css:` 区段路径的噪声，已恢复为集成分支提交的那一份）。
+- 当时没有记录、这里也不补写成通过的：重建两次是否逐字节一致、`git diff --check` 的退出码。本次只核对了产物本身——集成分支 `e360418`（`e3231ad` 之后只有文档提交）上已提交的 `lib/index.mjs` 为 SHA-256 `5ae2b9e501879656efe27d8bc29171381b7232ec523d41b9a737ca4aa1fa5e18`、324558 字节，与上面的短哈希和字节数一致。
+- 没有做的（当时即未跑）：`pnpm run test:harness` 未跑（本机无宿主源码 checkout）；没有在真实 Harness 实例或浏览器里跑过。
+
+### 二、复审回归修复：主动注册首台回滚后，同一步后续命中的服务脱离 `views`
+
+- 触发场景：`e3231ad` 第 3 条给主动注册建视图的路径加了「指令段注册失败即整体回滚」，但 `registerProactiveMatchesSync` 在循环外缓存了 `const perAgent = viewsFor(agent.id)`。会话此前没有任何视图、同一步主动命中多台服务时：第一台在 `publishInstructions` 抛错后进入 catch，`forgetView(agent.id, serverName, view)` 发现会话的 Map 空了就 `views.delete(agent.id)`；循环继续，第二台在 `perAgent.set(serverName, view)` 写进已经不在 `views` 里的旧 Map。结果是第二台的工具、指令段、资源登记都向宿主注册了，却不在 `views` 中——业务调用与资源读取都报 `MCP server "x" is no longer loaded for this session`，`mcp_unload` 返回 `{ released: false }`，会话结束也不回收。被拒的那台排在最后则不受影响。资源登记被拒的回滚发生在存视图之前、不删 Map，所以既有用例「leaves no view behind when the host refuses the resource registration」没有暴露它；「…refuses the instructions section」只测了一台服务。
+- 修法（最小改动，只动 `src/lazy-mcp.ts` 的 `registerProactiveMatchesSync` 一处）：把 `viewsFor(agent.id)` 挪进循环，每台服务读会话当前有效的 Map，已有视图的判断与写入都用这一份。`forgetView` 的语义不动，没有抽回滚辅助函数。
+- 怎么验的（先红后绿）：
+  - 夹具：`tests/mcp-proactive-runtime.spec.ts` 的 `refuseSections` 加函数形式——按段落名回答是否拒绝（原来只有布尔）；测试自己的闭包顺带记下被问到的段落顺序，用来钉住注册循环的先后。生产代码不为此改动。
+  - 新增用例（同一 describe「proactive registration: reading the specification before any business call」，`it.each` 两种顺序）：`rows: ['alpha', 'beta']`、`resources: true`，两台都记了指令（alpha 为 DAM 替身，beta 一个工具 `beta_record`），线索「upload an asset to dam, and record it with beta」同一步命中两台，匹配把 beta 排在前面。分别拒绝第一台（beta）与第二台（alpha）的指令段，断言：被拒的那台不留工具 / 段落 / 登记，`mcp_unload` 为 `released: false`，零连接，恰好一条 warn 且点名它；留下的那台业务工具可调、`list_mcp_resources` 可读、`mcp_unload` 返回 `{ released: true, stopped: true }`；另一会话把它保留到结束时，`servers` / `names` / `sections` 都清空。
+  - 红灯：只加测试与夹具、不改 `src/`，`pnpm vitest run tests/mcp-proactive-runtime.spec.ts -t "matched in one step"` → **1 失败 / 1 通过**。失败的是「第一台被拒」：留下的 alpha 工具、段落、登记都在，业务调用却报 `MCP server "alpha" is no longer loaded for this session`。「第二台被拒」在旧实现下即绿（第一台留在 Map 里，Map 没被删），作为对照守护「修法不能把留下的那台也丢了」。实现后 2 项通过。
+- 结果（最终状态，分支 `fix/odsc-rereview-regression`）：`pnpm run typecheck` 退出码 0；`pnpm test` **48 文件 / 744 项通过**（基线 48 / 742，+2；原有 742 项全部照常通过）；`pnpm run test:metadata` **2 项通过**；`pnpm run build` 退出码 0，重建两次逐字节一致：`lib/index.mjs` SHA-256 `98c3048baa60ff681049c1b74a6b9f7b0d4ce97f5b8c4f99e4df81d7b4f3328d`（324559 字节，随源码一起提交）；`lib/client.js` 保持集成分支已提交版本（`580d085d…`）——本次未改客户端源码，工作树里重建只得到工作树路径派生的 CSS 类名哈希差异，构建后已用 `git checkout -- lib/client.js` 恢复、不提交；`git diff --check` 退出码 0。
+- 没有做的（未验证项）：
+  - `pnpm run test:harness` 未跑：本机没有 harness 源码 checkout（`../../deepseek-harness` 不存在、`DSH_HARNESS_ROOT` 未设），配置加载即报错，按约定不再跑。
+  - 全部验证跑在 vitest 的假注册表与 MCP SDK 替身上，没有在真实 DSH 宿主里复现或验证，也没有访问真实 DAM。
