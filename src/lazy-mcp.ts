@@ -39,10 +39,11 @@
  * Tool definitions still come from the harness's own
  * `createMcpToolDefinition`, so a row's tools bind arguments, validate results,
  * and project images exactly as a mounted row's do. Resources reach the model
- * the way a mounted row's do too: an explicit load registers the server with
- * the host's `mcpResources` service in the CALLING SESSION's scope, which
- * exposes its three shared resource tools there for as long as the session
- * holds a server (`registerResources` below). The server's own instructions
+ * the way a mounted row's do too: every loaded view registers the server with
+ * the host's `mcpResources` service in the CALLING SESSION's scope — one an
+ * explicit load built, and one a proactive match built from the catalogue —
+ * which exposes its three shared resource tools there for as long as the
+ * session holds a server (`registerResources` below). The server's own instructions
  * reach the model separately: a view publishes them as a prompt section of
  * its own session (`publishInstructions` below), read from the connection it
  * holds and, until it holds one, from what the catalogue recorded.
@@ -79,8 +80,11 @@
  * catalogue remembers (`mcp-proactive.ts`). Both moments come before a step
  * fixes its tool list, so the match is synchronous and starts no server:
  * `auto` registers the matched tools from the catalogue at once, together
- * with the instructions the catalogue recorded for their server, and the first
- * real call opens the connection; `hint` only names them in the context. A
+ * with the instructions the catalogue recorded for their server and with the
+ * host's shared resource tools, so reading the specification the instructions
+ * point at can be the first service operation; whichever comes first, a
+ * business call or a resource request, opens the connection; `hint` only
+ * names them in the context. A
  * server whose instructions the catalogue never recorded — a catalogue written
  * before instructions were kept — is only named, under `auto` too, until a
  * load connects it. The setting is `optimize.proactive`, read at every match.
@@ -1163,6 +1167,10 @@ export function registerMcpTools(
    * Register one loaded view's server with the host's resource service, in the
    * session's own scope.
    *
+   * Called for every view the session comes to hold a server through: a load,
+   * and a proactive match, whose view holds no connection yet — which is what
+   * lets a resource request be what first connects the server.
+   *
    * Read through `agent.ctx`, never the plugin's root context: the service
    * keys providers by the scope of the context that registers them, so the
    * root would hand every session the server. The host exposes its three
@@ -1584,7 +1592,8 @@ export function registerMcpTools(
    * Register the tools one match selected for a session, synchronously.
    *
    * Nothing here starts a server: the definitions come from the local
-   * catalogue and the first real call opens the connection. A server the
+   * catalogue and the first real call — a business call, or a resource
+   * request on the registration made here — opens the connection. A server the
    * session already holds only gains the tools it was missing, and a name
    * another owner registered in the session's scope is left to that owner —
    * the registry refuses a duplicate.
@@ -1692,6 +1701,19 @@ export function registerMcpTools(
         )
       } catch (error) {
         ctx.logger.warn(`mcp-manager: could not register tools of "${serverName}" for a session: ${String(error)}`)
+        continue
+      }
+      // The server is the session's from the first step that shows its tools,
+      // so the host's resource tools reach it in that step too: reading the
+      // specification can be what first connects the server. As with a load,
+      // registered before the view is published — a refusal undoes the
+      // registrations and leaves no view behind.
+      try {
+        registerResources(agent, view)
+      } catch (error) {
+        for (const dispose of [...view.definitions.values()].reverse()) dispose()
+        view.definitions.clear()
+        ctx.logger.warn(`mcp-manager: could not register the resources of "${serverName}" for a session: ${String(error)}`)
         continue
       }
       perAgent.set(serverName, view)
@@ -2006,9 +2028,9 @@ export function registerMcpTools(
         const narrowing = narrowingFor(query, wanted)
         const widened = narrowing === undefined ? widenToWhole(existing) : widen(existing, narrowing)
         if (widened) await reregister(agent.id, serverName, existing)
-        // A view proactive registration built had no server of its own: this
-        // load connected it, so the server is the session's now, resources
-        // included. One an earlier load registered is left as it is.
+        // The registration is the view's already, whether a load or a
+        // proactive match built it; a view that somehow holds none gets it
+        // here, now that the load has connected it.
         registerResources(agent, existing)
         return reportLoad(
           existing,

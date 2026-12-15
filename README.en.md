@@ -52,7 +52,7 @@ With on-demand loading the model does not start out knowing any tools—only whi
 
 ### Server resources
 
-In **Dynamic insert** and **Lazy loading**, once a session has loaded a server with `mcp_load`, dsh's three shared resource tools are available in that session, taking the server name as the `server` argument:
+In **Dynamic insert** and **Lazy loading**, once a session has loaded a server with `mcp_load` (under **Dynamic insert**, when proactive registration picks its tools into the session as well), dsh's three shared resource tools are available in that session, taking the server name as the `server` argument:
 
 | Tool | What it does |
 | --- | --- |
@@ -73,7 +73,8 @@ On by default. The model does not have to go looking for tools first: before eac
 - **When it picks**: once when the session claims new messages, and once more when a step ends after one of its tools returned a result. The pick is synchronous, so it lands before that step fixes its tool list
 - **How it picks**: the same matcher as [Search mode](#search-mode), over the text of the last 6 messages (user messages and tool results); the count follows **Items per listing**
 - **No network, no server started**: it reads the tool catalogue cache only. A server the cache holds nothing fresh for is left out of that step
-- **Connects on first use**: the picked tools are registered from the cached definitions; the server starts when the model actually calls one, and the connection is shared by every session. Once connected, the plugin checks the registrations against what the server lists now: a tool the server no longer publishes is withdrawn, one it now describes differently is registered again from its current definition (from the next step on), and the unchanged ones stay as they are
+- **Tools, instructions and resource tools in one step**: the picked tools are registered from the cached definitions, and the instructions the catalogue recorded for their server and dsh's three shared resource tools are offered in the same step. So the model can read the specification the instructions point at first (`read_mcp_resource`) and call a business tool afterwards; it can also skip the reading and call straight away — the plugin does not check
+- **Connects on first use**: the server starts when the model actually calls a tool, or reads one of its resources, and the connection is shared by every session. Once connected, the plugin checks the registrations against what the server lists now: a tool the server no longer publishes is withdrawn, one it now describes differently is registered again from its current definition (from the next step on), and the unchanged ones stay as they are
 - **Add-only**: a registered tool stays available in that session; `mcp_unload` removes it by hand
 
 The setting is **Proactive registration**, in the **Tool search** group of the MCP settings page:

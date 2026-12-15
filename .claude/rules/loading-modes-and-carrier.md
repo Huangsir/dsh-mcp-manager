@@ -96,14 +96,15 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
 - `eager`:一个按需工具都不注册,也没有清单段(那时工具本来就在请求里)。
 
 **资源登记(D64):三个共享资源工具由宿主注册,插件只登记服务器。** `dynamic` / `lazy` 下 `mcp_load` 成功后(新建视图在认领
-检查之后、发布视图之前;已有视图含主动注册建出来的),`lazy-mcp.ts` 的 `registerResources(agent, view)` 经
+检查之后、发布视图之前;已有视图含主动注册建出来的),以及 `dynamic` 下主动注册为会话新建视图时(工具定义注册之后、
+视图发布之前,与指令段同一步;2026-12-15 起让读规范成为首次服务操作),`lazy-mcp.ts` 的 `registerResources(agent, view)` 经
 `agent.ctx.get('mcpResources')` 调宿主服务的 `register(serverName, provider)`:宿主在**该 agent 作用域**首次登记时注册
 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`、末次撤销时移除,多台服务器共用一套;没有资源能力的
 服务器也登记。四条要记住的事:
 
 1. **作用域取自调用方 ctx**:必须用 `agent.ctx`,不要用插件 root ctx(理由同上面 `native` 载体第 1 条),否则变成全局登记。
-2. **一个视图只登记一次**(`view.resources` 存着撤销函数):并行加载、主动注册的视图再被显式加载都不重复;登记被拒时撤掉这次
-   加载的注册、释放认领、重抛,不留视图。
+2. **一个视图只登记一次**(`view.resources` 存着撤销函数):并行加载、主动注册的视图再被显式加载都不重复;`mcp_load` 的登记被拒时
+   撤掉这次加载的注册、释放认领、重抛,主动注册的登记被拒时撤掉刚注册的工具定义、不发布视图(只有一条 warn),两条路都不留半成品。
 3. **撤销跟着 `releaseView` 走**:`mcp_unload`、Agent 销毁、连接丢失、切换加载方式都经它,先撤工具定义再撤资源登记。
 4. **请求走 `requestResource(view, request, signal)`**:与 `callUpstream` 共用 `liveConnectionFor`(首次连接、休眠唤醒同一套),
    再 `pool.requestResource`(见 [rules/connection-pool.md](connection-pool.md) 的「自动关闭」)。服务器未声明 `resources` 能力时

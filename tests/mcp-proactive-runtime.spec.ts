@@ -8,7 +8,13 @@ import { ExternalMcpRegistry, type ExternalMcpDefinition } from '../src/external
 import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
 import type { ProactiveMessage } from '../src/mcp-proactive.ts'
 import { createMcpConnectionPool, type PooledConnection, type PoolKey } from '../src/mcp-pool.ts'
-import { connectLazy, registerMcpTools, type McpToolRegistration } from '../src/lazy-mcp.ts'
+import {
+  connectLazy,
+  registerMcpTools,
+  type McpResourceProvider,
+  type McpResourceRequest,
+  type McpToolRegistration,
+} from '../src/lazy-mcp.ts'
 import { mcpRowKey } from '../src/mcp-gate.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 import { parseMcpOptimizeFlags } from '../src/mcp-optimize.ts'
@@ -17,16 +23,33 @@ import type { McpSpec } from '../src/types.ts'
 /**
  * The MCP SDK's client double. `registerMcpTools` reaches the SDK through a
  * dynamic import, which Vitest mocks, so a connection is a scripted object the
- * test can count.
+ * test can count, and every resource request is recorded with the signal it
+ * arrived with.
  */
 const sdk = vi.hoisted(() => ({
   pages: new Map<string, { tools: unknown[]; nextCursor?: string; ttlMs?: number }>(),
+  /** `cursor ?? ''` to that page of `resources/list`. */
+  resourcePages: new Map<string, { resources: unknown[]; nextCursor?: string }>(),
+  /** `cursor ?? ''` to that page of `resources/templates/list`. */
+  templatePages: new Map<string, { resourceTemplates: unknown[]; nextCursor?: string }>(),
+  /** `uri` to what `resources/read` returns; an `Error` value is thrown instead. */
+  reads: new Map<string, unknown>(),
+  /** The capabilities the server advertises at `initialize`. */
+  capabilities: {} as Record<string, unknown>,
+  /** Every resource request the client was asked for, in order. */
+  resourceCalls: [] as { method: McpResourceRequest['method']; params: unknown; signal: AbortSignal | undefined }[],
+  /** When set, a `resources/read` waits for it before answering, standing in for a slow server. */
+  readGate: undefined as Promise<void> | undefined,
   clients: [] as {
     closed: number
     calls: { name: string; arguments: Record<string, unknown> }[]
     onclose?: () => void
     fallbackNotificationHandler?: (notification: { method?: string }) => Promise<void>
     callTool(request: { name: string; arguments: Record<string, unknown> }): Promise<unknown>
+    getServerCapabilities(): Record<string, unknown>
+    listResources(params?: { cursor?: string }, options?: { signal?: AbortSignal }): Promise<{ resources: unknown[] }>
+    listResourceTemplates(params?: { cursor?: string }, options?: { signal?: AbortSignal }): Promise<{ resourceTemplates: unknown[] }>
+    readResource(params: { uri: string }, options?: { signal?: AbortSignal }): Promise<{ contents: unknown[] }>
     close(): Promise<void>
   }[],
   /** When set, `connect` fails with this message, standing in for an unreachable server. */
@@ -66,6 +89,31 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
       this.calls.push(request)
       if (sdk.callError !== undefined) throw new Error(sdk.callError)
       return { content: [{ type: 'text', text: `called ${request.name}` }] }
+    }
+
+    getServerCapabilities(): Record<string, unknown> { return sdk.capabilities }
+
+    async listResources(params?: { cursor?: string }, options?: { signal?: AbortSignal }) {
+      sdk.resourceCalls.push({ method: 'resources/list', params, signal: options?.signal })
+      return sdk.resourcePages.get(params?.cursor ?? '') ?? { resources: [] }
+    }
+
+    async listResourceTemplates(params?: { cursor?: string }, options?: { signal?: AbortSignal }) {
+      sdk.resourceCalls.push({ method: 'resources/templates/list', params, signal: options?.signal })
+      return sdk.templatePages.get(params?.cursor ?? '') ?? { resourceTemplates: [] }
+    }
+
+    async readResource(params: { uri: string }, options?: { signal?: AbortSignal }) {
+      sdk.resourceCalls.push({ method: 'resources/read', params, signal: options?.signal })
+      if (sdk.readGate !== undefined) await sdk.readGate
+      // As the SDK does: a server that advertised no `resources` is refused locally.
+      if (sdk.capabilities.resources === undefined) {
+        throw new Error('Server does not support resources (required for resources/read)')
+      }
+      options?.signal?.throwIfAborted()
+      const read = sdk.reads.get(params.uri)
+      if (read instanceof Error) throw read
+      return { contents: [read] }
     }
 
     async close(): Promise<void> { this.closed += 1 }
@@ -232,6 +280,15 @@ function harness(options: {
   adapter?: boolean
   /** The auto-close policy the pool reads for a connection; omitted, nothing is stopped on its own. */
   lifecycle?: (key: PoolKey, config: McpEntryConfig) => McpLifecyclePolicy
+  /**
+   * Whether the host mounts its `mcpResources` service. Omitted or `false`: it
+   * does not, as a host without the optional service, which is what keeps a
+   * session's tool list in these specs the business tools alone. `true`: it
+   * does, with its three shared resource tools in each session's scope.
+   * `'refuse'`: it does, and refuses every registration, as it would for a
+   * server already registered in the scope.
+   */
+  resources?: boolean | 'refuse'
   /**
    * When set, importing the harness's MCP client waits for `wait`, standing in
    * for a slow import; `entered` reports that the wait began.
@@ -435,13 +492,58 @@ function harness(options: {
     const own = toolService()
     /** What ending this session runs, as ending a real one would. */
     const endings: (() => void)[] = []
+    /**
+     * The host's resource service in THIS session's scope, as its documented
+     * contract has it: the first server registered exposes the three shared
+     * resource tools in the scope, the last removal takes them back, and a
+     * request resolves its server here before anything is sent.
+     */
+    const servers = new Map<string, McpResourceProvider>()
+    /** Every provider the scope was handed, kept past its disposal: a handle outlives its registration. */
+    const handed: { server: string; provider: McpResourceProvider }[] = []
+    let shared: (() => void)[] = []
+    const cursorOf = (args: Record<string, unknown>): { cursor?: string } =>
+      args.cursor === undefined ? {} : { cursor: String(args.cursor) }
+    const sharedTool = (name: string, requestOf: (args: Record<string, unknown>) => McpResourceRequest): DemandDefinition => ({
+      name,
+      async execute(args, exec) {
+        const provider = servers.get(String(args.server))
+        if (provider === undefined) throw new Error(`server: MCP resource server "${args.server}" is unavailable in this agent's scope`)
+        return await provider.request(requestOf(args), { signal: exec.signal ?? new AbortController().signal })
+      },
+    })
+    const resources = options.resources === true || options.resources === 'refuse' ? {
+      register: (server: string, provider: McpResourceProvider): (() => void) => {
+        if (options.resources === 'refuse') throw new Error(`MCP resource server "${server}" cannot be registered`)
+        if (servers.has(server)) throw new Error(`MCP resource server "${server}" is already registered in this scope`)
+        const first = servers.size === 0
+        servers.set(server, provider)
+        handed.push({ server, provider })
+        if (first) {
+          const scope = own.facade(created)
+          shared = [
+            scope.register(sharedTool('list_mcp_resources', args => ({ method: 'resources/list', ...cursorOf(args) }))),
+            scope.register(sharedTool('list_mcp_resource_templates', args => ({ method: 'resources/templates/list', ...cursorOf(args) }))),
+            scope.register(sharedTool('read_mcp_resource', args => ({ method: 'resources/read', uri: String(args.uri) }))),
+          ]
+        }
+        return () => {
+          if (!servers.delete(server)) return
+          if (servers.size === 0) {
+            for (const dispose of shared.reverse()) dispose()
+            shared = []
+          }
+        }
+      },
+    } : undefined
     const created: FakeAgent = {
       id,
       ctx: {
-      scopeKey: options.scopeOf?.(id),
-      get: (name: string) => name === 'tools'
-        ? own.facade(created)
-        : name === 'systemPrompt' ? promptOf(created) : undefined,
+        scopeKey: options.scopeOf?.(id),
+        get: (name: string) => name === 'tools'
+          ? own.facade(created)
+          : name === 'systemPrompt' ? promptOf(created)
+          : name === 'mcpResources' ? resources : undefined,
         effect: (setup: () => () => void) => {
           const dispose = setup()
           endings.push(dispose)
@@ -454,6 +556,8 @@ function harness(options: {
     agents.set(id, created)
     agentTools.set(created, own)
     sessionEndings.set(created, endings)
+    agentServers.set(created, servers)
+    agentProviders.set(created, handed)
     return created
   }
   const emit = (type: string, ...args: unknown[]): void => {
@@ -535,6 +639,21 @@ function harness(options: {
       return await definition.execute(args, { agent: who ?? agent('agent-1') })
     },
     /**
+     * Run one of the host's shared resource tools as one session, the way the
+     * host dispatches a tool the SESSION's scope holds: through the definition
+     * registered in that scope alone.
+     */
+    runAs: async (who: FakeAgent, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> => {
+      const definition = (agentTools.get(who) ?? toolService()).definition(who, name) as DemandDefinition | undefined
+      if (definition === undefined) throw new Error(`tool "${name}" is not registered`)
+      return await definition.execute(args, { agent: who, signal: signal ?? new AbortController().signal })
+    },
+    /** The servers one session's resource service holds, sorted. */
+    servers: (who: FakeAgent): string[] => [...(agentServers.get(who) ?? [])].map(([server]) => server).sort(),
+    /** The last provider one session's resource service was handed for a server, live or retired. */
+    provider: (who: FakeAgent, server: string): McpResourceProvider | undefined =>
+      [...(agentProviders.get(who) ?? [])].reverse().find(entry => entry.server === server)?.provider,
+    /**
      * Remember what one server published, as an earlier load or search would
      * have, and have the live server list the same tools — or, given a fourth
      * argument, something else. The record says the server gives no
@@ -605,11 +724,21 @@ function harness(options: {
 
 /** Each session's own registry, keyed by the session object its context resolves to. */
 const agentTools = new Map<FakeAgent, ReturnType<typeof toolService>>()
+/** Each session's resource registrations, keyed by the session object its context resolves to. */
+const agentServers = new Map<FakeAgent, Map<string, McpResourceProvider>>()
+/** Every provider each session's resource service was handed, in order. */
+const agentProviders = new Map<FakeAgent, { server: string; provider: McpResourceProvider }[]>()
 /** What ending each session runs. */
 const sessionEndings = new Map<FakeAgent, (() => void)[]>()
 
 beforeEach(() => {
   sdk.pages.clear()
+  sdk.resourcePages.clear()
+  sdk.templatePages.clear()
+  sdk.reads.clear()
+  sdk.capabilities = { resources: {} }
+  sdk.resourceCalls.length = 0
+  sdk.readGate = undefined
   sdk.clients.length = 0
   sdk.connectError = undefined
   sdk.connectGate = undefined
@@ -2482,5 +2611,306 @@ describe('a server that slept and was started again', () => {
     expect(h.catalog.size).toBe(2)
     // Only `alpha` was ever connected: twice, for the load and the restart.
     expect(sdk.clients).toHaveLength(2)
+  })
+})
+
+/** The three tools the host's resource service shares between servers. */
+const SHARED_RESOURCE_TOOLS = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'] as const
+/**
+ * A stand-in for DAM, as the issue describes it: two read-only business tools,
+ * instructions that point at a skill resource, and the rule itself in that
+ * resource's body rather than in the instructions.
+ */
+const DAM_SEARCH: LazyTool = { name: 'dam_search', description: 'Search the assets of DAM by keyword' }
+const DAM_PROJECTS: LazyTool = { name: 'dam_list_projects', description: 'List the projects of DAM' }
+const DAM_TOOLS: readonly LazyTool[] = [DAM_SEARCH, DAM_PROJECTS]
+const DAM_SEARCH_NAME = 'mcp__alpha__dam_search'
+const DAM_PROJECTS_NAME = 'mcp__alpha__dam_list_projects'
+const SKILL_URI = 'skill://dam-mcp/SKILL.md'
+/** What the skill's body says, with a marker the instructions never mention. */
+const SKILL_RULE = 'Pick the project by region: southern assets go to `dam-south`. MARKER-7f3a'
+const SKILL_RESOURCE = { uri: SKILL_URI, name: 'SKILL.md', mimeType: 'text/markdown', text: SKILL_RULE }
+const DAM_INSTRUCTIONS = `Read ${SKILL_URI} before the first call; the rule for choosing a project is in it.`
+/** A cue both DAM tools share words with. */
+const DAM_RULES_CUE = 'search DAM assets, then list DAM projects'
+/** What a business call of the stand-in answers. */
+const calledText = (name: string): unknown => ({ content: [{ type: 'text', text: `called ${name}` }] })
+
+/**
+ * Seed the stand-in DAM in the catalogue, as an earlier discovery recorded
+ * it, with its skill readable and its listing and templates published.
+ */
+function seedDam(h: ReturnType<typeof harness>, instructions = attributed('alpha', DAM_INSTRUCTIONS)): void {
+  h.seed('alpha', DAM_TOOLS, undefined, undefined, instructions)
+  sdk.reads.set(SKILL_URI, SKILL_RESOURCE)
+  sdk.resourcePages.set('', { resources: [{ uri: SKILL_URI, name: 'SKILL.md', mimeType: 'text/markdown' }] })
+  sdk.templatePages.set('', { resourceTemplates: [{ name: 'project rules', uriTemplate: 'dam://projects/{id}/rules' }] })
+}
+
+describe('proactive registration: reading the specification before any business call', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  /** A server is stopped once it has sat unused this long. */
+  const idle: McpLifecyclePolicy = { mode: 'idle', idleTimeoutSec: 60 }
+  /**
+   * Let the quiet period of every idle connection pass, and the
+   * automatic-refresh window with it: the pool stops them, and they sleep.
+   */
+  const sleep = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(60_000 + 10 * 60_000) }
+  const signal = (): AbortSignal => new AbortController().signal
+
+  it('offers the tools, the instructions and the shared resource tools in one step, with no body in the context', async () => {
+    const h = harness({ resources: true })
+    seedDam(h)
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    // Synchronous, like the registration: the step fixes its tools and its
+    // prompt right after the claim.
+    h.claim(who, DAM_RULES_CUE)
+    // The business tools, and the host's three shared resource tools beside them.
+    expect(h.names(who)).toEqual([DAM_PROJECTS_NAME, DAM_SEARCH_NAME, ...SHARED_RESOURCE_TOOLS].sort())
+    expect(h.servers(who)).toEqual(['alpha'])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    // Nothing the step did not ask for is in the context: no body, no listing,
+    // no connection.
+    expect(sdk.resourceCalls).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+    // Another session got none of it.
+    const other = h.agent('agent-2')
+    expect(h.names(other)).toEqual([])
+    expect(h.sections(other)).toEqual([])
+    expect(h.servers(other)).toEqual([])
+  })
+
+  it('connects the server for a read of the URI alone, without a load or a business call, and gives the step the marker', async () => {
+    const h = harness({ resources: true })
+    seedDam(h)
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, DAM_RULES_CUE)
+    expect(sdk.clients).toHaveLength(0)
+    // The running server says more than the catalogue recorded.
+    sdk.instructions = 'Live DAM wording.'
+
+    expect(await h.runAs(who, 'read_mcp_resource', { server: 'alpha', uri: SKILL_URI }))
+      .toEqual({ contents: [SKILL_RESOURCE] })
+    // The read is what connected the server; no business tool was called for it.
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.calls).toEqual([])
+    expect(sdk.resourceCalls.map(call => call.method)).toEqual(['resources/read'])
+    // The same section now reads the connection, and the catalogue is brought up to date.
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', 'Live DAM wording.'))
+    expect(h.catalog.peek(configOf('alpha'))?.instructions).toBe(attributed('alpha', 'Live DAM wording.'))
+  })
+
+  it('connects the server for a listing of its resources or of its templates alone, too', async () => {
+    const h = harness({ resources: true })
+    seedDam(h)
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    h.claim(first, DAM_RULES_CUE)
+
+    expect(await h.runAs(first, 'list_mcp_resource_templates', { server: 'alpha' }))
+      .toEqual({ resourceTemplates: [{ name: 'project rules', uriTemplate: 'dam://projects/{id}/rules' }] })
+    expect(sdk.clients).toHaveLength(1)
+    // A second session, listed by resources, shares the connection the first listing opened.
+    const second = h.agent('agent-2')
+    h.claim(second, DAM_RULES_CUE)
+    expect(await h.runAs(second, 'list_mcp_resources', { server: 'alpha' }))
+      .toEqual({ resources: [{ uri: SKILL_URI, name: 'SKILL.md', mimeType: 'text/markdown' }] })
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.calls).toEqual([])
+    expect(sdk.resourceCalls.map(call => call.method)).toEqual(['resources/templates/list', 'resources/list'])
+  })
+
+  it('lets a business call through when the step skipped the reading, and reads nothing on its behalf', async () => {
+    const h = harness({ resources: true })
+    seedDam(h)
+    sdk.instructions = DAM_INSTRUCTIONS
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, DAM_RULES_CUE)
+    // The step sees the instructions the catalogue recorded, read or not.
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+
+    // No read and no load: straight to the business tool, as the step chose to.
+    expect(await h.step(who).call(DAM_SEARCH_NAME, { keyword: 'banner' })).toEqual(calledText('dam_search'))
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.calls).toEqual([{ name: 'dam_search', arguments: { keyword: 'banner' } }])
+    expect(sdk.resourceCalls).toEqual([])
+    // The session still holds the server, resource access included.
+    expect(h.servers(who)).toEqual(['alpha'])
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+  })
+
+  it('wakes a sleeping server for a read, gives every session on the connection the new instructions and only those, and retires an unloaded registration', async () => {
+    vi.useFakeTimers()
+    const h = harness({ resources: true, lifecycle: () => idle })
+    seedDam(h)
+    sdk.instructions = DAM_INSTRUCTIONS
+    await h.registration.refresh()
+    // One session loaded the server itself; a second got it from a match; a
+    // third never did.
+    const loaded = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, loaded)
+    expect(h.sectionText(loaded, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    const reader = h.agent('agent-2')
+    h.claim(reader, DAM_RULES_CUE)
+    const bystander = h.agent('agent-3')
+    await sleep()
+    expect(sdk.clients).toHaveLength(1)
+    expect(sdk.clients[0]?.closed).toBe(1)
+    // Restarted meanwhile with other wording.
+    sdk.instructions = 'Restarted DAM wording.'
+    const handle = h.provider(reader, 'alpha')!
+
+    // The reader's read is what starts the server again.
+    expect(await h.runAs(reader, 'read_mcp_resource', { server: 'alpha', uri: SKILL_URI }))
+      .toEqual({ contents: [SKILL_RESOURCE] })
+    expect(sdk.clients).toHaveLength(2)
+    // Every session on the connection reads what it says now, in the one section each had.
+    expect(h.sectionCount(loaded, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(loaded, 'mcp:alpha')).toBe(attributed('alpha', 'Restarted DAM wording.'))
+    expect(h.sectionCount(reader, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(reader, 'mcp:alpha')).toBe(attributed('alpha', 'Restarted DAM wording.'))
+    // The bystander is untouched: no section, no server, no shared tool.
+    expect(h.sections(bystander)).toEqual([])
+    expect(h.servers(bystander)).toEqual([])
+    expect(h.names(bystander)).toEqual([])
+
+    // Unloading one session retires its own registration alone; the other still reads.
+    await h.run('mcp_unload', { server: 'alpha' }, loaded)
+    expect(h.sections(loaded)).toEqual([])
+    expect(h.servers(loaded)).toEqual([])
+    expect(SHARED_RESOURCE_TOOLS.some(name => h.names(loaded).includes(name))).toBe(false)
+    expect(await h.runAs(reader, 'read_mcp_resource', { server: 'alpha', uri: SKILL_URI }))
+      .toEqual({ contents: [SKILL_RESOURCE] })
+    expect(h.sectionText(reader, 'mcp:alpha')).toBe(attributed('alpha', 'Restarted DAM wording.'))
+
+    // The last unload: the host's tools leave the scope, and a handle to the
+    // retired registration no longer reaches the server.
+    expect(await h.run('mcp_unload', { server: 'alpha' }, reader)).toEqual({ server: 'alpha', released: true, stopped: true })
+    expect(h.servers(reader)).toEqual([])
+    expect(h.sections(reader)).toEqual([])
+    await expect(h.runAs(reader, 'read_mcp_resource', { server: 'alpha', uri: SKILL_URI }))
+      .rejects.toThrow(/is not registered/)
+    await expect(handle.request({ method: 'resources/read', uri: SKILL_URI }, { signal: signal() }))
+      .rejects.toThrow(/no longer loaded for this session/)
+    expect(sdk.resourceCalls).toHaveLength(2)
+    expect(sdk.clients[1]?.closed).toBe(1)
+  })
+
+  it('selects one tool out of over a thousand without carrying the catalogue, and keeps one registration through batched loads', async () => {
+    const h = harness({ resources: true })
+    const many: LazyTool[] = [
+      ...Array.from({ length: 1200 }, (_, index) => ({ name: `publish_${index}`, description: `Publish entry ${index} to the feed` })),
+      ...DAM_TOOLS,
+    ]
+    h.seed('alpha', many, undefined, undefined, attributed('alpha', DAM_INSTRUCTIONS))
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    sdk.instructions = DAM_INSTRUCTIONS
+
+    // A cue only the project listing shares words with: both DAM tools speak
+    // of DAM, so the cue leaves the word out.
+    h.claim(who, 'list projects')
+    expect(h.names(who)).toEqual([DAM_PROJECTS_NAME, ...SHARED_RESOURCE_TOOLS].sort())
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    expect(h.hintFor(who)).toBe('')
+    // The step's context carries nothing of the other 1 201 tools: not a
+    // name, not a description.
+    expect(JSON.stringify([h.names(who), h.sectionText(who, 'mcp:alpha'), h.hintFor(who)])).not.toContain('publish_')
+    expect(sdk.clients).toHaveLength(0)
+
+    // Batched: one more tool by name, then the whole server.
+    expect(await h.run('mcp_load', { server: 'alpha', tool: 'dam_search' }, who)).toMatchObject({ loaded: 2, hidden: 1200 })
+    expect(await h.run('mcp_load', { server: 'alpha' }, who)).toMatchObject({ loaded: 1202, hidden: 0, widened: true })
+    expect(h.names(who).filter(name => name.startsWith('mcp__alpha__'))).toHaveLength(1202)
+    // One section and one resource registration throughout.
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    expect(h.servers(who)).toEqual(['alpha'])
+    expect(SHARED_RESOURCE_TOOLS.map(name => h.names(who).filter(entry => entry === name).length)).toEqual([1, 1, 1])
+    // Nor does a later match add a second.
+    h.claim(who, DAM_RULES_CUE)
+    expect(h.sectionCount(who, 'mcp:alpha')).toBe(1)
+    expect(h.servers(who)).toEqual(['alpha'])
+    expect(h.warns()).toEqual([])
+  })
+
+  it('under lazy, where nothing is registered proactively, the shared tools enter with the first load and leave with the last', async () => {
+    const BETA: LazyTool = { name: 'beta_search', description: 'Search the assets of Beta by keyword' }
+    const h = harness({ mode: 'lazy', rows: ['alpha', 'beta'], resources: true })
+    seedDam(h)
+    sdk.instructions = DAM_INSTRUCTIONS
+    h.seed('beta', [BETA])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    // Proactive registration is dynamic's alone: under lazy a claim changes nothing.
+    h.claim(who, DAM_RULES_CUE)
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+
+    /** One page map serves every server of a test: say what the next connection lists. */
+    const publish = (tools: readonly LazyTool[]): void => { sdk.pages.set('', { tools: [...tools] }) }
+    // The first load brings the three shared tools into the list ...
+    publish(DAM_TOOLS)
+    await h.run('mcp_load', { server: 'alpha' }, who)
+    expect(h.names(who)).toEqual([...SHARED_RESOURCE_TOOLS].sort())
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    // ... a second server adds none ...
+    publish([BETA])
+    await h.run('mcp_load', { server: 'beta' }, who)
+    expect(h.servers(who)).toEqual(['alpha', 'beta'])
+    expect(h.names(who)).toEqual([...SHARED_RESOURCE_TOOLS].sort())
+    // ... and the business tools stay behind the proxy.
+    expect(h.names(who).some(name => name.startsWith('mcp__'))).toBe(false)
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'dam_search', arguments: { keyword: 'banner' } }, who))
+      .toEqual({ server: 'alpha', tool: 'dam_search', text: 'called dam_search', isError: false })
+    expect(await h.runAs(who, 'read_mcp_resource', { server: 'alpha', uri: SKILL_URI })).toEqual({ contents: [SKILL_RESOURCE] })
+
+    // Unloading one server leaves the list as it was; the last unload empties it.
+    await h.run('mcp_unload', { server: 'alpha' }, who)
+    expect(h.names(who)).toEqual([...SHARED_RESOURCE_TOOLS].sort())
+    await h.run('mcp_unload', { server: 'beta' }, who)
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+  })
+
+  it('on a host without the resource service, registers the tools and the instructions as before, and no tool in place of the host\'s', async () => {
+    const h = harness()
+    seedDam(h)
+    sdk.instructions = DAM_INSTRUCTIONS
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, DAM_RULES_CUE)
+    expect(h.names(who)).toEqual([DAM_PROJECTS_NAME, DAM_SEARCH_NAME].sort())
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    expect(h.names(who).filter(name => /resource/i.test(name))).toEqual([])
+    // The business call still connects the server.
+    expect(await h.step(who).call(DAM_SEARCH_NAME)).toEqual(calledText('dam_search'))
+    expect(sdk.clients).toHaveLength(1)
+    expect(h.warns()).toEqual([])
+  })
+
+  it('leaves no view behind when the host refuses the resource registration', async () => {
+    const h = harness({ resources: 'refuse' })
+    seedDam(h)
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, DAM_RULES_CUE)
+    // No tool, no section, no server, and nothing to unload.
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+    expect(h.servers(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+    expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: false, stopped: false })
+    expect(h.warns().some(message => /resources of "alpha"/.test(message))).toBe(true)
   })
 })
