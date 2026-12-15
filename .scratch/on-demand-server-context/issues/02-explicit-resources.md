@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** claimed
+**Status:** ready-for-human
 
 - [ ] 在隔离 DSH 中用本地模拟服务对照 eager，分别验证两种按需模式。首次加载和最后卸载时，三个共享资源工具与服务名清单随可见服务变化。加载多台服务不重复增加工具，lazy 仍代理业务调用。
 - [x] 显式加载后无需先调用业务工具即可按 URI 读出测试标记。目录和正文仅在请求时返回，分页和取消行为与原生一致。
