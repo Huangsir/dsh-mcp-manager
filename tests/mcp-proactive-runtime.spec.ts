@@ -292,10 +292,11 @@ function harness(options: {
    */
   resources?: boolean | 'refuse'
   /**
-    * Whether each session's prompt registry refuses every section, as it would
-    * a duplicate name.
-    */
-  refuseSections?: boolean
+   * Whether each session's prompt registry refuses every section, as it would
+   * a duplicate name when `true`; a function is asked once per section, with
+   * the section's name, and refuses the ones it says so for.
+   */
+  refuseSections?: boolean | ((name: string) => boolean)
   /**
    * When set, importing the harness's MCP client waits for `wait`, standing in
    * for a slow import; `entered` reports that the wait began.
@@ -362,7 +363,8 @@ function harness(options: {
     const created = {
       records,
       section: (spec: { name: string; text: string | (() => string) }) => {
-        if (options.refuseSections) throw new Error('the prompt registry refused the section')
+        const refuse = options.refuseSections
+        if (typeof refuse === 'function' ? refuse(spec.name) : refuse) throw new Error('the prompt registry refused the section')
         const record = { name: spec.name, disposed: false, text: spec.text }
         records.push(record)
         return () => { record.disposed = true }
@@ -2655,6 +2657,12 @@ function seedDam(h: ReturnType<typeof harness>, instructions = attributed('alpha
   sdk.templatePages.set('', { resourceTemplates: [{ name: 'project rules', uriTemplate: 'dam://projects/{id}/rules' }] })
 }
 
+/** A second server beside the DAM stand-in: one tool, so one cue can reach both in a step. */
+const BETA_RECORD: LazyTool = { name: 'beta_record', description: 'Record an asset upload with Beta' }
+const BETA_INSTRUCTIONS = 'Name the project of every upload before you record it.'
+/** A cue the DAM tools and the Beta tool each share words with. */
+const TWO_SERVERS_CUE = 'upload an asset to dam, and record it with beta'
+
 describe('proactive registration: reading the specification before any business call', () => {
   afterEach(() => { vi.useRealTimers() })
 
@@ -2935,6 +2943,58 @@ describe('proactive registration: reading the specification before any business 
     expect(h.servers(who)).toEqual([])
     expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: false, stopped: false })
     expect(h.warns().some(message => /instructions of "alpha"/.test(message))).toBe(true)
+  })
+
+  it.each([
+    ['first', 'beta', 'alpha', DAM_TOOLS, DAM_SEARCH, DAM_INSTRUCTIONS],
+    ['second', 'alpha', 'beta', [BETA_RECORD], BETA_RECORD, BETA_INSTRUCTIONS],
+  ])('keeps the other of two servers matched in one step when the one whose section is refused comes %s', async (_, refused, kept, tools, call, instructions) => {
+    /** The sections the registry was asked for, in the order the registration reached them. */
+    const asked: string[] = []
+    const h = harness({
+      rows: ['alpha', 'beta'],
+      resources: true,
+      refuseSections: name => { asked.push(name); return name === `mcp:${refused}` },
+    })
+    seedDam(h)
+    h.seed('beta', [BETA_RECORD], undefined, undefined, attributed('beta', BETA_INSTRUCTIONS))
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, TWO_SERVERS_CUE)
+    // The registration reached beta first and alpha after it, whichever was refused.
+    expect(asked).toEqual(['mcp:beta', 'mcp:alpha'])
+    // The refused server left nothing behind: no tool, no section, no
+    // registration, nothing to unload, no connection started — and the one
+    // warning names it.
+    expect(h.names(who)).toEqual([...tools.map(tool => `mcp__${kept}__${tool.name}`), ...SHARED_RESOURCE_TOOLS].sort())
+    expect(h.sections(who)).toEqual([`mcp:${kept}`])
+    expect(h.sectionText(who, `mcp:${kept}`)).toBe(attributed(kept, instructions))
+    expect(h.servers(who)).toEqual([kept])
+    expect(await h.run('mcp_unload', { server: refused }, who)).toEqual({ server: refused, released: false, stopped: false })
+    expect(sdk.clients).toHaveLength(0)
+    expect(h.warns()).toEqual([expect.stringContaining(`could not publish the instructions of "${refused}" for a session`)])
+
+    // The other server is the session's as any match leaves it, registered
+    // after a rollback or before one: called, read, and unloaded.
+    sdk.pages.set('', { tools: [...tools] })
+    sdk.instructions = instructions
+    expect(await h.step(who).call(`mcp__${kept}__${call.name}`)).toEqual(calledText(call.name))
+    expect(await h.runAs(who, 'list_mcp_resources', { server: kept }))
+      .toEqual({ resources: [{ uri: SKILL_URI, name: 'SKILL.md', mimeType: 'text/markdown' }] })
+    expect(await h.run('mcp_unload', { server: kept }, who)).toEqual({ server: kept, released: true, stopped: true })
+    expect(h.servers(who)).toEqual([])
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+
+    // A session that keeps its server to its end gives the registration back when it ends.
+    const other = h.agent('agent-2')
+    h.claim(other, TWO_SERVERS_CUE)
+    expect(h.servers(other)).toEqual([kept])
+    h.endSession(other)
+    expect(h.servers(other)).toEqual([])
+    expect(h.names(other)).toEqual([])
+    expect(h.sections(other)).toEqual([])
   })
 
  it('reports a failed first connection without the row\u2019s credentials, as it does a failed read', async () => {

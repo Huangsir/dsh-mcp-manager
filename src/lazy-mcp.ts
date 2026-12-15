@@ -1657,7 +1657,6 @@ export function registerMcpTools(
     if (registry === undefined) return []
     const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
     const foreign = new Set(registeredToolNames(registry, scope))
-    const perAgent = viewsFor(agent.id)
     /** The matches left out: every server's instructions were recorded but theirs. */
     const held: ProactiveToolMatch[] = []
     /** Each server's matches, keeping the match order inside a server. */
@@ -1668,6 +1667,11 @@ export function registerMcpTools(
       groups.set(match.serverName, group)
     }
     for (const [serverName, group] of groups) {
+      // Read per server, not per step: a server taken back for a refused
+      // section leaves a session that held nothing without its map, and a
+      // server registered after it must land in the map the session holds
+      // now — not in the one just dropped, where no call would find it.
+      const perAgent = viewsFor(agent.id)
       const existing = perAgent.get(serverName)
       if (existing !== undefined) {
         // A view that took the whole server admits everything already.
