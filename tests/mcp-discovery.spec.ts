@@ -3,6 +3,14 @@ import { listAllTools } from '../src/lazy-mcp.ts'
 import { carrierFor, type LazyClient, type LazyTool } from '../src/mcp-carrier.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 
+/** The resource surface of a client double that offers none; the tool walk never reaches it. */
+const noResources = {
+  getServerCapabilities: () => ({}),
+  listResources: async () => ({ resources: [] }),
+  listResourceTemplates: async () => ({ resourceTemplates: [] }),
+  readResource: async () => ({ contents: [] }),
+}
+
 /**
  * A client double that answers `tools/list` from a page table, so the walk's
  * cursor handling can be asserted without an MCP server.
@@ -31,6 +39,7 @@ function pagedClient(
       }
     },
     async callTool() { return { content: [] } },
+    ...noResources,
     async close() {},
   }
   return { client, asked }
@@ -107,6 +116,7 @@ describe('listAllTools', () => {
         return { tools: [{ name: `t${page}` }], nextCursor: `c${page}` }
       },
       async callTool() { return { content: [] } },
+      ...noResources,
       async close() {},
     }
     const discovery = await listAllTools(client)
@@ -120,6 +130,7 @@ describe('listAllTools', () => {
     const client: LazyClient = {
       async listTools() { page += 1; return { tools: [{ name: `t${page}` }], ttlMs: page === 1 ? 5000 : 100, ...page === 1 ? { nextCursor: 'second' } : {} } },
       async callTool() { return {} }, async close() {},
+      ...noResources,
     }
     expect((await listAllTools(client)).ttlMs).toBe(100)
   })

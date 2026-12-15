@@ -13,10 +13,13 @@
  *
  * - `dynamic` registers the server's visible tools natively in the CALLING
  *   AGENT's scope — best tool binding, but the tool list changes once per load.
- * - `lazy` talks to the MCP server over the SDK WITHOUT registering anything:
- *   `mcp_load` returns the tool schemas as its result and the model calls them
- *   through the fixed `mcp_call` proxy. The tool list never changes, so the
- *   request-cache prefix is never invalidated.
+ * - `lazy` talks to the MCP server over the SDK WITHOUT registering the
+ *   server's tools: `mcp_load` returns the tool schemas as its result and the
+ *   model calls them through the fixed `mcp_call` proxy. No business tool
+ *   enters the tool list, so a load does not invalidate the request-cache
+ *   prefix — except where the load is the session's first (or last) with
+ *   resource access, since that adds (or removes) the host's shared resource
+ *   tools (D64).
  *
  * A filter narrows what a load exposes: `dynamic` registers the row's VISIBLE
  * tools itself through the harness's own `createMcpToolDefinition` adapter, so
@@ -35,9 +38,14 @@
  * once per scope, so a per-session mount would mean a per-session process.
  * Tool definitions still come from the harness's own
  * `createMcpToolDefinition`, so a row's tools bind arguments, validate results,
- * and project images exactly as a mounted row's do. The cost of not mounting is
- * the server's own instructions and the `mcp-resources` tools, which the
- * harness registers per mount.
+ * and project images exactly as a mounted row's do. Resources reach the model
+ * the way a mounted row's do too: an explicit load registers the server with
+ * the host's `mcpResources` service in the CALLING SESSION's scope, which
+ * exposes its three shared resource tools there for as long as the session
+ * holds a server (`registerResources` below). The server's own instructions
+ * reach the model separately: a view publishes them as a prompt section of
+ * its own session (`publishInstructions` below), read from the connection it
+ * holds and, until it holds one, from what the catalogue recorded.
  *
  * ## The context-budget layer
  *
@@ -109,6 +117,7 @@ import {
   type McpCarrier,
   type McpToolAdapter,
   type McpToolInvoker,
+  type McpResourceRequest,
   type ToolRegistry,
 } from './mcp-carrier.ts'
 import { mcpEntryConfig, rowServerName, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
@@ -247,6 +256,44 @@ interface LoadedView {
   admits?: ToolNarrowing
   /** The in-flight `tools/list_changed` re-sync for this view, if any. */
   resyncing?: Promise<void>
+  /**
+   * The host's registration of this view's server with the SESSION's resource
+   * service, when the host has one; released with the view.
+   */
+  resources?: () => void
+}
+
+/**
+ * One registered server's resource access, as the host's resource service
+ * calls it.
+ *
+ * The shape is that of `McpResourceProvider` in `@deepseek-ai/dsh-mcp-resources`;
+ * see {@link McpResourceRequest} for why it is restated here. The host's three
+ * shared resource tools dispatch through it, and may do so concurrently: each
+ * request settles on its own.
+ */
+export interface McpResourceProvider {
+  /**
+   * Run one resource operation against the connection the server runs on.
+   * @param request - the resource method and its parameters.
+   * @param exec - the caller's cancellation for this invocation.
+   * @returns the protocol result as the server gave it.
+   */
+  request(request: McpResourceRequest, exec: { readonly signal: AbortSignal }): Promise<unknown>
+}
+
+/** The subset of the host's `mcpResources` service the on-demand tools use. */
+export interface McpResourceRegistry {
+  /**
+   * Register one server in the scope of the calling context. The host exposes
+   * its three shared resource tools in that scope from the first registration
+   * until the last is disposed, and resolves every request in the caller's
+   * own scope.
+   * @param server - the configured server name, unique in that scope.
+   * @param provider - the server's resource access.
+   * @returns the disposer of this exact registration.
+   */
+  register(server: string, provider: McpResourceProvider): () => void
 }
 
 /**
@@ -1018,18 +1065,51 @@ export function registerMcpTools(
   }
 
   /**
+   * The connection one request on a session's view runs on.
+   *
+   * A tool call and a resource request both come through here, so both find
+   * the server the same way. The pool may have stopped the server on purpose —
+   * the row asks for a stop after a quiet period or after every request — so a
+   * request on a connection the view already held asks for the live one
+   * again, and starts the server again when it is down. A view that holds no
+   * connection yet is connected here, and the connection that just opened is
+   * current by construction. A view that already held one requests the live
+   * one with nothing awaited in between, so an unload in the same turn comes
+   * after the request: the server started for this request is then stopped
+   * again as soon as it is up, rather than left running for nobody. Every
+   * session on a connection this one replaced is moved to the new one first,
+   * whoever's request started it.
+   *
+   * A handle outlives the view it was registered for: the session may have
+   * unloaded the server since, or the plugin been disposed. Such a request is
+   * refused here, before anything could start a server for nobody — and again
+   * once the connection is in hand, since the session may have unloaded the
+   * view while the server was starting.
+   * @param view - the session's view of one row.
+   * @returns the connection the request runs on.
+   * @throws when the view is no longer the session's, or when the server
+   *   cannot be started.
+   */
+  const liveConnectionFor = async (view: LoadedView): Promise<PooledConnection> => {
+    const isHeld = (): boolean => !disposed && views.get(view.agentId)?.get(view.serverName) === view
+    if (!isHeld()) throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
+    if (view.connection === undefined) {
+      const opened = await ensureConnected(view)
+      if (!isHeld()) throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
+      return opened
+    }
+    // Nothing is awaited from the check above to the request below.
+    const epoch = catalog.epoch
+    const live = await pool.acquire(view.poolKey, view.config)
+    // Every session on the connection this one replaced, this one included.
+    followReplacedConnection(live, epoch)
+    if (!isHeld()) throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
+    return live
+  }
+
+  /**
    * Run one upstream tool call for a session's view, on a connection that is
    * running.
-   *
-   * The pool may have stopped the server on purpose — the row asks for a stop
-   * after a quiet period or after every call — so a call on a connection the
-   * view already held asks for the live one again, and starts the server again
-   * when it is down. A view that holds no connection yet is connected here,
-   * and the connection that just opened is current by construction. A view
-   * that already held one requests the live one with nothing awaited in
-   * between, so an unload in the same turn comes after the request: the
-   * server started for this call is then stopped again as soon as it is up,
-   * rather than left running for nobody.
    *
    * Whether the view holds a listing newer than this call is whether the
    * connection was replaced. A call that started the server again, or
@@ -1053,32 +1133,13 @@ export function registerMcpTools(
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> => {
-    // A handle outlives the view it was registered for: the session may have
-    // unloaded the server since, or the plugin been disposed. Such a call is
-    // refused here, before anything could start a server for nobody.
-    if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
-      throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
-    }
+    // Both read before the connection is asked for. What the session had
+    // asked for before the connection is what judges a call on a listing that
+    // a replacement connection may already have narrowed; and the connection
+    // the view held says whether the listing is newer than this call.
     const held = view.connection
-    // What the session had asked for before the connection. The listing a
-    // connection follows may withdraw a tool the registry would not register
-    // again: this call still runs on the definition its step saw, so it is
-    // judged by what was asked before.
     const asked = view.admits
-    let live: PooledConnection
-    if (held === undefined) {
-      live = await ensureConnected(view)
-    } else {
-      // Nothing is awaited from the check above to the request below.
-      const epoch = catalog.epoch
-      live = await pool.acquire(view.poolKey, view.config)
-      // Every session on the connection this one replaced, this one included.
-      followReplacedConnection(live, epoch)
-    }
-    // The session may have unloaded the view while the server was starting.
-    if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
-      throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
-    }
+    const live = await liveConnectionFor(view)
     // A registration may be older than the server: a proactive one is built
     // from the catalogue. Whether the tool is this session's to call is
     // decided by what the view holds, never by the name alone. On a connection
@@ -1097,6 +1158,68 @@ export function registerMcpTools(
   /** Where a native view's definitions forward a call to: its own view, read at call time. */
   const invokerOf = (view: LoadedView): McpToolInvoker => (name, args, options) =>
     callUpstream(view, name, args, options.signal)
+
+  /**
+   * Register one loaded view's server with the host's resource service, in the
+   * session's own scope.
+   *
+   * Read through `agent.ctx`, never the plugin's root context: the service
+   * keys providers by the scope of the context that registers them, so the
+   * root would hand every session the server. The host exposes its three
+   * shared resource tools — `list_mcp_resources`, `list_mcp_resource_templates`
+   * and `read_mcp_resource` — in that scope while it holds a provider and takes
+   * them back with the last, so a session that loaded nothing sees none of
+   * them, and the plugin registers no tool of its own in their place. A server
+   * without the `resources` capability is registered all the same: its lists
+   * answer empty and a read fails, as they do for a mounted row.
+   *
+   * A host without the service keeps the on-demand load as it was: nothing is
+   * registered on its behalf.
+   * @param agent - the session that loaded the view.
+   * @param view - the session's view of one row, registered once.
+   */
+  const registerResources = (agent: { readonly id: string; readonly ctx: Context }, view: LoadedView): void => {
+    if (view.resources !== undefined) return
+    const resources = agent.ctx.get('mcpResources') as McpResourceRegistry | undefined
+    if (resources === undefined) return
+    view.resources = resources.register(view.serverName, {
+      request: (request, exec) => requestResource(view, request, exec.signal),
+    })
+  }
+
+  /**
+   * Run one resource request the host's shared resource tools asked of a
+   * session's view.
+   *
+   * The request goes where a tool call goes — through the pool, on the
+   * connection the view holds or the one that replaced it — so a read can be
+   * what first connects the view and what wakes a server the row's policy
+   * stopped. The pool counts it as activity: a slow read is not cut off by the
+   * per-call or idle stop, and the normal recycling resumes once the read
+   * completes, fails, or is cancelled.
+   *
+   * A failure is reported with the row's credentials removed. The text the SDK
+   * puts in an error is the server's and the transport's — a gateway may
+   * answer a refused request by echoing the headers it was sent — so every
+   * value the row hands its server is replaced before the message leaves. A
+   * cancellation is the caller's own and is reported as such, not as a server
+   * failure.
+   * @param view - the session's view of one row.
+   * @param request - the resource method and its parameters.
+   * @param signal - the caller's cancellation signal.
+   * @returns the protocol result as the server gave it.
+   */
+  const requestResource = async (view: LoadedView, request: McpResourceRequest, signal: AbortSignal): Promise<unknown> => {
+    const live = await liveConnectionFor(view)
+    try {
+      return await pool.requestResource(live, request, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      throw new Error(
+        `MCP ${request.method} on "${view.serverName}" failed: ${withoutCredentials(String(error), view.config)}`,
+      )
+    }
+  }
 
   /**
    * Publish the instructions of the server a view holds, or that the catalogue
@@ -1142,6 +1265,10 @@ export function registerMcpTools(
     delete view.instructions
     for (const dispose of [...view.definitions.values()].reverse()) dispose()
     view.definitions.clear()
+    // The session's resource registration goes with its tools: the host's
+    // shared resource tools leave a scope with the last server it holds.
+    view.resources?.()
+    delete view.resources
     // A view that never got a call holds no connection, so it holds no claim.
     if (view.connection !== undefined && view.claimId !== undefined) {
       await pool.release(view.connection, view.claimId)
@@ -1879,6 +2006,10 @@ export function registerMcpTools(
         const narrowing = narrowingFor(query, wanted)
         const widened = narrowing === undefined ? widenToWhole(existing) : widen(existing, narrowing)
         if (widened) await reregister(agent.id, serverName, existing)
+        // A view proactive registration built had no server of its own: this
+        // load connected it, so the server is the session's now, resources
+        // included. One an earlier load registered is left as it is.
+        registerResources(agent, existing)
         return reportLoad(
           existing,
           serverName,
@@ -2042,6 +2173,18 @@ export function registerMcpTools(
           policy,
           () => toolNamesFor(tools, agent.ctx, serverName, external),
         )
+      }
+      // The server is the session's from here on, so the host's resource tools
+      // reach it through the session's own registration. Registered before the
+      // view is published: a refusal releases everything this load holds and
+      // leaves no view behind.
+      try {
+        registerResources(agent, view)
+      } catch (error) {
+        for (const dispose of [...view.definitions.values()].reverse()) dispose()
+        view.definitions.clear()
+        await pool.release(connection, claimId)
+        throw error
       }
       viewsFor(agent.id).set(serverName, view)
       bindAgentScope(agent)
@@ -2543,6 +2686,27 @@ function reportLoad(
 /** The admitted tools of one view: what the row's rules and this load left callable. */
 function admittedOf(view: LoadedView): readonly LazyTool[] {
   return view.admits === undefined ? view.tools : view.tools.filter(view.admits)
+}
+
+/**
+ * Remove the values a row hands its server from a message, so none of them
+ * reaches the model or the log through an error.
+ *
+ * The values of `env` and `headers` are the row's credentials: the connection
+ * fingerprint keeps them out of keys and logs, and this keeps them out of the
+ * one place the SDK's own text could carry them back. Each value is replaced
+ * whole, longest first, so a value that contains another leaves no fragment.
+ * @param text - the error text as the SDK produced it.
+ * @param config - the config the connection was opened with.
+ * @returns the text with every credential value replaced by `[redacted]`.
+ */
+function withoutCredentials(text: string, config: McpEntryConfig): string {
+  const values = config.transport === 'stdio' ? Object.values(config.env) : Object.values(config.headers)
+  let out = text
+  for (const value of values.filter(value => value !== '').sort((a, b) => b.length - a.length)) {
+    out = out.replaceAll(value, '[redacted]')
+  }
+  return out
 }
 
 /** The annotation tokens a listing prints, as an optional result field. */

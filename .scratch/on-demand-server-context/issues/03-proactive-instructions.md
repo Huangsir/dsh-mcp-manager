@@ -23,3 +23,9 @@
 - 第 5 项已勾：目录建的视图被 `mcp_load` 接手、`mcp_load` 的视图被主动匹配加宽，`sectionCount` 都为 1；目录滞后时以连接读到的为准并回填目录。构建产物 `lib/index.mjs` 随源码提交；`lib/client.js` 未变（工作树重建只有目录名派生的 CSS 哈希差异，已恢复）。
 - 全量：`pnpm test` 47 文件 / 707 项通过（基线 684），`pnpm run typecheck` 与 `pnpm run test:metadata` 通过；结果 SHA 与「没有做的」记在 `docs/testing.md` 的 2026-12-14「主动注册时同步显示指令」一节。
 - 未做：`pnpm run test:harness`（本机无 harness 源码 checkout，配置加载即失败）；真实隔离 DSH 宿主端到端（含系统提示装配时机：主动注册的段落是否赶在同一步提示装配之前，只按已安装 `@deepseek-ai/dsh-mcp-client` 的接口核对过）；真实浏览器与真实模型看到加载提示后的行为；真实 `catalog.sqlite` 落盘重开（只验到 `McpCatalog` 的 `flush` → `restore()`）。
+
+2026-12-15，合并工单 02（集成分支 `799a9f5`）结果：
+
+- 冲突 4 个文件。`src/lazy-mcp.ts` 一处：工单 02 在 `publishInstructions` 前插入 `registerResources` / `requestResource`，本工单改的是 `publishInstructions` 的注释与段文本回退，两边都保留；`mcp_load` 新建视图的路径自动合并为「登记资源 → 发布视图 → 发布指令」，主动注册建视图的路径不变（按工单 02 的决定，这种视图不经显式加载时不登记资源，留给工单 04）。`docs/design-decisions.md` 的 D64、`docs/testing.md` 的末尾两节手工合并；`lib/index.mjs` 用合并后的源码重建。
+- 复跑：`pnpm test` 48 文件 / 727 项通过（两张工单的用例都在），`pnpm run typecheck` 与 `pnpm run test:metadata` 通过，`pnpm run build` 退出码 0（`lib/index.mjs` 随合并提交；`lib/client.js` 只有工作树路径/哈希噪声，恢复为集成分支已提交版本）。
+- 读数与 SHA 记在 `docs/testing.md` 的「2026-12-14 主动注册时同步显示指令」一节末尾。

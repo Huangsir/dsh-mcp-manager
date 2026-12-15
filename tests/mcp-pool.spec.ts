@@ -1,4 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
+import {
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
+  ReadResourceRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js'
 import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.ts'
 import type { ConnectionOpener, PoolKey, PooledConnection } from '../src/mcp-pool.ts'
 import type { LazyClient } from '../src/mcp-carrier.ts'
@@ -16,6 +25,14 @@ const stdio = (extra: Record<string, unknown> = {}) => ({
 
 const key = (fingerprint: string): PoolKey => ({ rowKey: 'preset:standard:engram', serverName: 'engram', fingerprint })
 
+/** The resource surface of a client double that offers none; the pool tests below never reach it through a tool call. */
+const noResources = {
+  getServerCapabilities: () => ({}),
+  listResources: async () => ({ resources: [] }),
+  listResourceTemplates: async () => ({ resourceTemplates: [] }),
+  readResource: async () => ({ contents: [] }),
+}
+
 /** An opener double that counts connections, closes, losses, and notifications. */
 function opener(): ConnectionOpener & { opened: number; closes: number; changes: number; losses: number } {
   const state = {
@@ -29,6 +46,7 @@ function opener(): ConnectionOpener & { opened: number; closes: number; changes:
         client: {
           listTools: async () => ({ tools: [{ name: `tool-${state.opened}` }] }),
           callTool: async () => ({ content: [] }),
+          ...noResources,
           close: async () => { state.closes += 1 },
         },
         tools: [{ name: `tool-${state.opened}` }],
@@ -439,6 +457,7 @@ function reclaimable(policy: McpLifecyclePolicy): ConnectionOpener & {
             if (state.fail !== undefined) throw state.fail
             return { content: [] }
           },
+          ...noResources,
           close: async () => { state.closes += 1 },
         },
         tools: [],
@@ -943,5 +962,168 @@ describe('view filters', () => {
     pool.claim(identity, second, 'session-b')
     expect(second.tools.map(tool => tool.name)).toEqual(['tool-1'])
     await pool.dispose()
+  })
+})
+
+/**
+ * A real MCP server over the SDK's in-memory transport, so the pool's resource
+ * dispatch meets the protocol itself rather than a scripted client.
+ * @param resources - whether the server advertises the `resources` capability and answers it.
+ * @returns the connected client for the pool to open, what the server was asked, and a close for both ends.
+ */
+async function resourceServer(resources: 'advertised' | 'none'): Promise<{
+  client: LazyClient
+  received: string[]
+  close(): Promise<void>
+}> {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const received: string[] = []
+  const server = new Server(
+    { name: 'resource-server', version: '0.0.1' },
+    { capabilities: resources === 'advertised' ? { resources: {} } : {} },
+  )
+  if (resources === 'advertised') {
+    server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
+      received.push(`resources/list ${request.params?.cursor ?? ''}`)
+      return request.params?.cursor === 'page-2'
+        ? { resources: [{ uri: 'doc://two', name: 'two' }] }
+        : { resources: [{ uri: 'doc://one', name: 'one' }], nextCursor: 'page-2' }
+    })
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => {
+      received.push('resources/templates/list')
+      return { resourceTemplates: [{ uriTemplate: 'doc://{id}', name: 'document' }] }
+    })
+    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+      const uri = request.params.uri
+      received.push(`resources/read ${uri}`)
+      if (uri === 'missing://doc') throw new McpError(ErrorCode.ResourceNotFound, `Resource not found: ${uri}`)
+      return { contents: [{ uri, name: uri, mimeType: 'text/markdown', text: `body of ${uri}` }] }
+    })
+  }
+  await server.connect(serverTransport)
+  const client = new Client({ name: 'dsh-mcp-manager-test', version: '0.0.1' })
+  await client.connect(clientTransport)
+  return {
+    client: client as unknown as LazyClient,
+    received,
+    close: async () => { await client.close(); await server.close() },
+  }
+}
+
+describe('resource requests', () => {
+  it('answers a server without the resource capability with empty lists, asking it nothing', async () => {
+    const remote = await resourceServer('none')
+    const pool = createMcpConnectionPool({
+      open: async () => ({ client: remote.client, tools: [] }),
+      onToolsChanged() {},
+      onConnectionLost() {},
+      warn() {},
+    })
+    try {
+      const connection = await pool.acquire(key('no-resources'), stdio())
+      expect(await pool.requestResource(connection, { method: 'resources/list' })).toEqual({ resources: [] })
+      expect(await pool.requestResource(connection, { method: 'resources/templates/list' })).toEqual({ resourceTemplates: [] })
+      // The SDK itself would have sent both and heard "method not found".
+      expect(remote.received).toEqual([])
+      // A read is the server's to refuse, and the refusal is what the caller gets.
+      await expect(pool.requestResource(connection, { method: 'resources/read', uri: 'anything://doc' })).rejects.toThrow()
+    } finally {
+      await pool.dispose()
+      await remote.close()
+    }
+  })
+
+  it('passes a cursor through and returns the page and the body as the server gave them', async () => {
+    const remote = await resourceServer('advertised')
+    const pool = createMcpConnectionPool({
+      open: async () => ({ client: remote.client, tools: [] }),
+      onToolsChanged() {},
+      onConnectionLost() {},
+      warn() {},
+    })
+    try {
+      const connection = await pool.acquire(key('resources'), stdio())
+      expect(await pool.requestResource(connection, { method: 'resources/list' }))
+        .toEqual({ resources: [{ uri: 'doc://one', name: 'one' }], nextCursor: 'page-2' })
+      expect(await pool.requestResource(connection, { method: 'resources/list', cursor: 'page-2' }))
+        .toEqual({ resources: [{ uri: 'doc://two', name: 'two' }] })
+      expect(await pool.requestResource(connection, { method: 'resources/templates/list' }))
+        .toEqual({ resourceTemplates: [{ uriTemplate: 'doc://{id}', name: 'document' }] })
+      expect(await pool.requestResource(connection, { method: 'resources/read', uri: 'skill://dam-mcp/SKILL.md' }))
+        .toEqual({
+          contents: [{ uri: 'skill://dam-mcp/SKILL.md', mimeType: 'text/markdown', text: 'body of skill://dam-mcp/SKILL.md' }],
+        })
+      expect(remote.received).toEqual([
+        'resources/list ',
+        'resources/list page-2',
+        'resources/templates/list',
+        'resources/read skill://dam-mcp/SKILL.md',
+      ])
+      await expect(pool.requestResource(connection, { method: 'resources/read', uri: 'missing://doc' }))
+        .rejects.toThrow(/Resource not found: missing:\/\/doc/)
+    } finally {
+      await pool.dispose()
+      await remote.close()
+    }
+  })
+
+  it('counts a read as activity: a slow one is not stopped under per-call, and recycling resumes after it', async () => {
+    vi.useFakeTimers()
+    try {
+      let releaseSlow!: () => void
+      const slow = new Promise<void>(resolve => { releaseSlow = resolve })
+      let started = false
+      let closed = 0
+      const remotes: (() => Promise<void>)[] = []
+      /** A fresh server and client per opening: the pool opens again after every stop. */
+      const open = async (): Promise<{ client: LazyClient; tools: readonly LazyTool[] }> => {
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+        const server = new Server({ name: 'slow-server', version: '0.0.1' }, { capabilities: { resources: {} } })
+        server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+          if (request.params.uri === 'slow://doc') {
+            started = true
+            await slow
+          }
+          return { contents: [{ uri: request.params.uri, name: request.params.uri, text: `body of ${request.params.uri}` }] }
+        })
+        await server.connect(serverTransport)
+        const client = new Client({ name: 'dsh-mcp-manager-test', version: '0.0.1' })
+        await client.connect(clientTransport)
+        const closeClient = client.close.bind(client)
+        client.close = async () => { closed += 1; await closeClient() }
+        remotes.push(async () => { await client.close(); await server.close() })
+        return { client: client as unknown as LazyClient, tools: [] }
+      }
+      const pool = createMcpConnectionPool({
+        open,
+        lifecycle: () => ({ mode: 'per-call', idleTimeoutSec: 0 }),
+        onToolsChanged() {},
+        onConnectionLost() {},
+        warn() {},
+      })
+      const connection = await pool.acquire(key('slow'), stdio())
+      pool.claim(key('slow'), connection, 'session-a')
+      // Opened and unused under `per-call`: stopped at once.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closed).toBe(1)
+      // The caller asks for the live connection, as every request path does.
+      const live = await pool.acquire(key('slow'), stdio())
+      const reading = pool.requestResource(live, { method: 'resources/read', uri: 'slow://doc' })
+      // The read woke the server and is on it now.
+      for (let turn = 0; turn < 50 && !started; turn++) await vi.advanceTimersByTimeAsync(0)
+      expect(started).toBe(true)
+      // Its quiet period (none under `per-call`) elapsed while it read, and the connection stayed.
+      await vi.advanceTimersByTimeAsync(10)
+      expect(closed).toBe(1)
+      releaseSlow()
+      expect(await reading).toEqual({ contents: [{ uri: 'slow://doc', text: 'body of slow://doc' }] })
+      // Completed: the policy decides again, and the server stops.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closed).toBe(2)
+      await pool.dispose()
+      for (const close of remotes) await close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

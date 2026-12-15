@@ -30,7 +30,7 @@
   `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）、
   `mcp-proactive.ts`（主动注册的挑选：从最近的消息取线索、在已缓存的工具里按行规则挑、渲染线索；依赖 `mcp-search.ts`，
   同样**只跑在宿主**，`src/client/` 不要引用）。
-- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search`、工具注册与主动注册）、
+- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search`、工具注册、主动注册与显式加载后的服务资源登记）、
   `mcp-remote.ts`（Remote 服务本体）、`mcp-catalog.ts` / `mcp-catalog-store.ts`（工具目录与其 SQLite 存储）、
   `mcp-config.ts`（行配置与 spec 归一）、`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
   `mcp-global-include.ts`（缺可写 Include 时创建 profile 自己的 `mcp.cordis.yml` 并往 patch 层追加
@@ -75,7 +75,7 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
    **最后一个 claim 释放时才关闭连接**；指纹只进键与日志，`env`/`headers` 的值不落日志、不进错误消息。
    例外只有一种：**stdio 按需连接按用户策略自动关闭**（空闲超时 / 即用即停 / 常驻，规则只在 `mcp-lifecycle.ts`）——
    只停 stdio、只在**没有调用进行中**时停、主动关闭不算丢失也不重试、未释放的 claim 原样交给重启后的连接；
-   调用一律走 `pool.callTool`，不要自己拿连接去调 `client.callTool`。
+   调用一律走 `pool.callTool`（资源请求走 `pool.requestResource`），不要自己拿连接去调 `client.callTool`。
 4. **注册落点不可错**：按需工具必须注册进**调用方 agent 作用域**（`agent.ctx.get('tools')`，用插件 root ctx
    那份会变成全局注册、漏给所有会话）；按需工具本身的注册落 host 平面（`apply` 时的 root ctx + `ctx.effect`），
    **不要放 preset 作用域**（实测会让 preset 每 ~5 秒重挂一次）。
@@ -95,9 +95,9 @@ pnpm run test:harness   # 先重建分发产物，再跑真实 Loader/registry/s
 
 明细在 `.claude/rules/`，每条自带 `paths:`（触发 glob）；编辑对应文件时会自动注入，也可直接 `read` 主动加载。
 
-- [loading-modes-and-carrier.md](.claude/rules/loading-modes-and-carrier.md)：`loading` 三模式、载体选择、`native` 注册契约与作用域语义、模式切换生效；改加载模式/载体/工具面时读。
+- [loading-modes-and-carrier.md](.claude/rules/loading-modes-and-carrier.md)：`loading` 三模式、载体选择、`native` 注册契约与作用域语义、模式切换生效、显式加载后向宿主登记服务资源（D64）；改加载模式/载体/工具面/资源登记时读。
 - [preload-gate.md](.claude/rules/preload-gate.md)：三条抑制路径、归属判据、`reconcile` 与「不写声明」红线；改闸门或排查「启动被拉起 / 切回 `eager` 不恢复」时读。
-- [connection-pool.md](.claude/rules/connection-pool.md)：常驻池去重键、claim 引用计数、`mcp_unload` 三分支、存活语义、**stdio 自动关闭**与凭据纪律；改池、释放语义或自动关闭时读。
+- [connection-pool.md](.claude/rules/connection-pool.md)：常驻池去重键、claim 引用计数、`mcp_unload` 三分支、存活语义、**stdio 自动关闭**、资源请求与业务调用同账（D64）与凭据纪律；改池、释放语义或自动关闭时读。
 - [tool-filtering.md](.claude/rules/tool-filtering.md)：`tools` 规则语法、四个实现约束、`global:` 为何不生效、`hidden` 计数与编辑弹窗工具列表；改过滤或工具选择 UI 时读。
 - [context-budget.md](.claude/rules/context-budget.md)：按需清单（仅列服务器名/引导原文）、`optimize` 三层粒度、游标分页、目录缓存、`mcp_search` 纪律；改清单或优化策略时读。
 - [settings-and-roster.md](.claude/rules/settings-and-roster.md)：设置命名空间与收敛、两条行写入路径、配置诊断、名册读取与可写判据；改设置/写入/名册时读。

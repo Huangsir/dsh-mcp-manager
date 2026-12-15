@@ -35,7 +35,7 @@
 
 import { createHash } from 'node:crypto'
 import type { McpEntryConfig } from './mcp-config.ts'
-import type { LazyClient, LazyTool } from './mcp-carrier.ts'
+import type { LazyClient, LazyTool, McpResourceRequest } from './mcp-carrier.ts'
 import type { McpLifecyclePolicy } from './mcp-lifecycle.ts'
 
 /** What a connection does when its row asks for no stop of its own. */
@@ -236,6 +236,21 @@ export interface McpConnectionPool {
     signal?: AbortSignal,
   ): Promise<unknown>
   /**
+   * Run one resource request on a live connection, counted as activity
+   * exactly as `callTool` is: the connection is not stopped while the request
+   * is on it, and its quiet period restarts when the request completes.
+   *
+   * A server that did not advertise the `resources` capability is asked
+   * nothing for a list: the answer is the empty page the host's own client
+   * gives. A read is sent regardless and fails as the server says.
+   * @param connection - a live connection, as `acquire` just returned it.
+   * @param request - the resource method and its parameters.
+   * @param signal - the caller's cancellation signal, forwarded to the server.
+   * @returns the protocol result as the server gave it.
+   * @throws when the connection is already closed, or the server refuses.
+   */
+  requestResource(connection: PooledConnection, request: McpResourceRequest, signal?: AbortSignal): Promise<unknown>
+  /**
    * Decide again whether every live connection may keep running, for a
    * committed settings change: one whose policy became `keep-alive` stops
    * counting, one that began counting is stopped as its policy now says.
@@ -430,6 +445,44 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
     await close(running)
   })
 
+  /**
+   * Run one request on a live connection, counted as activity.
+   *
+   * Tool calls and resource requests both go through here. Neither is
+   * serialized: several may run on one connection at once, and only the
+   * bookkeeping around them is. A connection is never stopped while a request
+   * is on it, and the quiet period of an idle connection starts when the last
+   * request completes.
+   * @param connection - a live connection, as `acquire` just returned it.
+   * @param run - the request to send, given the per-request options.
+   * @param signal - the caller's cancellation signal, forwarded to the server.
+   * @returns the request's raw result.
+   * @throws when the connection is already closed. One this pool stopped on
+   *   purpose stays closed: `acquire` opens the next one.
+   */
+  const onConnection = async <T>(
+    connection: PooledConnection,
+    run: (options: { signal?: AbortSignal }) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    const state = activity.get(connection)
+    if (connection.closed || state === undefined) {
+      throw new Error(`the connection to "${connection.serverName}" is already closed`)
+    }
+    // Outside the serial queue on purpose: requests on one connection run
+    // concurrently, and everything around the request here is synchronous.
+    clearTimeout(state.idleTimer)
+    state.idleTimer = undefined
+    state.inFlight += 1
+    try {
+      return await run(signal === undefined ? {} : { signal })
+    } finally {
+      state.inFlight -= 1
+      state.lastActiveAt = Date.now()
+      settle(connection)
+    }
+  }
+
   return {
     acquire: async (key, config, claimId) => {
       const id = keyOf(key)
@@ -601,28 +654,36 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
 
     release: releaseClaim,
 
-    callTool: async (connection, request, signal) => {
-      const state = activity.get(connection)
-      if (connection.closed || state === undefined) {
-        throw new Error(`the connection to "${connection.serverName}" is already closed`)
-      }
-      // Outside the serial queue on purpose: calls on one connection run
-      // concurrently, and everything around the call here is synchronous.
-      clearTimeout(state.idleTimer)
-      state.idleTimer = undefined
-      state.inFlight += 1
-      try {
-        return await connection.client.callTool(
+    callTool: (connection, request, signal) => onConnection(
+      connection,
+      options => connection.client.callTool(
           { name: request.name, arguments: request.arguments },
           undefined,
-          signal === undefined ? {} : { signal },
-        )
-      } finally {
-        state.inFlight -= 1
-        state.lastActiveAt = Date.now()
-        settle(connection)
+          options,
+        ),
+      signal,
+    ),
+
+    requestResource: (connection, request, signal) => onConnection(connection, async (options) => {
+      const client = connection.client
+      // A server that did not advertise the capability would answer a list
+      // with `Method not found`; the host's own client answers the empty
+      // page without asking, and so does this. A read is left to fail on its
+      // own.
+      const listable = client.getServerCapabilities()?.resources !== undefined
+      switch (request.method) {
+        case 'resources/list':
+          return listable
+            ? await client.listResources(request.cursor === undefined ? undefined : { cursor: request.cursor }, options)
+            : { resources: [] }
+        case 'resources/templates/list':
+          return listable
+            ? await client.listResourceTemplates(request.cursor === undefined ? undefined : { cursor: request.cursor }, options)
+            : { resourceTemplates: [] }
+        case 'resources/read':
+          return await client.readResource({ uri: request.uri }, options)
       }
-    },
+    }, signal),
 
     reconcilePolicies: () => {
       for (const entry of entries.values()) {
