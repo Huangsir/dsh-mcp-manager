@@ -24,6 +24,7 @@ import { mcpRowKey } from './mcp-gate.ts'
 import { connectLazyWithin } from './lazy-mcp.ts'
 import { connectionFingerprint, type McpConnectionPool } from './mcp-pool.ts'
 import { readMcpRoster, type RosterRowAddress } from './mcp-roster.ts'
+import { instructionLimitOf, withInstructionLimit } from './mcp-server-context.ts'
 import { ensureGlobalInclude } from './mcp-global-include.ts'
 import { estimateToolTokens } from './mcp-tokens.ts'
 import type {
@@ -356,8 +357,10 @@ export class McpManager extends TypertRemoteService {
       for (const { row, target } of rows) {
         if (row.entryId === null || row.enabled !== true) continue
         try {
-          const described = await this.describeMcp({ target, entryId: row.entryId })
-          const config = mcpEntryConfig(described.spec, described.serverName)
+          const declared = await this.rowDeclaration(target, row.entryId)
+          // Held to the instruction limit the row's config declares, as a
+          // mounted row is: the spec alone does not carry it.
+          const config = withInstructionLimit(mcpEntryConfig(declared.spec, declared.serverName), declared.maxInstructionBytes)
           configs.set(catalogIdentity(config), { key: mcpRowKey(target, row.entryId), config })
         } catch { failed.push({ serverName: row.entryId, reason: 'The current connection configuration is unavailable' }) }
       }
@@ -420,39 +423,59 @@ export class McpManager extends TypertRemoteService {
   async describeMcp(request: DescribeMcpRequest): Promise<DescribeMcpResult> {
     const target = validateTarget(request.target)
     validateEntryId(request.entryId, target, false)
+    const { entryId, serverName, spec, disabled } = await this.rowDeclaration(target, request.entryId)
+    return { target, entryId, serverName, spec, disabled }
+  }
+
+  /**
+    * One composed row's declaration as the Loader holds it: what `describeMcp`
+    * answers, and the instruction byte limit its config declares on top, which
+    * the spec does not carry.
+    * @param target - the row's composition, already validated.
+    * @param entryId - the row's address in it, already validated.
+    * @returns the row's identity, connection spec, switch state, and declared limit.
+    * @throws a typed MCP error when the target is unavailable, malformed, or not
+    *   an MCP composition row.
+    */
+  private async rowDeclaration(
+    target: McpTarget,
+    entryId: string,
+  ): Promise<Omit<DescribeMcpResult, 'target'> & { readonly maxInstructionBytes?: number }> {
     if (target.scope === 'global') {
       // Reading a global row is a lookup, not an edit: it must not require the
       // single file-backed Include that authoring does. A composition can mount
       // a user-owned Include beside the host's own root, and a patch layer can
       // insert a global row with no composition file at all.
-      const entry = this.liveGlobalEntry(request.entryId, target)
+      const entry = this.liveGlobalEntry(entryId, target)
       const serverName = serverNameOf(entry.options)
       if (serverName === undefined) {
         throw invalid(target, 'the MCP row has no valid serverName')
       }
+      const maxInstructionBytes = instructionLimitOf(entry.options.config)
       return {
-        target,
         entryId: presetLeafId(entry.options.id),
         serverName,
         spec: specFromEntryConfig(entry.options.config as McpEntryConfig),
         disabled: entry.options.disabled === true,
+        ...maxInstructionBytes === undefined ? {} : { maxInstructionBytes },
       }
     }
 
     const preset = await this.resolvePreset(target)
-    const entryId = presetLeafId(request.entryId)
+    const leaf = presetLeafId(entryId)
     const rows = preset.rows
-    const row = this.presetMcpRow(rows, entryId, target)
-    const serverName = serverNameOf(row) ?? entryId
+    const row = this.presetMcpRow(rows, leaf, target)
+    const serverName = serverNameOf(row) ?? leaf
     if (row.config === undefined || typeof row.config !== 'object' || row.config === null) {
-      throw invalid(target, `preset row "${entryId}" has no connection config`)
+      throw invalid(target, `preset row "${leaf}" has no connection config`)
     }
+    const maxInstructionBytes = instructionLimitOf(row.config)
     return {
-      target,
-      entryId,
+      entryId: leaf,
       serverName,
       spec: specFromEntryConfig(row.config as McpEntryConfig),
       disabled: row.disabled === true,
+      ...maxInstructionBytes === undefined ? {} : { maxInstructionBytes },
     }
   }
 

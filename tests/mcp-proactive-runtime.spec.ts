@@ -265,6 +265,8 @@ function harness(options: {
   mode?: 'eager' | 'lazy' | 'dynamic'
   /** The declaration one server resolves to, when it should differ from the usual. */
   spec?: (serverName: string) => McpSpec
+  /** Raw mcp-client config fields one server's Loader entry carries beyond its spec, as a hand-written row would. */
+  rowConfig?: (serverName: string) => Record<string, unknown>
   /** Rows a preset mounts, each visible inside that preset's scope alone. */
   presets?: readonly { presetId: string; scope: object; rows: readonly string[] }[]
   /** The scope a session lives in. */
@@ -290,6 +292,11 @@ function harness(options: {
    */
   resources?: boolean | 'refuse'
   /**
+    * Whether each session's prompt registry refuses every section, as it would
+    * a duplicate name.
+    */
+  refuseSections?: boolean
+  /**
    * When set, importing the harness's MCP client waits for `wait`, standing in
    * for a slow import; `entered` reports that the wait began.
    */
@@ -308,7 +315,7 @@ function harness(options: {
   const entryList = servers.map(serverName => ({
     id: serverName,
     disabled: false,
-    options: { id: serverName, name: MCP_CLIENT_MODULE, config: {} },
+    options: { id: serverName, name: MCP_CLIENT_MODULE, config: options.rowConfig?.(serverName) ?? {} },
   }))
   const mcpClientStub = {
     name: 'mcp-client',
@@ -355,6 +362,7 @@ function harness(options: {
     const created = {
       records,
       section: (spec: { name: string; text: string | (() => string) }) => {
+        if (options.refuseSections) throw new Error('the prompt registry refused the section')
         const record = { name: spec.name, disposed: false, text: spec.text }
         records.push(record)
         return () => { record.disposed = true }
@@ -2910,7 +2918,65 @@ describe('proactive registration: reading the specification before any business 
     expect(h.sections(who)).toEqual([])
     expect(h.servers(who)).toEqual([])
     expect(sdk.clients).toHaveLength(0)
+   expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: false, stopped: false })
+   expect(h.warns().some(message => /resources of "alpha"/.test(message))).toBe(true)
+ })
+
+  it('leaves no view behind when the prompt registry refuses the instructions section', async () => {
+    const h = harness({ resources: true, refuseSections: true })
+    seedDam(h)
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+
+    h.claim(who, DAM_RULES_CUE)
+    // No tool, no section, no server, and nothing to unload.
+    expect(h.names(who)).toEqual([])
+    expect(h.sections(who)).toEqual([])
+    expect(h.servers(who)).toEqual([])
     expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: false, stopped: false })
-    expect(h.warns().some(message => /resources of "alpha"/.test(message))).toBe(true)
+    expect(h.warns().some(message => /instructions of "alpha"/.test(message))).toBe(true)
+  })
+
+ it('reports a failed first connection without the row\u2019s credentials, as it does a failed read', async () => {
+    // An HTTP row whose gateway answers a refused request by echoing the header.
+    const spec: McpSpec = { type: 'streamable-http', url: 'https://alpha.example.test/mcp', headers: { Authorization: 'Bearer hdr-secret-456' } }
+    const h = harness({ resources: true, spec: () => spec })
+    const config = mcpEntryConfig(spec, 'alpha')
+    sdk.pages.set('', { tools: [...DAM_TOOLS] })
+    h.catalog.remember(config, { tools: DAM_TOOLS, truncated: false, instructions: attributed('alpha', DAM_INSTRUCTIONS) }, 'global:alpha', Date.now())
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, DAM_RULES_CUE)
+    expect(h.servers(who)).toEqual(['alpha'])
+    sdk.connectError = 'HTTP 401 for /mcp: rejected Authorization: Bearer hdr-secret-456'
+
+    const failure = await h.runAs(who, 'read_mcp_resource', { server: 'alpha', uri: SKILL_URI }).catch(error => error as Error)
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure.message).not.toContain('hdr-secret-456')
+    expect(failure.message).toBe('MCP resources/read on "alpha" failed: Error: HTTP 401 for /mcp: rejected Authorization: [redacted]')
+    expect(failure.cause).toBeUndefined()
+    // Nothing reached the server, and the session still holds it for a later attempt.
+    expect(sdk.resourceCalls).toEqual([])
+    expect(h.servers(who)).toEqual(['alpha'])
+  })
+
+  it('holds the first connection of a registered tool to the instruction limit its row declares', async () => {
+    const h = harness({ resources: true, rowConfig: () => ({ maxInstructionBytes: 200 }) })
+    seedDam(h)
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, DAM_RULES_CUE)
+    // The catalogue's record fits the limit, so the match registered the tools from it.
+    expect(h.names(who)).toContain(DAM_SEARCH_NAME)
+    // The running server's instructions are over the row's limit, and under the default.
+    sdk.instructions = 'x'.repeat(201 - Buffer.byteLength(attributed('alpha', '')))
+
+    await expect(h.step(who).call(DAM_SEARCH_NAME, { keyword: 'banner' })).rejects.toThrow(/maxInstructionBytes \(200\)/)
+    expect(sdk.clients[0]?.calls).toEqual([])
+    expect(sdk.clients[0]?.closed).toBe(1)
+    // The section keeps the catalogue's wording, and nothing was claimed: the view
+    // stays as the match built it, and unloading it stops nothing.
+    expect(h.sectionText(who, 'mcp:alpha')).toBe(attributed('alpha', DAM_INSTRUCTIONS))
+    expect(await h.run('mcp_unload', { server: 'alpha' }, who)).toEqual({ server: 'alpha', released: true, stopped: false })
   })
 })

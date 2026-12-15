@@ -30,7 +30,7 @@
   `wink-porter2-stemmer`——`src/client/` 不要引用它，否则词形库和停用词表会进 `lib/client.js`）、
   `mcp-proactive.ts`（主动注册的挑选：从最近的消息取线索、在已缓存的工具里按行规则挑、渲染线索；依赖 `mcp-search.ts`，
   同样**只跑在宿主**，`src/client/` 不要引用）。
-- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search`、工具注册、主动注册与显式加载后的服务资源登记）、
+- 宿主侧其余：`lazy-mcp.ts`（按需加载入口：`mcp_load` / `mcp_unload` / `mcp_call` / `mcp_search`、工具注册、主动注册，以及显式加载与主动注册所建视图的服务指令段与资源登记）、
   `mcp-remote.ts`（Remote 服务本体）、`mcp-catalog.ts` / `mcp-catalog-store.ts`（工具目录与其 SQLite 存储）、
   `mcp-config.ts`（行配置与 spec 归一）、`mcp-gate.ts`（预加载闸门）、`mcp-authoring.ts`（行写入）、`mcp-roster.ts`（名册）、
   `mcp-global-include.ts`（缺可写 Include 时创建 profile 自己的 `mcp.cordis.yml` 并往 patch 层追加

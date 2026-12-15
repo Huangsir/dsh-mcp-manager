@@ -986,7 +986,7 @@ D8 记录的按需加载限制使 Agent 能调用 DAM 工具，却看不到服�
 即使服务没有资源能力，也纳入共享工具。接受 `lazy` 首次增加和最后移除这组工具时可能影响请求缓存。主动注册使用随工具目录保存的指令，旧目录未记录指令时先提示显式加载。详见[设计与验收场景](superpowers/specs/2026-12-14-on-demand-server-context-design.md)。
 
 - **已实现：服务指令（工单 01）与主动注册时的指令（工单 03）**。
-  - 指令随连接走：`connectLazy` 连接成功后读一次 `client.getInstructions()`，经 `attributedInstructions` 归属（`### MCP server: <服务名>` 标题，只去尾部空白，花括号原样），再按行的 `maxInstructionBytes` 校验 UTF-8 字节数（未声明、或不是 ≥ 1 的整数时用 32 768，与 mcp-client 相同）。超限与原生挂载一致：连接被拒绝、服务记为未加载，不截断、不发布、不影响已加载的服务。
+  - 指令随连接走：`connectLazy` 连接成功后读一次 `client.getInstructions()`，经 `attributedInstructions` 归属（`### MCP server: <服务名>` 标题，只去尾部空白，花括号原样），再按行的 `maxInstructionBytes` 校验 UTF-8 字节数（未声明、或不是 ≥ 1 的整数时用 32 768，与 mcp-client 相同）。超限与原生挂载一致：连接被拒绝、服务记为未加载，不截断、不发布、不影响已加载的服务。行的上限随每条连接配置走：`maxInstructionBytes` 不在 spec 里，所以 `mcp_load`、主动注册的 `refresh`、`mcp_search` 建索引与设置页 `refreshCatalog` 四处都经 `withInstructionLimit`（规则只在 [`src/mcp-server-context.ts`](../src/mcp-server-context.ts) 一份）把它补回，2026-12-15 起四条路径一致（此前后三处回退默认的 32 768）。
   - 发布落点：每个已加载视图（`LoadedView`）建立时，经**加载方 agent** 的 `agent.ctx.get('systemPrompt')` 注册一个段落：名字 `mcp:<服务名>`、顺序 `MCP_SERVERS`、`interpolate: false`，替换与撤回提示的措辞与 mcp-client 相同。段文本每次装配时从视图当前持有的连接读取，连接之前读目录记录的那一份（`catalogueInstructions`），所以池重启换上的连接带来新指令时无需新的注册；重启后的指令超限时重启被拒绝、视图仍持有原连接，段落文本不变。作用域里没有 `systemPrompt` 时工具照常加载，只是没有指令段。
   - 一份注册：`publishInstructions` 对同一视图幂等，整台加宽、并行加载、反复调用都不新增段落。0.1.7 的宿主对同作用域重名注册会抛错，所以这是硬约束。
   - 目录随工具发现保存指令：记录多一个 `instructions` 字段，三态——字符串是已有指令（归属后的文本）、`''` 是已确认没有、缺失是从未记录（本功能之前写下的旧目录）。显式加载、主动注册后的首次连接、重连、检索建索引、设置页刷新与测试连接都写它；沿用原来的有效期、清空、profile 与连接配置隔离，不保存资源正文或连接凭据。`SCHEMA_VERSION` 保持 1，读不出该字段的旧记录照常有效。
@@ -999,17 +999,17 @@ D8 记录的按需加载限制使 Agent 能调用 DAM 工具，却看不到服�
   - 规则只在 [`src/mcp-server-context.ts`](../src/mcp-server-context.ts) 一份（纯模块，宿主侧，`src/client/` 不要引用）；[`src/lazy-mcp.ts`](../src/lazy-mcp.ts) 只在视图生命周期里调用它。
   - 验证：见 [testing.md](testing.md) 的 2026-12-14 三条记录（显式加载时显示服务指令、显式加载后查找和读取资源、主动注册时同步显示指令）——用假的系统提示注册表、假的宿主资源服务、内存/落盘目录与 SDK 替身，验证到段落的注册形状、文本、回填与撤销，资源的登记、请求与撤销，以及主动注册的同一步生效、逐台判定与旧目录提示；真实宿主上的装配、变更/撤回提示与压缩重建未验证。
 - **已实现：共享资源工具（工单 02；工单 04 把主动注册建出的视图也纳入）**。
-  - **登记**：服务对会话加载成功后——`mcp_load` 新建视图（认领检查之后、发布视图之前）、`mcp_load` 接手已有视图，以及 `dynamic` 下主动注册为会话新建视图（工具定义注册之后、发布视图之前，与指令段同一步）——[`src/lazy-mcp.ts`](../src/lazy-mcp.ts) 的 `registerResources(agent, view)` 经 `agent.ctx.get('mcpResources')` 调宿主服务的 `register(serverName, provider)`。服务按**调用方 ctx 的作用域**归属，所以必须用 `agent.ctx`，用插件 root ctx 会变成全局登记。宿主在该作用域首次登记时注册三个共享工具、末次撤销时移除，多台服务器共用一套；没有资源能力的服务器也登记。同一视图只登记一次，登记被拒则撤掉这次加载的注册、释放认领并重抛，不留视图。
+  - **登记**：服务对会话加载成功后——`mcp_load` 新建视图（认领检查之后、发布视图之前）、`mcp_load` 接手已有视图，以及 `dynamic` 下主动注册为会话新建视图（工具定义注册之后、发布视图之前，与指令段同一步）——[`src/lazy-mcp.ts`](../src/lazy-mcp.ts) 的 `registerResources(agent, view)` 经 `agent.ctx.get('mcpResources')` 调宿主服务的 `register(serverName, provider)`。服务按**调用方 ctx 的作用域**归属，所以必须用 `agent.ctx`，用插件 root ctx 会变成全局登记。宿主在该作用域首次登记时注册三个共享工具、末次撤销时移除，多台服务器共用一套；没有资源能力的服务器也登记。同一视图只登记一次，登记或指令段注册被拒则撤掉这次加载的视图、工具定义与资源登记、释放认领并重抛，不留半成品（2026-12-15 起指令段注册失败同样整体回滚）。
   - **撤销**：`releaseView` 撤完工具定义后调用登记返回的撤销函数——`mcp_unload`、Agent 销毁、连接丢失、切换加载方式都经它，不留残留。
   - **请求**：`provider.request` 转给 `requestResource(view, request, signal)`，与 `callUpstream` 共用 `liveConnectionFor` 取当前那条连接（首次连接与休眠唤醒同一套），再走 `pool.requestResource`：与 `callTool` 记同一本账（`inFlight` 与空闲计时），所以读取进行中不会被自动关闭打断，完成、失败或取消后恢复回收；取消信号透传，已取消时抛 abort。
   - **能力短路**：服务器未声明 `resources` 能力时，`resources/list` 与 `resources/templates/list` 直接回空页、不联网（本仓的 MCP SDK 1.30.1 会把请求原样发过去，只得回 `-32601 Method not found`；宿主自己的 mcp-client 也是不问直接回空），`resources/read` 照发，失败对模型可见。
-  - **错误文本**：失败统一抛 `MCP <method> on "<server>" failed: <原因>`，原因里与本行配置 `env`（stdio）或 `headers`（HTTP）的值相同的片段替换为 `[redacted]`（按长度降序整值替换），不附 cause。
+  - **错误文本**：失败统一抛 `MCP <method> on "<server>" failed: <原因>`，原因里与本行配置 `env`（stdio）或 `headers`（HTTP）的值相同的片段替换为 `[redacted]`（按长度降序整值替换），不附 cause；取连接（首连、休眠唤醒）的失败也在脱敏范围之内（2026-12-15 起），取消仍按取消报告。
   - **降级**：宿主没有 `mcpResources` 服务时跳过登记，按需加载照常可用，不注册替代工具。权限完全交给 DSH，插件不加权限检查或过滤。
   - **请求缓存**：`lazy` 下业务工具仍不进列表；会话首次获得、最后失去三个资源工具时工具列表各变一次，前缀随之失效——即上面接受的那一次变化。设置页「延迟加载」的两条说明（工具、请求缓存）与 README 同步改了。
   - **测试**：`tests/mcp-resources.spec.ts` 17 项（假宿主 + 脚本化 SDK）与 `tests/mcp-pool.spec.ts` 的「resource requests」3 项（真实 SDK 内存服务端），读数见 [testing.md](testing.md) 的「2026-12-14 显式加载后查找和读取资源」一节。
   - **未验证**：真实宿主实例里对照 `eager` 的端到端未跑。
 - **已实现：主动注册后可先读规范（工单 04，2026-12-15）**。
-  - **同一步三样**：`dynamic` 下主动注册从目录选中工具时，在注册工具定义之后、发布视图之前调用同一个 `registerResources`，再发布指令段——工具、指令、三个共享资源工具在领到消息的那一步同时生效，连接仍未建立，正文未进上下文。登记被拒时撤掉刚注册的工具定义、不发布视图、记一条 warn，不留半成品（与 `mcp_load` 的「登记被拒则撤掉这次加载」对称）。宿主没有 `mcpResources` 服务时与原先一样只注册工具和指令段，不另建替代工具。
+  - **同一步三样**：`dynamic` 下主动注册从目录选中工具时，在注册工具定义之后、发布视图之前调用同一个 `registerResources`，再发布指令段——工具、指令、三个共享资源工具在领到消息的那一步同时生效，连接仍未建立，正文未进上下文。登记或指令段注册被拒时撤掉刚注册的工具定义与资源登记、不发布视图、记一条 warn，不留半成品（与 `mcp_load` 的「登记被拒则撤掉这次加载」对称）。宿主没有 `mcpResources` 服务时与原先一样只注册工具和指令段，不另建替代工具。
   - **读取即首连/唤醒**：资源请求本来就走 `requestResource → liveConnectionFor → ensureConnected / pool.acquire`，主动注册的视图没有连接时由它首次连接（列目录、列模板同理）；服务器休眠后被读取唤醒时，`followReplacedConnection` 把共享该连接 claim 集的所有会话视图搬到新连接，各会话的指令段按 `view.connection?.instructions` 读到新措辞（没有新注册、段落仍是一份）；未加载该服务的会话没有段落、没有登记，不受影响。跳过阅读直接调业务工具照常可用，插件不检查是否读过。
   - **卸载**：`releaseView` 撤销登记，宿主随之撤掉该会话的共享工具；旧 provider 句柄再被调用时由 `liveConnectionFor` 以「no longer loaded for this session」拒绝，不会为它启动服务器。
   - **`lazy` 首次/末次资源工具变化（实测）**：`lazy` 没有主动注册，领到消息不改变任何东西；会话工具清单只在首次 `mcp_load` 成功时多出会话作用域的 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 三个（根作用域的 `mcp_load` / `mcp_unload` / `mcp_call` 不变），加载第二台、卸载第一台都不再变化，最后卸载时三个一起消失；业务工具始终不在清单里（仍经 `mcp_call`）。`dynamic` 下主动注册的视图在同一意义上也会让这三个工具首次出现在会话作用域——在领到消息的那一步，而不是等到调用。

@@ -631,6 +631,21 @@ describe('what does not count as loading the server', () => {
     expect(h.live('agent-1', 'mcp:alpha')).toHaveLength(1)
     expect(h.text('agent-1', 'mcp:alpha')).toBe(attributed('alpha', 'Read this before uploading.'))
   })
+
+  it('indexes a row under the instruction limit it declares, and reports the server as not indexed when it is over it', async () => {
+    setToolPages([tools('a')])
+    sdk.instructions = ofBytes('alpha', 201)
+    const h = harness({
+      mode: 'dynamic',
+      policy: { proactive: 'off', search: true, searchIndex: true },
+      rows: [{ serverName: 'alpha', config: { maxInstructionBytes: 200 } }],
+    })
+
+    expect(await h.run('mcp_search', { query: 'things' })).toMatchObject({ total: 0, indexed: 0, pending: ['alpha'] })
+    // Refused as a mounted row would be: the connection is closed and nothing is recorded.
+    expect(sdk.clients[0]?.closed).toBe(1)
+    expect(h.catalog.get('global:alpha')).toBeUndefined()
+  })
 })
 
 describe('instructions kept with the catalogue', () => {

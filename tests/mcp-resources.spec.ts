@@ -36,6 +36,8 @@ const sdk = vi.hoisted(() => ({
   readGate: undefined as Promise<void> | undefined,
   /** When set, `connect` fails, standing in for a server that cannot start. */
   connectFails: false,
+  /** When set, the system prompt refuses every section, as it would a duplicate name. */
+  refuseSections: false,
 }))
 
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
@@ -184,7 +186,14 @@ function harness(options: {
   const services = new Map<string, unknown>([
     [
       'systemPrompt',
-      { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {} },
+      {
+        getSectionOrder: () => 0,
+        section: () => {
+          if (sdk.refuseSections) throw new Error('the prompt registry refused the section')
+          return () => {}
+        },
+        context: () => () => {},
+      },
     ],
     [
       'loader',
@@ -332,6 +341,7 @@ beforeEach(() => {
   sdk.clients.length = 0
   sdk.readGate = undefined
   sdk.connectFails = false
+  sdk.refuseSections = false
 })
 
 describe('an explicit load and the shared resource tools', () => {
@@ -528,9 +538,29 @@ describe('who holds the resource registration', () => {
     expect(sdk.clients[1]?.closed).toBe(0)
     // A committed loading mode rebuilds the tool set: every session's registration goes.
     await h.registration.dispose()
-    expect(h.agent('agent-2').servers()).toEqual([])
-    expect(SHARED_RESOURCE_TOOLS.some(name => h.agent('agent-2').visible().includes(name))).toBe(false)
-    expect(sdk.clients[1]?.closed).toBe(1)
+   expect(h.agent('agent-2').servers()).toEqual([])
+   expect(SHARED_RESOURCE_TOOLS.some(name => h.agent('agent-2').visible().includes(name))).toBe(false)
+   expect(sdk.clients[1]?.closed).toBe(1)
+ })
+
+  it('leaves nothing behind when the prompt registry refuses the instructions section', async () => {
+    setToolPages([tools('a')])
+    const h = harness({ mode: 'dynamic' })
+    sdk.refuseSections = true
+
+    await expect(h.runAs('agent-1', 'mcp_load', { server: 'alpha' })).rejects.toThrow(/prompt registry refused/)
+    // No view, no resource registration, no tool; and the claim is released, so
+    // the server the load started is stopped again.
+    expect(h.agent('agent-1').servers()).toEqual([])
+    expect(h.agent('agent-1').visible().some(name => name.startsWith('mcp__'))).toBe(false)
+    expect(SHARED_RESOURCE_TOOLS.some(name => h.agent('agent-1').visible().includes(name))).toBe(false)
+    expect(await h.runAs('agent-1', 'mcp_unload', { server: 'alpha' })).toEqual({ server: 'alpha', released: false, stopped: false })
+    expect(sdk.clients[0]?.closed).toBe(1)
+    // Once the registry takes the section, the same load goes through whole.
+    sdk.refuseSections = false
+    await h.runAs('agent-1', 'mcp_load', { server: 'alpha' })
+    expect(h.agent('agent-1').servers()).toEqual(['alpha'])
+    expect(sdk.clients).toHaveLength(2)
   })
 })
 

@@ -20,6 +20,8 @@
  * @module dsh-mcp-manager/mcp-server-context
  */
 
+import type { McpEntryConfig } from './mcp-config.ts'
+
 /**
  * The UTF-8 byte limit of a server's attributed instructions when its row
  * declares none.
@@ -76,6 +78,29 @@ export function instructionLimitOf(config: unknown): number | undefined {
   if (config === null || typeof config !== 'object') return undefined
   const value = (config as { readonly maxInstructionBytes?: unknown }).maxInstructionBytes
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined
+}
+
+/**
+ * The connection config one row is held to on demand: what its declaration
+ * resolves to, carrying the instruction byte limit the row declares.
+ *
+ * The one construction every path that connects a row goes through — a load,
+ * a proactive match's first connection, a search's indexing, and the settings
+ * page's refresh — so a row is held to the same limit however it is reached.
+ * The spec a row's declaration is read as does not carry the limit, which is
+ * why a config built from the spec alone must be given it back; a row that
+ * declares none keeps the Harness's default, applied where the limit is
+ * checked.
+ * @param declared - the row's resolved transport and namespace.
+ * @param maxInstructionBytes - the limit {@link instructionLimitOf} read from
+ *   the row's config, or undefined when the row declares none.
+ * @returns the config to connect the row with.
+ */
+export function withInstructionLimit(
+  declared: McpEntryConfig,
+  maxInstructionBytes: number | undefined,
+): McpEntryConfig {
+  return maxInstructionBytes === undefined ? declared : { ...declared, maxInstructionBytes }
 }
 
 /** One system-prompt section as this module registers it. */

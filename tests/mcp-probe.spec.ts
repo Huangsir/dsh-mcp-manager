@@ -195,6 +195,34 @@ describe('explicit server catalogue refresh', () => {
     expect(catalog.getFor('remote', cloud)?.tools.map(tool => tool.name)).toEqual(['cloud_0', 'cloud_1'])
     expect(catalog.getFor('remote', cloud)?.truncated).toBe(false)
   })
+
+  it('holds a refreshed global row to the instruction limit its config declares, as a mounted row is', async () => {
+    const catalog = new McpCatalog<LazyTool>(databaseCatalogStorage(join(root, 'refresh-limit.sqlite')))
+    // A hand-written row declaring a limit: its spec alone does not carry it.
+    const declared = { ...mcpEntryConfig({ type: 'stdio', command: 'do-not-run' }, 'local'), maxInstructionBytes: 200 }
+    const ctx = new Context(); contexts.push(ctx)
+    ctx.provide('loader', {
+      entries: () => [{
+        id: 'include',
+        options: { id: 'include', name: 'cordis:include' },
+        subtree: { entries: () => [{ id: 'include:local', options: { id: 'local', name: '@deepseek-ai/dsh-mcp-client', config: declared } }] },
+      }],
+    } as never)
+    const gate = {
+      reconcile: async () => {},
+      suppressedEntryIds: () => [] as string[],
+      globalRows: () => [{ entryId: 'local', config: declared, enabled: true, held: false, mounted: false }],
+    }
+    const service = new McpManager(ctx, gate as never, () => [], { rows: () => [] } as never, () => 'dynamic', catalog as never)
+    sdk.instructions = 'x'.repeat(300)
+
+    // Over the row's limit and under the default: refused, as the same row mounted would be.
+    expect(await service.refreshCatalog({})).toEqual({
+      refreshed: 0,
+      failed: [{ serverName: 'local', reason: 'The server did not refresh its tool catalogue or the database write failed' }],
+    })
+    expect(catalog.size).toBe(0)
+  })
 })
 
 describe('tool counts on the roster', () => {

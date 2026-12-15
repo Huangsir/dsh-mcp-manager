@@ -5,6 +5,7 @@ paths:
   - "src/external-mcp.ts"
   - "src/mcp-modules.ts"
   - "src/mcp-tool-name.ts"
+  - "src/mcp-server-context.ts"
 ---
 
 > 覆盖：`loading` 三种模式（eager/dynamic/lazy）的语义与「允不允许用 / 什么时候进上下文」两个开关的分工、`carrierFor` 载体选择与 `native` 载体的注册契约、作用域语义（preset 行 vs `mcp_load`）、按需工具面、模式切换的生效语义。何时读：改加载模式、载体、按需工具注册或作用域语义时。
@@ -103,14 +104,22 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
 服务器也登记。四条要记住的事:
 
 1. **作用域取自调用方 ctx**:必须用 `agent.ctx`,不要用插件 root ctx(理由同上面 `native` 载体第 1 条),否则变成全局登记。
-2. **一个视图只登记一次**(`view.resources` 存着撤销函数):并行加载、主动注册的视图再被显式加载都不重复;`mcp_load` 的登记被拒时
-   撤掉这次加载的注册、释放认领、重抛,主动注册的登记被拒时撤掉刚注册的工具定义、不发布视图(只有一条 warn),两条路都不留半成品。
+2. **一个视图只登记一次**(`view.resources` 存着撤销函数):并行加载、主动注册的视图再被显式加载都不重复;资源登记在视图存入之前、
+   指令段(`publishInstructions`)在存入之后,两者都在「失败即整体回滚」的保护之内——`mcp_load` 撤掉视图、工具定义与资源登记、
+   释放认领、重抛;主动注册撤掉刚注册的工具定义与资源登记、不发布视图(各一条 warn);两条路都不留半成品。视图的清理只有
+   `disposeDefinitions` 与 `forgetView` 两个辅助函数,不要在调用点手写 `reverse + dispose + clear`。
 3. **撤销跟着 `releaseView` 走**:`mcp_unload`、Agent 销毁、连接丢失、切换加载方式都经它,先撤工具定义再撤资源登记。
 4. **请求走 `requestResource(view, request, signal)`**:与 `callUpstream` 共用 `liveConnectionFor`(首次连接、休眠唤醒同一套),
    再 `pool.requestResource`(见 [rules/connection-pool.md](connection-pool.md) 的「自动关闭」)。服务器未声明 `resources` 能力时
-   列举直接回空页、不联网,读取照发。失败抛 `MCP <method> on "<server>" failed: <原因>`,原因里与本行 `env`(stdio)或
-   `headers`(HTTP)的值相同的片段替换为 `[redacted]`,不附 cause;已取消时抛 abort。宿主没有 `mcpResources` 服务时跳过登记,
-   按需加载照常可用,不注册替代工具。
+   列举直接回空页、不联网,读取照发。失败——**包括读取触发的首连与休眠唤醒失败**(`liveConnectionFor` 也在脱敏的 try 之内)——
+   抛 `MCP <method> on "<server>" failed: <原因>`,原因里与本行 `env`(stdio)或 `headers`(HTTP)的值相同的片段替换为
+   `[redacted]`,不附 cause;已取消时抛 abort(取消按取消报告)。宿主没有 `mcpResources` 服务时跳过登记,按需加载照常可用,
+   不注册替代工具。
+
+**行的指令字节上限随每条连接走(D64):** `maxInstructionBytes` 是行配置的字段,不在 spec 里,所以从 spec 重建的连接配置必须由
+`withInstructionLimit`(规则只在 `src/mcp-server-context.ts` 一份)补回——`mcp_load`、主动注册的 `refresh`、`mcp_search` 建索引
+(`lazy-mcp.ts` 的 `resolveRowConfig`)与设置页 `refreshCatalog`(`mcp-remote.ts` 的 `rowDeclaration`)四处都经它,否则这些路径
+会回退宿主默认的 32 768 字节;不要在调用点手写 `{ ...config, maxInstructionBytes }`。
 
 - 被**禁用**的 composition 行完全不参与:工具不进目录,也不能 `mcp_load`。
 - `mcp_load` 走 **SDK 直连 + 调用方 agent 注册**:连接来自宿主级常驻池([rules/connection-pool.md](connection-pool.md)),工具注册落进 `agent.ctx.get('tools')`,

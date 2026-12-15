@@ -138,6 +138,7 @@ import {
   DEFAULT_MAX_INSTRUCTION_BYTES,
   instructionLimitOf,
   registerInstructionsSection,
+  withInstructionLimit,
   type SectionRegistry,
 } from './mcp-server-context.ts'
 import {
@@ -441,6 +442,22 @@ async function describeRow(ctx: Context, row: McpRow): Promise<McpSpec> {
   if (owner === undefined) throw new Error('mcp_load requires the mcpUiManager service')
   if (row.presetConfig !== undefined) return specFromEntryConfig(row.presetConfig as McpEntryConfig)
   return (await owner.describeMcp({ target: row.target, entryId: row.entryId })).spec
+}
+
+/**
+ * The connection config one loadable row resolves to, held to the instruction
+ * limit the row declares.
+ *
+ * The one construction behind every path that connects a row on demand — a
+ * load, the first connection of a proactive match, a search's indexing — so
+ * none of them lets a row that declares a limit be read under the default.
+ * @param ctx - scope the authoring owner is read through.
+ * @param row - the row to resolve.
+ * @returns the config to connect the row with.
+ */
+async function resolveRowConfig(ctx: Context, row: McpRow): Promise<McpEntryConfig> {
+  const declared = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), row.serverName)
+  return withInstructionLimit(declared, row.maxInstructionBytes)
 }
 
 /** The tool names one server published into an agent's scope (dynamic mode). */
@@ -1209,17 +1226,20 @@ export function registerMcpTools(
    * A failure is reported with the row's credentials removed. The text the SDK
    * puts in an error is the server's and the transport's — a gateway may
    * answer a refused request by echoing the headers it was sent — so every
-   * value the row hands its server is replaced before the message leaves. A
-   * cancellation is the caller's own and is reported as such, not as a server
-   * failure.
+   * value the row hands its server is replaced before the message leaves. The
+   * connection is inside that guard as much as the request: the first
+   * connection a read opens, and the wake of a sleeping server, fail with the
+   * transport's own text too, and a view the session no longer holds is
+   * refused in the same words, naming that reason. A cancellation is the
+   * caller's own and is reported as such, not as a server failure.
    * @param view - the session's view of one row.
    * @param request - the resource method and its parameters.
    * @param signal - the caller's cancellation signal.
    * @returns the protocol result as the server gave it.
    */
   const requestResource = async (view: LoadedView, request: McpResourceRequest, signal: AbortSignal): Promise<unknown> => {
-    const live = await liveConnectionFor(view)
     try {
+      const live = await liveConnectionFor(view)
       return await pool.requestResource(live, request, signal)
     } catch (error) {
       signal.throwIfAborted()
@@ -1258,21 +1278,42 @@ export function registerMcpTools(
   }
 
   /**
+   * Dispose a view's tool definitions, the last registered first, and forget
+   * them: the view then holds nothing registered, as a proxy view does.
+   * @param view - the view whose registrations go.
+   */
+  const disposeDefinitions = (view: LoadedView): void => {
+    for (const dispose of [...view.definitions.values()].reverse()) dispose()
+    view.definitions.clear()
+  }
+
+  /**
+   * Take one view out of its session's map, when it is the one stored there.
+   * A session left with no server is forgotten with its map.
+   * @param agentId - the session the view was stored for.
+   * @param serverName - the server it was stored under.
+   * @param view - the view to take back; a view another load has replaced stays.
+   */
+  const forgetView = (agentId: string, serverName: string, view: LoadedView): void => {
+    const perAgent = views.get(agentId)
+    if (perAgent?.get(serverName) !== view) return
+    perAgent.delete(serverName)
+    if (perAgent.size === 0) views.delete(agentId)
+  }
+
+  /**
    * Release one session's claim on one server: its own registrations first, then
    * the pool, which closes the connection only when no session holds it.
    */
   const releaseView = async (agentId: string, serverName: string): Promise<boolean> => {
-    const perAgent = views.get(agentId)
-    const view = perAgent?.get(serverName)
-    if (perAgent === undefined || view === undefined) return false
-    perAgent.delete(serverName)
-    if (perAgent.size === 0) views.delete(agentId)
+    const view = views.get(agentId)?.get(serverName)
+    if (view === undefined) return false
+    forgetView(agentId, serverName, view)
     // The instructions go with the view: the Harness tells the session that
     // they no longer apply, as it does when a mounted server goes away.
     view.instructions?.()
     delete view.instructions
-    for (const dispose of [...view.definitions.values()].reverse()) dispose()
-    view.definitions.clear()
+    disposeDefinitions(view)
     // The session's resource registration goes with its tools: the host's
     // shared resource tools leave a scope with the last server it holds.
     view.resources?.()
@@ -1449,7 +1490,7 @@ export function registerMcpTools(
     for (const row of inventoryRows) {
       if (disposed) return
       try {
-        const config = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), row.serverName)
+        const config = await resolveRowConfig(ctx, row)
         if (diagnoseRowConfig(config).length === 0) {
           rows.push(row)
           configs.set(row.key, config)
@@ -1705,24 +1746,34 @@ export function registerMcpTools(
       }
       // The server is the session's from the first step that shows its tools,
       // so the host's resource tools reach it in that step too: reading the
-      // specification can be what first connects the server. As with a load,
-      // registered before the view is published — a refusal undoes the
-      // registrations and leaves no view behind.
+      // specification can be what first connects the server. Registered before
+      // the view is published — a refusal undoes the registrations and leaves
+      // no view behind.
       try {
         registerResources(agent, view)
       } catch (error) {
-        for (const dispose of [...view.definitions.values()].reverse()) dispose()
-        view.definitions.clear()
+        disposeDefinitions(view)
         ctx.logger.warn(`mcp-manager: could not register the resources of "${serverName}" for a session: ${String(error)}`)
         continue
       }
       perAgent.set(serverName, view)
       agents.set(agent.id, agent)
-      // Tools and instructions reach the step together: the section is
-      // registered before the step's prompt is assembled, as the tools are
-      // before its tool list is fixed.
-      publishInstructions(view)
-      bindAgentScope(agent)
+      try {
+        // Tools and instructions reach the step together: the section is
+        // registered before the step's prompt is assembled, as the tools are
+        // before its tool list is fixed.
+        bindAgentScope(agent)
+        publishInstructions(view)
+      } catch (error) {
+        // Taken back whole, as a refused resource registration takes back the
+        // tools: nothing of this server stays with the session.
+        forgetView(agent.id, serverName, view)
+        view.resources?.()
+        delete view.resources
+        disposeDefinitions(view)
+        ctx.logger.warn(`mcp-manager: could not publish the instructions of "${serverName}" for a session: ${String(error)}`)
+        continue
+      }
     }
     return held
   }
@@ -2048,11 +2099,7 @@ export function registerMcpTools(
           `unknown or disabled MCP server "${serverName}" — load one of the MCP servers listed in your system prompt`,
         )
       }
-      const declared = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), serverName)
-      // A row that declares an instruction limit is held to it on demand too.
-      const config = row.maxInstructionBytes === undefined
-        ? declared
-        : { ...declared, maxInstructionBytes: row.maxInstructionBytes }
+      const config = await resolveRowConfig(ctx, row)
       // A row with an incomplete connection config cannot start, so the load
       // fails here with the actual reason instead of letting the client report
       // "connection failed". The settings page marks the same row as not
@@ -2183,8 +2230,7 @@ export function registerMcpTools(
       // registrations and claim instead of silently clobbering the winner.
       const won = viewsFor(agent.id).get(serverName)
       if (won !== undefined) {
-        for (const dispose of [...view.definitions.values()].reverse()) dispose()
-        view.definitions.clear()
+        disposeDefinitions(view)
         await pool.release(connection, claimId)
         const widening = narrowing === undefined ? widenToWhole(won) : widen(won, narrowing)
         if (widening) await reregister(agent.id, serverName, won)
@@ -2197,20 +2243,23 @@ export function registerMcpTools(
         )
       }
       // The server is the session's from here on, so the host's resource tools
-      // reach it through the session's own registration. Registered before the
-      // view is published: a refusal releases everything this load holds and
-      // leaves no view behind.
+      // reach it through the session's own registration, and the instructions
+      // section through the session's own prompt. Both are registered before
+      // the view is published, and a refusal of either releases everything this
+      // load holds — the view included — so none of it is left half-built.
       try {
         registerResources(agent, view)
+        viewsFor(agent.id).set(serverName, view)
+        bindAgentScope(agent)
+        publishInstructions(view)
       } catch (error) {
-        for (const dispose of [...view.definitions.values()].reverse()) dispose()
-        view.definitions.clear()
+        forgetView(agent.id, serverName, view)
+        view.resources?.()
+        delete view.resources
+        disposeDefinitions(view)
         await pool.release(connection, claimId)
         throw error
       }
-      viewsFor(agent.id).set(serverName, view)
-      bindAgentScope(agent)
-      publishInstructions(view)
       return reportLoad(view, serverName, { query, wanted, detail, page }, policy, () => toolNamesFor(tools, agent.ctx, serverName, external))
     },
   }))
@@ -2341,7 +2390,7 @@ export function registerMcpTools(
       const configs = new Map<string, McpEntryConfig>()
       for (const row of rows) {
         try {
-          const config = row.externalConfig ?? mcpEntryConfig(await describeRow(ctx, row), row.serverName)
+          const config = await resolveRowConfig(ctx, row)
           if (diagnoseRowConfig(config).length === 0) configs.set(row.key, config)
         } catch { /* unavailable declarations remain pending */ }
       }

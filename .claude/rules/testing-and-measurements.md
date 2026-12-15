@@ -20,16 +20,16 @@ paths:
 默认宿主位置为 `../../deepseek-harness`，可用 `DSH_HARNESS_ROOT` 指定其它 checkout。
 覆盖导入/启动、pending Host injection、分组与表达式禁用、旧代/子代理、manager-only 重载和清单隔离。
 
-`pnpm test` 现在是 **48 个 spec 文件 / 704 项**（各轮增量见下方快照）。早期合并进来的 UI 规范收敛一侧新增 `tests/client-css.spec.ts`
+`pnpm test` 现在是 **48 个 spec 文件 / 742 项**（各轮增量见下方快照）。早期合并进来的 UI 规范收敛一侧新增 `tests/client-css.spec.ts`
 （TSX↔CSS 类名双向、token/圆角/焦点环/字号成对）与 `tests/config-issues.spec.ts`（诊断文案进字典）；本轮新增
 `tests/mcp-pool.spec.ts`、`tests/fiber-publication.spec.ts`、
 `tests/mcp-gate.spec.ts` 的 6 项**挂载前拦截**用例（`update` 直接返回、`init` 从未调用、`fiber` 保持 undefined；
 非本插件的行与 `eager` 下立即还原；切回 `eager` 能撤销遮蔽并真正挂载）、全局平面的读取/拦截单测，以及
 **`tests/mcp-row-state.spec.ts`（`rowAllowed`：明确 `false` 压过 `suppressed` 兜底）与全局写入目标/行级只读的单测**。
-`pnpm run test:harness` 是 **7 个 harness spec / 27 项**（`zero-launch`（4 项）、`global-zero-launch`（**5 项**：
+`pnpm run test:harness` 是 **8 个 harness spec / 29 项**（`zero-launch`（4 项）、`global-zero-launch`（**5 项**：
 全局行在 `dynamic`/`lazy` 下不被 import、`eager` 下照常挂载、被 hold 的行能按需加载、组合已挂载的行由 late hold 接管、
 切回 `eager` 后连用户文件一起完好）、`on-demand-pool`（4 项）、`plugin-startup`（3 项）、`preset-compat`（6 项）、
-`global-authoring`（3 项）、`global-auto-enable`（2 项））。
+`global-authoring`（3 项）、`global-auto-enable`（2 项）、`resource-first`（2 项：真实 Loader 与作用域下主动注册的视图可先读规范））。
 **2026-10-16 快照(合并 + 全局行开关修复后，最终产物)**：`pnpm test` **19/204 通过**、`pnpm run test:harness` **6/25 通过**、
 `pnpm run typecheck` 与 `pnpm run build` 通过；产物 `lib/index.mjs` = `121B8C0A…`、`lib/client.js` = `E1B1051A…`。
 **2026-10-16 合并快照（UI 规范收敛 + 「MCP 优化」设置页，当前工作树）**：`pnpm test` **21/219 通过**、
@@ -97,3 +97,4 @@ GUI 里由模型决定的调用路径、`tools/list_changed` 跨会话 resync、
 **2026-12-11 Neon 代码审查后的修复（D61 补充）**：`mcp_load` 等待期（`pool.acquire` 与 `resolveAdapter`）被销毁时不再写目录、不再注册工具、认领释放恰好一次；自动刷新每台服务器十分钟内最多一次（三处自动写入共用一个 `remember` 辅助函数与 `McpCatalog.freshForAutoRefresh`，服务器声明过期优先，显式刷新 / 测试连接 / 清空不受限），页面保存后改为 `cached && recent` 才跳过（`ReadMcpToolsCacheResult` 加 `recent`）。先红后绿：销毁两项在无实现时 2 项失败（加载居然成功），实现后两个 spec 文件 125 项全过；窗口与 `recent` 相关的 6 项先失败（4 项缺方法、即用即停多写一次、页面不重读），实现后 4 个 spec 文件 153 项全过。最终 `pnpm run typecheck` 退出码 0、`pnpm test` **43 文件 / 616 项通过**、`pnpm run test:metadata` 2 项通过、`pnpm run build` 通过；产物 `lib/index.mjs` = `A3FCF559…`（293033 字节），`lib/client.js` = `F9BC82AA…`（248009 字节）。`pnpm run test:harness` 未跑（宿主 checkout 不存在），也没有在真实宿主实例或浏览器里跑过。明细见 [docs/testing.md](../../docs/testing.md) 的「Neon 代码审查后的修复」一节。
 **2026-12-11 Neon 定向复核后的绑定修复（D61 补充二）**：十分钟窗口内跳过写入时仍用 `McpCatalog.bind(key, config)` 把 rowKey 绑到那条记录（保存后的列举与 `restore` 写记录都不带 rowKey，不补绑定则 `list_changed` / 断连时的 `invalidate` 清不掉旧目录）。先红后绿：`pnpm vitest run tests/mcp-load.spec.ts -t "no load has bound"` 无实现时 2 失败 / 56 跳过（都 `expected 1 to be +0`），实现后该文件 58 项全过。最终 `pnpm run typecheck` 退出码 0、`pnpm test` **43 文件 / 618 项通过**、`pnpm run test:metadata` 2 项通过、`pnpm run build` 通过；产物 `lib/index.mjs` = `115A9DE9…`（293790 字节），`lib/client.js` 仍为 `F9BC82AA…`（248009 字节）。`pnpm run test:harness` 未跑（宿主 checkout 不存在），也没有在真实宿主实例或浏览器里跑过。明细见 [docs/testing.md](../../docs/testing.md) 的「绑定修复」一节。
 **2026-12-14 显式加载后查找和读取资源（D64 资源部分，工单 02）**：`pnpm run typecheck` 退出码 0、`pnpm test` **47 文件 / 681 项通过**（合并工单 01 之前的本分支读数）、`pnpm run test:metadata` 2 项通过、`pnpm run build` 通过（重跑逐字节一致）；产物 `lib/index.mjs` = `1923c6ca…`（310575 字节），`lib/client.js` = `580d085d…`（257177 字节；在工作树 `dsh-mcp-manager-wt-02` 里构建，类名哈希与 `\0dsh-css:` 区段路径随构建目录变化，不是主 checkout 的规范产物）。新增 `tests/mcp-resources.spec.ts` 17 项，`tests/mcp-pool.spec.ts` 增「resource requests」3 项。先红后绿：`src/` 回到基线时新测试 18 失败 / 56 通过。`pnpm run test:harness` 没进入测试（无宿主 checkout，配置加载即报错、退出码 1），真实宿主实例里对照 `eager` 的端到端未跑。合并工单 01（`ec49c53`）后复跑：`pnpm test` **48 文件 / 704 项通过**，`lib/index.mjs` = `827689d9…`（316023 字节），`lib/client.js` 仍为 `580d085d…`。明细见 [docs/testing.md](../../docs/testing.md) 的 D64 一节。
+**2026-12-15 代码审查后的五条修复（D64 补充）**：`pnpm run typecheck` 退出码 0、`pnpm test` **48 文件 / 742 项通过**（在 `9173bc8` 的 736 项上新增 6 项：`tests/mcp-proactive-runtime.spec.ts` 增至 97 项——首连失败的资源读取不带走本行凭据、主动注册路径按行的 `maxInstructionBytes` 拒绝首连、指令段注册被拒时主动注册不留视图；`tests/mcp-resources.spec.ts` 增至 18 项——指令段注册被拒时 `mcp_load` 报错、无视图、无资源登记、claim 已释放；`tests/mcp-instructions.spec.ts` 增至 26 项——`mcp_search` 冷索引按行的上限拒绝；`tests/mcp-probe.spec.ts` 增至 19 项——设置页刷新按行的上限拒绝）、`pnpm run test:metadata` 2 项通过、`pnpm run build` 通过；产物 `lib/index.mjs` = `5ae2b9e5…`（324558 字节），`lib/client.js` 未改、仍为 `580d085d…`（在工作树里重建只得到类名哈希与 `\0dsh-css:` 区段路径的噪声，已恢复为集成分支提交的那一份）。六项新测试都先红后绿（在未修复的 `src/` 上各自失败）。`pnpm run test:harness` 未跑（无宿主 checkout）；没有在真实 Harness 实例或浏览器里跑过。
