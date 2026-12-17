@@ -388,7 +388,7 @@ describe('recorded listing', () => {
     expect(pool.listingOf(identity)).toBeUndefined()
     const connection = await pool.acquire(identity, stdio())
     pool.claim(identity, connection, 'session-a')
-    expect(pool.listingOf(identity)).toEqual({ count: 1, truncated: false })
+    expect(pool.listingOf(identity)).toMatchObject({ count: 1, truncated: false })
     // A row whose config changed since is not that connection's to answer.
     expect(pool.listingOf(key(connectionFingerprint(stdio({ args: ['other.mjs'] }))))).toBeUndefined()
     await pool.release(connection, 'session-a')
@@ -398,20 +398,28 @@ describe('recorded listing', () => {
   })
 
   it('follows a tool list the server changed, and stops answering once the connection is lost', async () => {
-    const pool = createMcpConnectionPool({
-      open: async () => ({ client: client(), tools: [{ name: 'one' }], truncated: true }),
-      relist: async () => ({ tools: [{ name: 'one' }, { name: 'two' }], truncated: false }),
-      onToolsChanged: () => {},
-      onConnectionLost: () => {},
-      warn: () => {},
-    })
-    const identity = key(connectionFingerprint(stdio()))
-    const connection = await pool.acquire(identity, stdio())
-    expect(pool.listingOf(identity)).toEqual({ count: 1, truncated: true })
-    await connection.client.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
-    expect(pool.listingOf(identity)).toEqual({ count: 2, truncated: false })
-    connection.client.onclose?.()
-    expect(pool.listingOf(identity)).toBeUndefined()
+    let clock = 1_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const pool = createMcpConnectionPool({
+        open: async () => ({ client: client(), tools: [{ name: 'one' }], truncated: true }),
+        relist: async () => ({ tools: [{ name: 'one' }, { name: 'two' }], truncated: false }),
+        onToolsChanged: () => {},
+        onConnectionLost: () => {},
+        warn: () => {},
+      })
+      const identity = key(connectionFingerprint(stdio()))
+      const connection = await pool.acquire(identity, stdio())
+      // The listing carries when the connection read it.
+      expect(pool.listingOf(identity)).toEqual({ count: 1, truncated: true, listedAt: 1_000 })
+      clock = 2_000
+      await connection.client.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
+      expect(pool.listingOf(identity)).toEqual({ count: 2, truncated: false, listedAt: 2_000 })
+      connection.client.onclose?.()
+      expect(pool.listingOf(identity)).toBeUndefined()
+    } finally {
+      now.mockRestore()
+    }
   })
 })
 

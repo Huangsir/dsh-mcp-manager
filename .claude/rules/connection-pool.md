@@ -87,15 +87,13 @@ transport / serverName / command / args / env / cwd / url / headers 的 SHA-256 
 - **重启进行中最后一条 claim 被释放**(会话在服务器启动期间卸载,2026-12-11,D61):`release` 只给这次打开标上
   `reclaim` 并**立即返回**,不等打开(等就死锁);打开返回后若没有新的 `claimId` 认领,当场关闭并返回一条已关闭的连接,
   所以常驻策略下也不会留下一个没人用的进程。并发的新 claim 无论先后都不会被误关;打开失败不污染旧的 `claims`。
-- **重启后的同步(2026-12-11,D61)**:插件经 `pool.acquire` 启动服务器的三处(`callUpstream`、`ensureConnected`、
-  `mcp_load` 新建视图)拿到连接后都调 `lazy-mcp.ts` 的 `followReplacedConnection(live, epoch)`。它按新连接继承的
-  **同一个 `claims` Set** 找出仍指向被替代旧连接的会话视图,用 `acquire` **之前**读到的 `catalog.epoch` 把启动时读到的
-  列表写进目录一次,再逐个视图**先换连接指针、后**按「首次连接」的规则校对(说法没变的保留注册、变了的替换、服务器
-  已不提供的撤掉;整台加载的补登记新增的工具,窄加载的不扩大)。不多连一次,不二次 `tools/list`;目录的 SQLite 落盘
-  仍是异步的。`followReplacedConnection` 在 `disposed` 或 `live.closed` 时直接返回,不碰任何视图或目录。连接被替换过的
+- **重启后的同步(2026-12-11,D61；写入时机由 D65 修订)**：连接池在实际列举成功后交回清单一次，共享或复用连接的会话不重复写入。
+  `followReplacedConnection(live)` 按新连接继承的 **同一个 `claims` Set** 找到会话视图，逐个**先换连接指针、后**校对。
+  说法没变的保留注册、变了的替换、服务器已不提供的撤掉。整台加载的补登记新增工具，窄加载的范围照原样。
+  SQLite 落盘仍是异步的。注册已销毁或 `live.closed` 时直接返回。连接被替换过的
   调用(`live !== held`)按**调用前**的 `asked` 判定,不会被先返回的那笔并发调用收窄后的结果误拒。
-  已加载但休眠的视图上再 `mcp_load`(翻页、加宽)不唤醒服务器,所以不触发这次同步。这次写目录受**自动刷新上限**约束:
-  同一台服务器十分钟内已经写过就跳过(见 `context-budget.md` 的「记录什么时候写」与 D61),跳过时仍把 rowKey 绑到那条记录,会话照常同步到新连接。
+  已加载但休眠的视图上再 `mcp_load`(翻页、加宽)不唤醒服务器,所以不触发这次同步。十分钟内相同且有效的记录可跳过重复写入，
+  跳过时仍绑定行键，会话照常同步。读前记录目录代次，清空发生在等待期间时保留清空结果。
 - **策略是活的**:`ConnectionOpener.lifecycle?(key, config)` 在 `settle` 里被调,`index.ts` 把它接到
   `readSettings().lifecycle`,所以提交设置不需要重建注册;`commit()` 末尾调 `pool.reconcilePolicies()`,已打开的连接
   立刻按新策略重算(常驻 → 空闲超时,老连接也开始计时)。

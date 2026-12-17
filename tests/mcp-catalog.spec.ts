@@ -55,6 +55,14 @@ describe('durable MCP catalogue', () => {
     catalog.remember(remote, { ...record, ttlMs: 500 }, undefined, 1000)
     expect(catalog.peek(remote, 1500)).toBeDefined()
     expect(catalog.peek(remote, 1501)).toBeUndefined()
+    // A stale record is still the latest discovery: a reader reporting what
+    // the server last published finds it, where one deciding whether the tools
+    // may be served again (peek, above) does not.
+    expect(catalog.recorded({ ...remote, url: 'http://localhost:9999/other' } as typeof remote)).toBeUndefined()
+    expect(catalog.recorded(remote)).toMatchObject({ tools: record.tools, serverTtlMs: 500 })
+    // Neither look bound the remote record: it still reports under its own
+    // fallback label, as the local one does.
+    expect(catalog.stats().map(stat => stat.key)).toEqual(['local:local', 'server:cloud'])
   })
 
   it('restores both local and HTTP directories with original timestamps and schemas', async () => {

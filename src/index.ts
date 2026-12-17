@@ -222,7 +222,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // registered under the old one cannot stay — but nothing else in the settings
   // does, and the pool itself is closed only when this plugin unloads.
   /** What a live connection does when the server announces a new tool list. */
-  let changed: (connection: PooledConnection) => void = () => {}
+  let changed: (connection: PooledConnection, error?: unknown) => void = () => {}
   /** What a live connection does when its transport ends without us closing it. */
   let lost: (connection: PooledConnection) => void = () => {}
   const pool = createMcpConnectionPool({
@@ -240,7 +240,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     // The registration that owns the current mode answers these; it exists before
     // any session can load a server, because a connection is only opened by
     // `mcp_load`.
-    onToolsChanged: connection => { changed(connection) },
+    onToolsChanged: (connection, error) => { changed(connection, error) },
     // A crashed server has to stop being offered: the pool has already dropped
     // the connection, and the registration withdraws the tools pointing at it.
     onConnectionLost: connection => { lost(connection) },
@@ -260,7 +260,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     // where every later registration generation still finds them.
     const registration = registerMcpTools(ctx, next, gate, readers, pool, external, catalog)
     active.current = registration
-    changed = connection => { registration.toolsChanged(connection) }
+    changed = registration.toolsChanged
     lost = connection => { registration.connectionLost(connection) }
     return registration
   }

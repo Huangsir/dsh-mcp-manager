@@ -6,7 +6,7 @@ import type { McpEntryConfig } from '../src/mcp-config.ts'
 import { MCP_CLIENT_MODULE } from '../src/mcp-authoring.ts'
 import type { McpLifecyclePolicy } from '../src/mcp-lifecycle.ts'
 import { createMcpConnectionPool, type PooledConnection, type PoolKey } from '../src/mcp-pool.ts'
-import { connectLazy, connectLazyWithin } from '../src/lazy-mcp.ts'
+import { connectLazy, connectLazyWithin, listAllTools } from '../src/lazy-mcp.ts'
 import { NO_TOOL_FILTER, parseMcpToolFilter } from '../src/mcp-tool-filter.ts'
 import { parseMcpOptimizeFlags } from '../src/mcp-optimize.ts'
 
@@ -21,6 +21,7 @@ const sdk = vi.hoisted(() => ({
   pages: new Map<string, { tools: unknown[]; nextCursor?: string; ttlMs?: number }>(),
   clients: [] as {
     closed: number
+    listTools(params?: { cursor?: string }): Promise<{ tools: unknown[]; nextCursor?: string; ttlMs?: number }>
     fallbackNotificationHandler?: (notification: { method?: string }) => Promise<void>
     onclose?: () => void
     calls: { name: string; arguments: Record<string, unknown> }[]
@@ -177,7 +178,7 @@ function harness(options: {
   }
   const catalog = options.catalog ?? new McpCatalog<LazyTool>()
   /** Set once the registration exists: the pool's change reports reach it here. */
-  let changed: (connection: PooledConnection) => void = () => {}
+  let changed: (connection: PooledConnection, error?: unknown) => void = () => {}
   /** Set once the registration exists: a lost transport reaches it here too. */
   let lost: (connection: PooledConnection) => void = () => {}
   const gate = {
@@ -194,8 +195,9 @@ function harness(options: {
   // pool it drives.
   const pool = createMcpConnectionPool({
     open: config => connectLazy(config),
+    relist: client => listAllTools(client),
     lifecycle: options.lifecycle,
-    onToolsChanged: connection => { changed(connection) },
+    onToolsChanged: (connection, error) => { changed(connection, error) },
     onConnectionLost: connection => { lost(connection) },
     warn: () => {},
   })
@@ -215,7 +217,7 @@ function harness(options: {
     undefined,
     catalog,
   )
-  changed = connection => { registration.toolsChanged(connection) }
+  changed = registration.toolsChanged
   lost = connection => { registration.connectionLost(connection) }
   /**
    * Run one on-demand tool as one session. Two sessions of one harness share
@@ -936,26 +938,30 @@ describe('stdio auto-close through the on-demand tools', () => {
     expect(sdk.clients).toHaveLength(3)
   })
 
-  it('writes one server\'s tools down once in ten minutes while its process restarts for every call', async () => {
+  it('records a changed listing on restart and skips an identical one inside ten minutes', async () => {
     setToolPages([tools('a')])
     const h = harness({ mode: 'lazy', lifecycle: () => ({ mode: 'per-call', idleTimeoutSec: 60 }) })
     await h.run('mcp_load', { server: 'alpha' })
     await vi.advanceTimersByTimeAsync(1)
     const written = h.catalog.get('global:alpha')?.fetchedAt
     expect(written).toBeDefined()
-    // The process is stopped and started again for this call, and the server
-    // publishes something new — but the record was written a moment ago.
+    // The process restarts for this call and publishes a new tool inside the window.
     setToolPages([tools('a', 'b')])
     expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
-    expect(h.catalog.get('global:alpha')?.fetchedAt).toBe(written)
-    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a'])
-    // The session itself follows the server that runs now, all the same.
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sdk.clients[1]?.closed).toBe(1)
+    const updated = h.catalog.get('global:alpha')?.fetchedAt
+    expect(updated).toBeGreaterThan(written!)
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'b'])
+
     expect(await h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} })).toMatchObject({ text: 'called b' })
+    expect(sdk.clients).toHaveLength(3)
+    expect(h.catalog.get('global:alpha')?.fetchedAt).toBe(updated)
 
     // Ten minutes on, the next restart's listing is written down again.
     await vi.advanceTimersByTimeAsync(600_000)
     expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
-    expect(h.catalog.get('global:alpha')?.fetchedAt).toBeGreaterThan(written!)
+    expect(h.catalog.get('global:alpha')?.fetchedAt).toBeGreaterThan(updated!)
     expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['a', 'b'])
   })
 
@@ -1047,27 +1053,53 @@ describe('stdio auto-close through the on-demand tools', () => {
 })
 
 describe('tools/list_changed', () => {
-  it('invalidates the catalogue entry for the server that changed', async () => {
+  it('records the re-read listing and keeps it after the connection closes', async () => {
     setToolPages([tools('a')])
     const h = harness({})
     await h.run('mcp_load', { server: 'alpha' })
-    expect(h.catalog.size).toBe(1)
+    setToolPages([tools('a'), tools('b')])
     await sdk.clients[0]?.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
-    expect(h.catalog.size).toBe(0)
+    await h.run('mcp_unload', { server: 'alpha' })
+    expect(sdk.clients[0]?.closed).toBe(1)
+    expect(h.catalog.recorded(alphaConfig)?.tools.map(tool => tool.name)).toEqual(['a', 'b'])
   })
 
-  it('invalidates a recent record that no load has bound to its row yet', async () => {
+  it('updates a record written while the connection was open without a row binding', async () => {
     setToolPages([tools('a')])
-    // What the settings page's own listing (or a restored catalogue) wrote: the
-    // record is there, but no row key points at it.
     const h = harness({})
-    h.catalog.remember(alphaConfig, { tools: [{ name: 'old' }], truncated: false })
     await h.run('mcp_load', { server: 'alpha' })
-    // Inside the automatic-refresh window the load leaves the record alone ...
-    expect(h.catalog.size).toBe(1)
+    h.catalog.clear()
+    h.catalog.remember(alphaConfig, { tools: [{ name: 'b' }], truncated: false })
+    setToolPages([tools('b', 'c')])
     await sdk.clients[0]?.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
-    // ... and the binding it did make is what lets the change clear it.
+    expect(h.catalog.get('global:alpha')?.tools.map(tool => tool.name)).toEqual(['b', 'c'])
+  })
+
+  it('does not write a re-list back to a catalogue cleared during that read', async () => {
+    setToolPages([tools('a')])
+    const h = harness({})
+    await h.run('mcp_load', { server: 'alpha' })
+    const client = sdk.clients[0]!
+    vi.spyOn(client, 'listTools').mockImplementationOnce(async () => {
+      h.catalog.clear()
+      return { tools: tools('b') }
+    })
+
+    await client.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
     expect(h.catalog.size).toBe(0)
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'b', arguments: {} })).toMatchObject({ text: 'called b' })
+  })
+
+  it('invalidates the old catalogue listing when the re-list fails', async () => {
+    setToolPages([tools('a')])
+    const h = harness({})
+    await h.run('mcp_load', { server: 'alpha' })
+    const client = sdk.clients[0]!
+    vi.spyOn(client, 'listTools').mockRejectedValueOnce(new Error('listing unavailable'))
+
+    await client.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
+    expect(h.catalog.size).toBe(0)
+    expect(await h.run('mcp_call', { server: 'alpha', tool: 'a', arguments: {} })).toMatchObject({ text: 'called a' })
   })
 
   it('ignores a notification it does not own', async () => {

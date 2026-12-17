@@ -184,13 +184,20 @@ export class McpManager extends TypertRemoteService {
   }
 
   /**
-   * How many tools one roster row's server published, as the Host already holds
-   * it: the latest discovery recording for that exact row and config, else the
-   * listing a session's live connection carries.
+   * How many tools one roster row's server published, as the Host already
+   * holds it: of the latest discovery recording for that exact row and config
+   * (expired or not) and the listing a session's live connection carries, the
+   * one that read its listing later answers (D65). The same millisecond is the
+   * same discovery, and goes to the recording.
    *
-   * The recording wins because it is the newer of the two after a refresh: a
-   * live connection still reports what it read when the session loaded it, and
-   * the row must show what the server publishes now.
+   * A recording outranks the connection when a session loaded the server
+   * before a refresh recorded it: the row must show what the server publishes
+   * now, not what that connection read back then. A server that declares
+   * `ttlMs: 0` expires its recording at once, so that a later request does not
+   * serve those tools again; the count is not a later request.
+   * The connection can have read later than the recording, for example when
+   * the catalogue was cleared while a listing was in progress. Reuse keeps
+   * the connection's own reading time.
    *
    * Nothing here connects. A row neither source has recorded answers
    * undefined, and the page says it has not read the count rather than
@@ -201,9 +208,11 @@ export class McpManager extends TypertRemoteService {
   private recordedListing(row: RosterRowAddress): McpRosterToolCount | undefined {
     const config = rowEntryConfig(row.config, row.serverName)
     if (config === undefined) return undefined
-    const remembered = this.catalog.peek(config)
-    if (remembered !== undefined) return { count: remembered.tools.length, truncated: remembered.truncated }
-    return this.pool?.listingOf({ rowKey: row.key, serverName: row.serverName, fingerprint: connectionFingerprint(config) })
+    const remembered = this.catalog.recorded(config)
+    const listing = this.pool?.listingOf({ rowKey: row.key, serverName: row.serverName, fingerprint: connectionFingerprint(config) })
+    if (listing === undefined) return remembered === undefined ? undefined : { count: remembered.tools.length, truncated: remembered.truncated }
+    if (remembered !== undefined && remembered.fetchedAt >= listing.listedAt) return { count: remembered.tools.length, truncated: remembered.truncated }
+    return { count: listing.count, truncated: listing.truncated }
   }
 
   /**

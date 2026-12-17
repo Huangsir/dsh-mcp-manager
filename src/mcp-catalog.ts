@@ -170,8 +170,22 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
    * nothing a later `get`, `invalidate` or `stats` would answer.
    */
   peek(config: McpEntryConfig, now = Date.now()): McpCatalogEntry<T> | undefined {
-    const entry = this.records.get(catalogIdentity(config))?.entry
+    const entry = this.recorded(config)
     return entry === undefined || this.expired(entry, now) ? undefined : entry
+  }
+
+  /**
+   * The latest record for one exact config, for a reader that only looks.
+   *
+   * Unlike {@link peek}, a record the server's TTL has expired is answered
+   * all the same: expiry says the tools may not be served again, not that the
+   * discovery never happened. A server that declares `ttlMs: 0` expires every
+   * recording the moment it is written, and a reader reporting the last
+   * discovery (the roster's tool count) must still find it. Binds no row key,
+   * as `peek` does not.
+   */
+  recorded(config: McpEntryConfig): McpCatalogEntry<T> | undefined {
+    return this.records.get(catalogIdentity(config))?.entry
   }
 
   /** Whether a previously discovered server should be refreshed on the next search. */

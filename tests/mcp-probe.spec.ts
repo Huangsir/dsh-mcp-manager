@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { McpCatalog } from '../src/mcp-catalog.ts'
 import { databaseCatalogStorage } from '../src/mcp-catalog-store.ts'
 import { mcpEntryConfig } from '../src/mcp-config.ts'
+import type { McpEntryConfig } from '../src/mcp-config.ts'
 import { connectionFingerprint, createMcpConnectionPool } from '../src/mcp-pool.ts'
 import type { LazyTool } from '../src/mcp-carrier.ts'
 import { McpManager } from '../src/index.ts'
@@ -226,12 +227,28 @@ describe('explicit server catalogue refresh', () => {
 })
 
 describe('tool counts on the roster', () => {
+  /**
+   * The clock both sources are compared by (D65): a recording carries when it
+   * was written, a live connection when it read its list, and a test moves the
+   * clock between two readings to say which of them came later.
+   */
+  let clock = 1_000
+  let now: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    clock = 1_000
+    now = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  })
+  afterEach(() => { now.mockRestore() })
   const config = mcpEntryConfig({ type: 'stdio', command: 'do-not-run' }, 'local')
-  /** A host whose only row is one global stdio row, declared by the Loader. */
-  function host(catalog: McpCatalog<LazyTool>, pool?: ReturnType<typeof createMcpConnectionPool>) {
+  /** A host whose only row is one global row, declared by the Loader. */
+  function host(
+    catalog: McpCatalog<LazyTool>,
+    pool?: ReturnType<typeof createMcpConnectionPool>,
+    row: { id: string; config: McpEntryConfig } = { id: 'local', config },
+  ) {
     const ctx = new Context(); contexts.push(ctx)
     ctx.provide('loader', {
-      entries: () => [{ id: 'include:local', disabled: false, options: { id: 'include:local', name: '@deepseek-ai/dsh-mcp-client', config } }],
+      entries: () => [{ id: `include:${row.id}`, disabled: false, options: { id: `include:${row.id}`, name: '@deepseek-ai/dsh-mcp-client', config: row.config } }],
     } as never)
     const gate = { reconcile: async () => {}, suppressedEntryIds: () => [], globalRows: () => [] }
     return new McpManager(ctx, gate as never, () => [], {} as never, () => 'dynamic', catalog as never, pool)
@@ -268,11 +285,97 @@ describe('tool counts on the roster', () => {
     expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 3, truncated: false })
     // A later discovery outranks it: the row shows what the server publishes
     // now, not what the session read when it loaded.
+    clock = 2_000
     catalog.remember(config, { tools: [{ name: 'saved' }], truncated: false })
     expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 1, truncated: false })
     await pool.release(connection, 'session-a')
     expect((await host(catalog, pool).listMcps({})).entries[0]?.toolCount).toEqual({ count: 1, truncated: false })
     expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('answers from the newest recording even when the server declares it stale at once', async () => {
+    // An HTTP server that sends `ttlMs: 0` expires every recording the moment
+    // it is written, so nothing serves those tools again. The count is another
+    // matter: it reports the last discovery, which is newer than what a
+    // session's connection read when it loaded the server (D55).
+    const remote = mcpEntryConfig({ type: 'http', url: 'http://localhost:1234/mcp' }, 'remote')
+    const catalog = new McpCatalog<LazyTool>()
+    const pool = createMcpConnectionPool({
+      open: async () => ({
+        client: { listTools: async () => ({ tools: [] }), callTool: async () => ({}), close: async () => {} },
+        tools: Array.from({ length: 8 }, (_, index) => ({ name: `live-${index}` })),
+        truncated: false,
+      }),
+      onToolsChanged: () => {},
+      onConnectionLost: () => {},
+      warn: () => {},
+    })
+    const row = { id: 'remote', config: remote }
+    const identity = { rowKey: 'global:remote', serverName: 'remote', fingerprint: connectionFingerprint(remote) }
+    const connection = await pool.acquire(identity, remote)
+    pool.claim(identity, connection, 'session-a')
+    expect((await host(catalog, pool, row).listMcps({})).entries[0]?.toolCount).toEqual({ count: 8, truncated: false })
+    clock = 2_000
+    catalog.remember(remote, { tools: Array.from({ length: 11 }, (_, index) => ({ name: `saved-${index}` })), truncated: false, ttlMs: 0 })
+    expect((await host(catalog, pool, row).listMcps({})).entries[0]?.toolCount).toEqual({ count: 11, truncated: false })
+  })
+
+  it('answers from the live connection when it re-read a newer list than a stale-at-once recording', async () => {
+    // The catalogue was cleared while a session's connection stayed open, and
+    // the settings page then listed the server: 11 tools, `ttlMs: 0`, no row
+    // key bound. The server grows to 12 and says so; the pool re-reads first
+    // and only then reports the change, which finds no binding to invalidate.
+    const remote = mcpEntryConfig({ type: 'http', url: 'http://localhost:1234/mcp' }, 'remote')
+    const catalog = new McpCatalog<LazyTool>()
+    const pool = createMcpConnectionPool({
+      open: async () => ({
+        client: {
+          listTools: async () => ({ tools: Array.from({ length: 12 }, (_, index) => ({ name: `live-${index}` })) }),
+          callTool: async () => ({}), close: async () => {},
+        },
+        tools: Array.from({ length: 8 }, (_, index) => ({ name: `live-${index}` })),
+        truncated: false,
+      }),
+      onToolsChanged: () => {},
+      onConnectionLost: () => {},
+      warn: () => {},
+    })
+    const row = { id: 'remote', config: remote }
+    const identity = { rowKey: 'global:remote', serverName: 'remote', fingerprint: connectionFingerprint(remote) }
+    const connection = await pool.acquire(identity, remote)
+    pool.claim(identity, connection, 'session-a')
+    clock = 2_000
+    catalog.remember(remote, { tools: Array.from({ length: 11 }, (_, index) => ({ name: `saved-${index}` })), truncated: false, ttlMs: 0 })
+    clock = 3_000
+    await connection.client.fallbackNotificationHandler?.({ method: 'notifications/tools/list_changed' })
+    expect(connection.tools).toHaveLength(12)
+    expect((await host(catalog, pool, row).listMcps({})).entries[0]?.toolCount).toEqual({ count: 12, truncated: false })
+  })
+
+  it('answers from the live connection once a recording older than its listing has expired', async () => {
+    // A recording can be older than what a session's connection read: one
+    // still inside the ten-minute window is only bound, not rewritten, when
+    // the server is loaded (D61). This one, eight tools and already expired
+    // before the connection opened, is older than the eleven the connection
+    // reads now, so the count follows the connection.
+    const remote = mcpEntryConfig({ type: 'http', url: 'http://localhost:1234/mcp' }, 'remote')
+    const catalog = new McpCatalog<LazyTool>()
+    catalog.remember(remote, { tools: Array.from({ length: 8 }, (_, index) => ({ name: `saved-${index}` })), truncated: false, ttlMs: 500 }, undefined, Date.now() - 1_000)
+    const pool = createMcpConnectionPool({
+      open: async () => ({
+        client: { listTools: async () => ({ tools: [] }), callTool: async () => ({}), close: async () => {} },
+        tools: Array.from({ length: 11 }, (_, index) => ({ name: `live-${index}` })),
+        truncated: false,
+      }),
+      onToolsChanged: () => {},
+      onConnectionLost: () => {},
+      warn: () => {},
+    })
+    const row = { id: 'remote', config: remote }
+    const identity = { rowKey: 'global:remote', serverName: 'remote', fingerprint: connectionFingerprint(remote) }
+    const connection = await pool.acquire(identity, remote)
+    pool.claim(identity, connection, 'session-a')
+    expect((await host(catalog, pool, row).listMcps({})).entries[0]?.toolCount).toEqual({ count: 11, truncated: false })
   })
 
   it('reports no count for a row neither source recorded, and for one with no usable config', async () => {

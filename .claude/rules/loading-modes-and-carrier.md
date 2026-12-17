@@ -61,7 +61,7 @@ harness 自己的 `createMcpToolDefinition`(`@deepseek-ai/dsh-mcp-client` 的公
    工具列表只在服务器真的改动处变化,前缀不会因为无关工具重建而失效。任一注册失败要把本次新增的全部撤销再抛,
    与 mcp-client 的「整代或零代」一致。
 3. **`tools/list_changed` 要重新同步**:SDK 没有该通知的专用 handler,它走 `client.fallbackNotificationHandler`
-   (现在由池装在连接上)。重新列目录后,对**每个持有该连接的会话视图**按**加载时那套规则**重算可见集合,再换一代注册
+   (现在由池装在连接上)。重读成功后更新目录（D65），并对**每个持有该连接的会话视图**按**加载时那套规则**重算可见集合,再换一代注册
    (`resyncView`):工具目录是连接级的,可见集合是会话级的。
 4. **定义不持有连接,持有的是调用回调。** `nativeDefinitions(ctx, adapter, serverName, visible, invoke)` 收
    `McpToolInvoker`,每个定义的 `call` 都转发给它(`invoke(tool.name, args, { signal })`)。连接会被按行的自动关闭策略

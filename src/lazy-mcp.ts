@@ -70,7 +70,7 @@
  *   model asks for by name.
  * - **Discovery is remembered.** {@link McpCatalog} keeps what each server
  *   published, so `mcp_search` can answer without starting a process and a
- *   `tools/list_changed` invalidates exactly the server that changed.
+ *   `tools/list_changed` refreshes the record for the server that changed.
  *
  * ## Proactive registration
  *
@@ -92,13 +92,14 @@
  * @module dsh-mcp-manager/lazy-mcp
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type { McpToolDefinitionOptions } from '@deepseek-ai/dsh-mcp-client'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
 import { MCP_CLIENT_MODULE } from './mcp-authoring.ts'
-import { McpCatalog } from './mcp-catalog.ts'
+import { McpCatalog, type McpCatalogRecord } from './mcp-catalog.ts'
 import {
   annotationSummary,
   applyAnnotationPolicy,
@@ -693,8 +694,9 @@ export interface McpToolRegistration {
    * Apply a pooled server's new tool list to every session that claimed it.
    * The pool calls this after re-listing a connection.
    * @param connection - the connection whose tools changed.
+   * @param error - the failure when the new listing could not be read.
    */
-  toolsChanged(connection: PooledConnection): void
+  toolsChanged(connection: PooledConnection, error?: unknown): void
   /**
    * Withdraw every session's view of a pooled connection whose transport ended
    * on its own. The tools of that connection cannot answer any more, and the
@@ -885,13 +887,10 @@ export function registerMcpTools(
   const ensureConnected = async (view: LoadedView): Promise<PooledConnection> => {
     if (view.connection !== undefined) return view.connection
     view.connecting ??= (async (): Promise<PooledConnection> => {
-      // Read before the connection is asked for: a catalogue cleared while
-      // the server starts must not have this discovery written back into it.
-      const epoch = catalog.epoch
       // Claimed inside the acquire itself, under a token unique to this
       // connection: no release of an older claim can land between the two.
       const claimId = `${view.agentId}\u0000${(claimSerial += 1)}`
-      const live = await pool.acquire(view.poolKey, view.config, claimId)
+      const live = await acquireConnection(view.poolKey, view.config, claimId)
       // The pool refuses a connection that is closed by the time it answers.
       // This covers one that closed on the way back to a slower caller.
       if (live.closed) {
@@ -900,7 +899,7 @@ export function registerMcpTools(
       }
       // Before this view is checked on: the sessions on the connection this
       // one replaced follow the server whether or not this one is still theirs.
-      const replaced = followReplacedConnection(live, epoch)
+      followReplacedConnection(live)
       // The session may have unloaded the view while the server was starting.
       if (disposed || views.get(view.agentId)?.get(view.serverName) !== view) {
         await pool.release(live, claimId)
@@ -911,15 +910,6 @@ export function registerMcpTools(
       // The server is loaded for this session from here on, so its
       // instructions are the session's to see, whatever built the view.
       publishInstructions(view)
-      // A replaced connection already wrote the listing for every view that
-      // shares its claim set, this one included.
-      if (!replaced) {
-        remember(view.rowKey, {
-          tools: live.tools,
-          truncated: live.truncated,
-          ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
-        }, view.config, epoch, live.instructions)
-      }
       // Everything from here to the return is synchronous: nothing can widen
       // or unload the view in between.
       reconcileLiveListing(view, live)
@@ -1046,21 +1036,15 @@ export function registerMcpTools(
    * claim set. The sessions that shared the stopped connection share that set,
    * so they are found by it — and the listing the new connection read at
    * startup is the server's current one for all of them, whether or not it
-   * was their call that started it. The catalogue is written once for them
-   * all, under the epoch read before the connection was requested, so a
-   * catalogue cleared while the server was starting stays empty. Each view is
+   * was their call that started it. The pool reports that read once, before
+   * any session picks up the new connection. Each view is
    * moved before it is brought in line: a registration its registry refuses
    * is then counted against the connection that is running, and what the
    * server announces on that connection later on reaches the session.
    * @param live - the connection just acquired.
-   * @param epoch - the catalogue epoch read before `live` was asked for.
-   * @returns whether a view was moved, which is also whether the catalogue
-   *   was written for the view that acquired the connection.
    */
-  const followReplacedConnection = (live: PooledConnection, epoch: number): boolean => {
-    // A registration that is disposed, or a connection that is already
-    // closed, has nothing to say to a view or to the catalogue.
-    if (disposed || live.closed) return false
+  const followReplacedConnection = (live: PooledConnection): void => {
+    if (disposed || live.closed) return
     const replaced: LoadedView[] = []
     for (const perAgent of views.values()) {
       for (const holder of perAgent.values()) {
@@ -1069,20 +1053,10 @@ export function registerMcpTools(
         }
       }
     }
-    if (replaced.length === 0) return false
-    // One claim set belongs to one row and one connection config, so every
-    // view that shares it stands for one and the same discovery.
-    const head = replaced[0]!
-    remember(head.rowKey, {
-      tools: live.tools,
-      truncated: live.truncated,
-      ...live.ttlMs === undefined ? {} : { ttlMs: live.ttlMs },
-    }, head.config, epoch, live.instructions)
     for (const holder of replaced) {
       holder.connection = live
       reconcileLiveListing(holder, live)
     }
-    return true
   }
 
   /**
@@ -1120,10 +1094,9 @@ export function registerMcpTools(
       return opened
     }
     // Nothing is awaited from the check above to the request below.
-    const epoch = catalog.epoch
-    const live = await pool.acquire(view.poolKey, view.config)
+    const live = await acquireConnection(view.poolKey, view.config)
     // Every session on the connection this one replaced, this one included.
-    followReplacedConnection(live, epoch)
+    followReplacedConnection(live)
     if (!isHeld()) throw new Error(`MCP server "${view.serverName}" is no longer loaded for this session`)
     return live
   }
@@ -1355,13 +1328,14 @@ export function registerMcpTools(
     agent.ctx.effect(() => () => { releaseAgent(agent.id) }, `mcp-manager: mcp claims of ${agent.id}`)
   }
 
-  /** Re-list one pooled connection's tools and rebuild every session's view of it. */
-  const onToolsChanged = (connection: PooledConnection): void => {
+  /** Rebuild every session's view after the pool follows a tool-list change. */
+  const onToolsChanged = (connection: PooledConnection, error?: unknown): void => {
     if (disposed) return
-    // The spec makes a `list_changed` invalidate a still-fresh cached listing
-    // immediately, so a search never answers from the set the server just
-    // replaced. The re-list below writes the new one back through `remember`.
-    for (const rowKey of rowKeysByConnection(connection)) catalog.invalidate(rowKey)
+    // A successful re-list has already recorded the new tools. If it failed,
+    // drop the cached listing so the next search can try again.
+    if (error !== undefined) {
+      for (const rowKey of rowKeysByConnection(connection)) catalog.invalidate(rowKey)
+    }
     for (const [agentId, perAgent] of views) {
       for (const [serverName, view] of perAgent) {
         if (view.connection !== connection) continue
@@ -1591,43 +1565,33 @@ export function registerMcpTools(
     }
   }
 
-  /**
-   * Remember one server's discovery result, unless an automatic refresh left a
-   * recent enough record.
-   *
-   * The three automatic refreshes — a view's first connection, a new load's
-   * view, and the sync after a restart — all come through here, so however
-   * often a server's process is restarted, its record is written at most once
-   * per ten minutes, under any loading and auto-close mode. A record the server
-   * declared expired is refreshed at once. Explicit refreshes and connection
-   * tests write their own results directly: the user asked for those, so the
-   * window does not hold them back.
-   *
-   * The instructions come along with the tools, and are the one thing the
-   * window does not cover: a record that holds none — written before
-   * instructions were kept — or other ones than this connection read is
-   * written at once, since the next proactive match publishes what the record
-   * says. Nothing is read from the server for it: the instructions are what
-   * the connection already said when it initialized.
-   * @param key - the row key the record is bound to.
-   * @param discovery - the listing the connection read.
-   * @param config - the row's resolved connection config.
-   * @param epoch - the catalogue epoch read before the connection was asked for.
-   * @param instructions - the attributed instructions the connection read; `''`
-   *   when the server gave none.
-   */
-  const remember = (key: string, discovery: McpDiscovery, config: McpEntryConfig, epoch: number, instructions: string): void => {
-    if (catalog.freshForAutoRefresh(config, Date.now(), instructions)) {
-      // The record stays as it is, but this row still has to point at it: a
-      // record the settings page wrote, or one restored from disk, carries no
-      // row key, and `invalidate` for a server that changed or died finds it by
-      // that binding alone.
-      catalog.bind(key, config)
-      return
+  /** Remember a successful automatic read. The ten-minute window only skips an unchanged, usable record. */
+  const remember = (key: string, config: McpEntryConfig, discovery: McpCatalogRecord<LazyTool>, epoch: number, readAt: number): void => {
+    if (disposed || epoch !== catalog.epoch) return
+    const recorded = catalog.recorded(config)
+    if (recorded !== undefined) {
+      const recentMatch = catalog.freshForAutoRefresh(config, readAt, discovery.instructions)
+        && recorded.truncated === discovery.truncated
+        && recorded.serverTtlMs === (config.transport === 'stdio' ? undefined : discovery.ttlMs)
+        && isDeepStrictEqual(recorded.tools, discovery.tools)
+      if (recorded.fetchedAt > readAt || recentMatch) {
+        catalog.bind(key, config)
+        return
+      }
     }
-    catalog.remember(config, { ...discovery, instructions }, key, Date.now(), epoch)
+    catalog.remember(config, discovery, key, readAt, epoch)
   }
 
+  /** Observe actual listings once per connection, including re-lists. A reuse never enters this callback. */
+  const acquireConnection = (key: PoolKey, config: McpEntryConfig, claimId?: string): Promise<PooledConnection> =>
+    pool.acquire(key, config, claimId, () => {
+      // A clear during an in-flight read wins over that read.
+      const epoch = catalog.epoch
+      return ({ tools, truncated, ttlMs, instructions, listedAt }) => {
+        const discovery = { tools, truncated, instructions, ...ttlMs === undefined ? {} : { ttlMs } }
+        remember(key.rowKey, config, discovery, epoch, listedAt)
+      }
+    })
 
   /**
    * Register the tools one match selected for a session, synchronously.
@@ -2120,16 +2084,13 @@ export function registerMcpTools(
       if (carrier === undefined) throw new Error('mcp_load is not registered under the "eager" loading mode')
       const key: PoolKey = { rowKey: row.key, serverName, fingerprint: connectionFingerprint(config) }
       // The pooled connection is opened once and shared; only the registering
-      // and the claim below are per session. `connectLazy` walks every page of
-      // the server's listing, so what this connection already discovered is what
-      // the catalogue remembers for it.
-      const epoch = catalog.epoch
+      // and the claim below are per session.
       // Claimed inside the acquire itself, under a token unique to this load: a
       // connection no claim holds can be closed under it by any release, and a
       // token-per-load keeps the count right even when one session loads the
       // same server twice in parallel. Every exit below releases this token.
       const claimId = `${agent.id}\u0000${(claimSerial += 1)}`
-      const connection = await pool.acquire(key, config, claimId)
+      const connection = await acquireConnection(key, config, claimId)
       // The pool refuses a connection that is closed by the time it answers.
       // This covers one that closed on the way back to a slower caller.
       if (connection.closed) {
@@ -2148,14 +2109,7 @@ export function registerMcpTools(
       // A load that found the server asleep started it again: the sessions
       // still on the sleeping connection are moved to this one first, whether
       // or not this load goes on to keep a view.
-      const replaced = followReplacedConnection(connection, epoch)
-      if (!replaced) {
-        remember(row.key, {
-          tools: connection.tools,
-          truncated: connection.truncated,
-          ...connection.ttlMs === undefined ? {} : { ttlMs: connection.ttlMs },
-        }, config, epoch, connection.instructions)
-      }
+      followReplacedConnection(connection)
       const selection = admittedTools(connection.tools, filter, narrowing, policy)
       // A narrowing that admits nothing must not leave a view behind: an empty
       // view would answer every later call for that server with an empty tool
@@ -2430,7 +2384,7 @@ export function registerMcpTools(
             const { client, instructions, tools: listed, truncated, ttlMs } = await connectLazyWithin(config, SEARCH_INDEX_TIMEOUT_MS)
             try {
               const discovery = { tools: listed, truncated, ...ttlMs === undefined ? {} : { ttlMs } }
-              remember(row.key, discovery, config, epoch, instructions)
+              remember(row.key, config, { ...discovery, instructions }, epoch, Date.now())
               if (epoch === catalog.epoch) discoveredNow.set(row.key, discovery)
             } finally {
               await client.close().catch(() => {})
@@ -2595,7 +2549,7 @@ export function registerMcpTools(
       await stopAll()
     },
     refresh,
-    toolsChanged: connection => { onToolsChanged(connection) },
+    toolsChanged: onToolsChanged,
     connectionLost: connection => { onConnectionLost(connection) },
   }
 }

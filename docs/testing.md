@@ -2288,3 +2288,10 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 没有做的（未验证项）：
   - `pnpm run test:harness` 未跑：本机没有 harness 源码 checkout（`../../deepseek-harness` 不存在、`DSH_HARNESS_ROOT` 未设），配置加载即报错，按约定不再跑。
   - 全部验证跑在 vitest 的假注册表与 MCP SDK 替身上，没有在真实 DSH 宿主里复现或验证，也没有访问真实 DAM。
+
+## 2026-12-17 名册工具数（D65，v1.18.1）
+
+- 现场核对：dam-mcp 当前配置的目录记录里有 11 个工具，服务端声明 `ttlMs: 0`，设置页名册回落到会话连接先前读到的 8 个。另有一条 256 个工具的旧记录属于另一份配置。回归测试保留过期记录报数、连接读得更晚时报新数，以及行配置不匹配时的隔离。
+- Neon 复审后的四条回归断言在上一版均失败：`tools/list_changed` 分页重读后卸载仍能读到新记录、重读可更新无行键的记录、十分钟内重启并读到变化就保存、清空后复用连接仍保持目录为空。改为由连接池在实际读取后交回清单后全部通过。还验证了相同记录在十分钟内省一次写入、读取过程中清空目录、重新读取失败后的缓存失效。
+- 结果：`pnpm run typecheck` 通过，`pnpm test` **48 文件 / 753 项通过**（基线 744 项），`pnpm run test:metadata` 2 项通过。`pnpm run build` 连续两次产物的 SHA-256 一致：`lib/index.mjs` 为 `51a98e6f3d7c5d95ab61c5d770634552e5a95c4144db21cb5fbcda9ef6a8cbc7`（330 561 字节），`lib/client.js` 为 `172d5283d92c8e41dab4b291a396143407045de6d198b57efc80390a1575bb06`（257 159 字节）。
+- 发版前验证使用脚本化 MCP 服务与模拟宿主。`test:harness` 需要宿主源码 checkout，本机未运行。发版前未在真实实例重验设置页。

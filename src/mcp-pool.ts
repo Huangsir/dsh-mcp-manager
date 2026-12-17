@@ -49,7 +49,15 @@ export interface PooledConnection {
   readonly client: LazyClient
   /** The tools the server published, unfiltered: each session filters its own. */
   tools: readonly LazyTool[]
-  /** Whether the opening walk stopped before the server's end-of-list. */
+  /**
+   * When this connection last read its tool list: when it was opened, and
+   * again after each `tools/list_changed` it followed. A reader that also
+   * holds a catalogue record of the same config compares the two and takes
+   * the later reading as the newer discovery (D65); a connection that is
+   * merely reused by another session keeps the time of its own reading.
+   */
+  listedAt: number
+  /** Whether the last walk stopped before the server's end-of-list. */
   truncated: boolean
   /** The server's own freshness hint for its listing, when it published one. */
   ttlMs?: number | undefined
@@ -164,6 +172,9 @@ export interface ConnectionOpener {
   warn(message: string): void
 }
 
+/** Capture state before a listing starts, then observe its successful result. */
+type ObserveListing = () => (connection: PooledConnection) => void
+
 /** The host-level pool surface the tool registration drives. */
 export interface McpConnectionPool {
   /**
@@ -179,9 +190,10 @@ export interface McpConnectionPool {
    * @param key - the row identity and its current config identity.
    * @param config - the row's resolved connection config.
    * @param claimId - optional claim token to record atomically on acquisition.
+   * @param observeListing - invoked on actual reads by a new connection, including re-lists.
    * @returns the connection every session of this row shares.
    */
-  acquire(key: PoolKey, config: McpEntryConfig, claimId?: string): Promise<PooledConnection>
+  acquire(key: PoolKey, config: McpEntryConfig, claimId?: string, observeListing?: ObserveListing): Promise<PooledConnection>
   /**
    * Record one holder's claim on one connection.
    * @param key - the row identity and its current config identity.
@@ -210,10 +222,11 @@ export interface McpConnectionPool {
    * What the live connection of one row and config has published, for a
    * reader that must not start anything (the settings roster).
    * @param key - the row identity and its current config identity.
-   * @returns the listing's size and whether it fell short of end-of-list, or undefined
+   * @returns the listing's size, whether it fell short of end-of-list and when
+   *   the connection read it ({@link PooledConnection.listedAt}), or undefined
    *   when no live connection answers for that key.
    */
-  listingOf(key: PoolKey): { readonly count: number; readonly truncated: boolean } | undefined
+  listingOf(key: PoolKey): { readonly count: number; readonly truncated: boolean; readonly listedAt: number } | undefined
   /**
    * Run one upstream tool call on a live connection, counted as activity.
    *
@@ -317,26 +330,34 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
    * of whether the loss is real belongs to that gate rather than here.
    * @param connection - the connection being watched.
    * @param end - marks the connection unusable, reporting whether it was lost.
+   * @param observeListing - observes each successful re-list on this connection.
    */
-  const watch = (connection: PooledConnection, end: (lost: boolean) => void): void => {
+  const watch = (connection: PooledConnection, end: (lost: boolean) => void, observeListing?: ObserveListing): void => {
     connection.client.onclose = () => { end(true) }
     connection.client.fallbackNotificationHandler = async (notification) => {
-      if (notification.method !== 'notifications/tools/list_changed') return
+      if (notification.method !== 'notifications/tools/list_changed' || connection.closed) return
+      const record = observeListing?.()
       try {
         if (opener.relist !== undefined) {
           const relisted = await opener.relist(connection.client)
+          if (connection.closed) return
           connection.tools = relisted.tools ?? []
           connection.truncated = relisted.truncated ?? false
           connection.ttlMs = relisted.ttlMs
         } else {
           const listed = await connection.client.listTools()
+          if (connection.closed) return
           connection.tools = listed.tools ?? []
         }
-        opener.onToolsChanged(connection)
       } catch (error) {
+        if (connection.closed) return
         opener.warn(`mcp-manager: could not follow the tool list change of "${connection.serverName}": ${String(error)}`)
         opener.onToolsChanged(connection, error)
+        return
       }
+      connection.listedAt = Date.now()
+      record?.(connection)
+      opener.onToolsChanged(connection)
     }
   }
 
@@ -484,7 +505,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
   }
 
   return {
-    acquire: async (key, config, claimId) => {
+    acquire: async (key, config, claimId, observeListing) => {
       const id = keyOf(key)
       // Only the bookkeeping is serialized. A server that is slow to start must
       // not hold every other row's load behind it, so the open itself is
@@ -529,6 +550,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
         }
         let opening!: Promise<PooledConnection>
         opening = (async (): Promise<PooledConnection> => {
+          const record = observeListing?.()
           const { client, tools, truncated, ttlMs, instructions } = await opener.open(config)
           // Synchronous handoff (never `await enqueue` here, which would
           // deadlock with a `retire` holding `serial` while awaiting `opening`).
@@ -569,6 +591,7 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
             fingerprint: key.fingerprint,
             client,
             tools,
+            listedAt: Date.now(),
             truncated,
             ...ttlMs === undefined ? {} : { ttlMs },
             instructions: instructions ?? '',
@@ -590,11 +613,12 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
             await close(connection)
             return connection
           }
-          watch(connection, end)
+          watch(connection, end, observeListing)
           activity.set(connection, {
             slot: id, key, config, inFlight: 0, lastActiveAt: Date.now(), idleTimer: undefined, unclaimed: false,
           })
           entries.set(id, { connection })
+          record?.(connection)
           settle(connection)
           return connection
         })()
@@ -702,7 +726,9 @@ export function createMcpConnectionPool(opener: ConnectionOpener): McpConnection
 
     listingOf: (key) => {
       const existing = entries.get(keyOf(key))?.connection
-      return existing === undefined || existing.closed ? undefined : { count: existing.tools.length, truncated: existing.truncated }
+      return existing === undefined || existing.closed
+        ? undefined
+        : { count: existing.tools.length, truncated: existing.truncated, listedAt: existing.listedAt }
     },
 
     dispose: () => enqueue(async () => {

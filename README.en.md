@@ -136,7 +136,7 @@ When no row description applies or yields an expansion term, results are identic
 
 Proactive registration and `mcp_search` read the cached tool catalogue only; they never connect to a server to look up tools.
 
-**Each server (per connection settings) is refreshed automatically at most once in ten minutes.** Manual **Refresh**, **test the connection** in the editor and clearing the cache are not subject to this limit.
+After a configuration is saved, the background read is skipped if the same configuration has a usable record from the past ten minutes. The plugin updates the catalogue when it reads the list on a new connection or after `tools/list_changed`. An identical, usable record from the past ten minutes can be kept. A session that reuses a connection uses the list already in memory.
 
 Under **Load all** the read after saving happens the same way. Servers that dsh itself starts in that mode are not the plugin's to manage, so they are not refreshed at start-up.
 

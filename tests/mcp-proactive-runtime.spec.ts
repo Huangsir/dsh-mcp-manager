@@ -2040,6 +2040,62 @@ describe('a server that slept and was started again', () => {
     expect(h.names(second)).toEqual([])
   }
 
+  it.each([
+    { gap: 0, when: 'in the same millisecond' },
+    { gap: 5, when: 'later' },
+  ])('keeps a newer catalogue record when a session reuses a connection that read its tools earlier ($when)', async ({ gap }) => {
+    const h = harness({ http: true, lifecycle: () => alwaysRunning })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    const first = h.agent('agent-1')
+    await h.run('mcp_load', { server: 'alpha' }, first)
+    await vi.advanceTimersByTimeAsync(gap)
+    // The settings page refreshed the row meanwhile: the server publishes
+    // more now, and says so with no TTL to reuse. A refresh that lands on the
+    // very millisecond of the connection's reading is the same discovery, and
+    // the record still stands.
+    const refreshed = [liveYapi, CONSUL, EXTRA]
+    h.catalog.remember(configOf('alpha', true), { tools: refreshed, truncated: false, ttlMs: 0, instructions: '' }, undefined, Date.now())
+    const second = h.agent('agent-2')
+    await h.run('mcp_load', { server: 'alpha' }, second)
+    await drain()
+    // The second session reused the connection and read nothing: one client,
+    // and the record a refresh wrote stands.
+    expect(sdk.clients).toHaveLength(1)
+    expect(h.catalog.recorded(configOf('alpha', true))?.tools).toEqual(refreshed)
+  })
+
+  it('does not write a reused connection\u2019s listing down again once the window has passed', async () => {
+    const h = harness({ http: true, lifecycle: () => alwaysRunning })
+    h.seed('alpha', [YAPI, CONSUL])
+    await h.registration.refresh()
+    await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-1'))
+    const written = vi.spyOn(h.catalog, 'remember')
+    try {
+      await vi.advanceTimersByTimeAsync(11 * 60_000)
+      await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-2'))
+      await drain()
+      expect(sdk.clients).toHaveLength(1)
+      // The same reading, already recorded: nothing is written, however many
+      // sessions load the server on that connection, however late.
+      expect(written).not.toHaveBeenCalled()
+    } finally {
+      written.mockRestore()
+    }
+  })
+
+  it('keeps the catalogue empty when a second session reuses a connection after a clear', async () => {
+    const h = harness({ http: true, lifecycle: () => alwaysRunning })
+    publish([YAPI, CONSUL])
+    await h.registration.refresh()
+    await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-1'))
+    expect(h.catalog.clear()).toBe(1)
+
+    await h.run('mcp_load', { server: 'alpha' }, h.agent('agent-2'))
+    expect(sdk.clients).toHaveLength(1)
+    expect(h.catalog.recorded(configOf('alpha', true))).toBeUndefined()
+  })
+
   it('refreshes the catalogue and the sessions still on the server from the listing the restart already read', async () => {
     const next: LazyTool[] = [liveYapi, CONSUL]
     const h = harness({ lifecycle: () => idle })
