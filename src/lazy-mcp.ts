@@ -1752,11 +1752,10 @@ export function registerMcpTools(
    *
    * This runs inside events that precede the step's tool list being fixed, so
    * it reads only what a refresh prepared and what the catalogue remembers: no
-   * declaration is fetched and no server is started. A server the catalogue
-   * holds nothing fresh for is simply not a candidate. `auto` registers what
-   * matched, with the instructions the catalogue recorded for it, and names in
-   * the context the servers whose instructions it never recorded; `hint` only
-   * names everything it matched in the context.
+   * declaration is fetched and no server is started. An expired record may
+   * identify tools to load but cannot supply definitions or instructions for a
+   * registration. `auto` registers fresh matches with recorded instructions;
+   * `hint` names the matches in the context.
    * @param agent - the session about to run a step.
    * @param claimed - the messages claimed for that step, not yet in its history.
    */
@@ -1775,10 +1774,14 @@ export function registerMcpTools(
     if (query === '') return
     const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
     const candidates: ProactiveServerCandidate[] = []
+    const expiredRows = new Set<string>()
     for (const row of visibleRowsForScope(preparedRows, scope)) {
       const config = preparedConfigs.get(row.key)
-      const entry = config === undefined ? undefined : catalog.peek(config)
-      if (config === undefined || entry === undefined) continue
+      if (config === undefined) continue
+      const fresh = catalog.peek(config)
+      const entry = fresh ?? catalog.recorded(config)
+      if (entry === undefined) continue
+      if (fresh === undefined) expiredRows.add(row.key)
       const description = descriptionOf(row)
       candidates.push({
         rowKey: row.key,
@@ -1791,21 +1794,16 @@ export function registerMcpTools(
       })
     }
     const matches = selectProactiveTools(query, candidates, policy)
-    if (policy.proactive === 'auto') {
-      // Held-back tools are named as a hint would name them: under `auto`
-      // nothing else would tell the step what it was left without.
-      const hint = renderProactiveHints(registerProactiveMatchesSync(agent, matches), searchEnabled, true)
-      if (hint !== '') {
-        proactiveHints.set(agent.id, { under: 'auto', text: hint })
-        bindAgentScope(agent)
-      }
-      return
-    }
-    // A hint names `mcp_search` only where that tool is registered to answer.
-    const hint = renderProactiveHints(matches, searchEnabled)
+    const expired = matches.filter(match => expiredRows.has(match.rowKey)
+      && !views.get(agent.id)?.get(match.serverName)?.definitions.has(match.publicName))
+    const fresh = matches.filter(match => !expiredRows.has(match.rowKey))
+    const freshHint = policy.proactive === 'auto'
+      ? renderProactiveHints(registerProactiveMatchesSync(agent, fresh), searchEnabled, 'missing-instructions')
+      : renderProactiveHints(fresh, searchEnabled)
+    const hint = [renderProactiveHints(expired, searchEnabled, 'expired'), freshHint].filter(Boolean).join('\n\n')
     if (hint === '') return
     // Ending the session drops the hint whatever this match went on to name.
-    proactiveHints.set(agent.id, { under: 'hint', text: hint })
+    proactiveHints.set(agent.id, { under: policy.proactive, text: hint })
     bindAgentScope(agent)
   }
 

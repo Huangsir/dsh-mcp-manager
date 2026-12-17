@@ -220,13 +220,14 @@ export function selectProactiveTools(
  * @param matches - the tools a match selected.
  * @param search - whether `mcp_search` is registered in this tool set; a hint
  *   never names a tool the session cannot call.
- * @param heldBack - whether `auto` left these tools out on purpose, because the
- *   catalogue never recorded their server's instructions. The lines are the
- *   same; the head says that they were not added, and that a load brings the
- *   instructions along.
+ * @param reason - why these matches can only be offered as hints, if any.
  * @returns the hint text, empty when there is nothing to name.
  */
-export function renderProactiveHints(matches: readonly ProactiveToolMatch[], search: boolean, heldBack = false): string {
+export function renderProactiveHints(
+  matches: readonly ProactiveToolMatch[],
+  search: boolean,
+  reason?: 'expired' | 'missing-instructions',
+): string {
   if (matches.length === 0) return ''
   const lines = matches.map(match => {
     const description = (match.description ?? '').replace(/\s+/g, ' ').trim()
@@ -236,13 +237,12 @@ export function renderProactiveHints(matches: readonly ProactiveToolMatch[], sea
     return `- \`${match.serverName}\` · \`${match.name}\`${clipped === '' ? '' : ` — ${clipped}`}`
   })
   const wider = search ? '; search wider with `mcp_search`' : ''
-  return [
-    heldBack
-      ? 'MCP tools that match the recent conversation, from the local catalogue, that were not added to this request: '
-        + 'the catalogue has no instructions recorded for their server yet. Load one with `mcp_load({ server, tool })`, '
-        + `which adds it together with the instructions its server gives${wider}:`
-      : 'MCP tools that match the recent conversation, from the local catalogue '
-        + `(load one with \`mcp_load({ server, tool })\`${wider}):`,
-    ...lines,
-  ].join('\n')
+  const prefix = 'MCP tools that match the recent conversation, from the local catalogue'
+  const lead = reason === 'expired'
+    ? `${prefix}. The saved listings have expired. Use \`mcp_load({ server, tool })\` to load the current definitions and instructions${wider}:`
+    : reason === 'missing-instructions'
+      ? `${prefix}, that were not added to this request: the catalogue has no instructions recorded for their server yet. `
+        + `Load one with \`mcp_load({ server, tool })\`, which adds it together with the instructions its server gives${wider}:`
+      : `${prefix} (load one with \`mcp_load({ server, tool })\`${wider}):`
+  return [lead, ...lines].join('\n')
 }

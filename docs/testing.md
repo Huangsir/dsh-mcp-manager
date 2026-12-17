@@ -2295,3 +2295,9 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - Neon 复审后的四条回归断言在上一版均失败：`tools/list_changed` 分页重读后卸载仍能读到新记录、重读可更新无行键的记录、十分钟内重启并读到变化就保存、清空后复用连接仍保持目录为空。改为由连接池在实际读取后交回清单后全部通过。还验证了相同记录在十分钟内省一次写入、读取过程中清空目录、重新读取失败后的缓存失效。
 - 结果：`pnpm run typecheck` 通过，`pnpm test` **48 文件 / 753 项通过**（基线 744 项），`pnpm run test:metadata` 2 项通过。`pnpm run build` 连续两次产物的 SHA-256 一致：`lib/index.mjs` 为 `51a98e6f3d7c5d95ab61c5d770634552e5a95c4144db21cb5fbcda9ef6a8cbc7`（330 561 字节），`lib/client.js` 为 `172d5283d92c8e41dab4b291a396143407045de6d198b57efc80390a1575bb06`（257 159 字节）。
 - 发版前验证使用脚本化 MCP 服务与模拟宿主。`test:harness` 需要宿主源码 checkout，本机未运行。发版前未在真实实例重验设置页。
+
+## 2026-12-17 过期工具清单仍提供加载线索（D60 修订，v1.18.2）
+
+- 用「帮我看看现在创意管家有哪些标签分类」触发 `agent/inbox/claimed`。旧实现对 `ttlMs: 0` 返回空提示。修复后首步提示 `dam-mcp` 的 `tagcategory_list`，尚未连接或发布这台服务器的旧指令。`mcp_load` 成功后注册工具并发布本次读取的指令，下一次匹配不重复提示已注册的工具。
+- 只读回放桌面配置和本地目录，`tagcategory_list` 排在首位。当前词法规则仍会命中其他工具。实际模型行为未复验。
+- `pnpm run typecheck`、全量单测（48 文件、754 项）、元数据测试（2 项）和构建通过。客户端产物未产生差异。验证使用模拟宿主与脚本化 MCP 服务。

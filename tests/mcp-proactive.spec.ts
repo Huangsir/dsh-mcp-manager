@@ -214,7 +214,7 @@ describe('selectProactiveTools', () => {
 
 describe('renderProactiveHints', () => {
   it('returns empty string for empty matches and renders server, tool, clipped description, and mcp_load usage', () => {
-    expect(renderProactiveHints([])).toBe('')
+    expect(renderProactiveHints([], true)).toBe('')
     const match: ProactiveToolMatch = {
       name: 'get_doc',
       description: '查看接口文档的完整定义',
@@ -258,7 +258,7 @@ describe('renderProactiveHints', () => {
       filter: NO_TOOL_FILTER,
       tool: { name: 'get_doc' },
     }
-    const held = renderProactiveHints([match], true, true)
+    const held = renderProactiveHints([match], true, 'missing-instructions')
     // The same lines, so the model knows what there is and where.
     expect(held).toContain('- `docs` · `get_doc`')
     expect(held).toContain('mcp_load')
@@ -272,7 +272,7 @@ describe('renderProactiveHints', () => {
     expect(renderProactiveHints([match], true)).toContain('load one with')
     // A hint never names a tool the session cannot call, and nothing held
     // back is nothing to say.
-    expect(renderProactiveHints([match], false, true)).not.toContain('mcp_search')
-    expect(renderProactiveHints([], true, true)).toBe('')
+    expect(renderProactiveHints([match], false, 'missing-instructions')).not.toContain('mcp_search')
+    expect(renderProactiveHints([], true, 'missing-instructions')).toBe('')
   })
 })

@@ -1431,14 +1431,6 @@ describe('proactive registration: what it may offer', () => {
     expect(unlisted.names(first)).toEqual([])
     expect(unlisted.hintFor(first)).toBe('')
 
-    // A remote listing that has outlived its time-to-live.
-    const stale = harness({ http: true })
-    stale.seed('alpha', [YAPI, CONSUL], 0)
-    await stale.registration.refresh()
-    const second = stale.agent('agent-2')
-    stale.claim(second, BOTH_CUE)
-    expect(stale.names(second)).toEqual([])
-
     // A declaration with a variable in it that nothing fills.
     const broken = harness({ spec: () => ({ type: 'stdio', command: '${env:NOT_SET_HERE}' }) })
     await broken.registration.refresh()
@@ -1447,6 +1439,36 @@ describe('proactive registration: what it may offer', () => {
     expect(broken.names(third)).toEqual([])
 
     expect(sdk.clients).toHaveLength(0)
+  })
+
+  it('hints at the expired DAM tag category tool before loading its current definition', async () => {
+    const h = harness({ http: true, rows: ['dam-mcp', 'alpha'] })
+    const tagCategory: LazyTool = { name: 'tagcategory_list', description: '列出一级和二级标签分类。' }
+    const yapi: LazyTool = { name: 'yapi_list_interfaces', description: '列出 YApi 项目的接口分类树。' }
+    h.seed('alpha', [yapi])
+    h.seed('dam-mcp', [tagCategory], 0, [{ ...tagCategory, description: '读取当前一级和二级标签分类。' }], 'Earlier instructions.')
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    const cue = '帮我看看现在创意管家有哪些标签分类'
+
+    h.claim(who, cue)
+
+    const hint = h.hintFor(who)
+    expect(hint).toContain('`dam-mcp` · `tagcategory_list`')
+    expect(hint).toContain('mcp_load')
+    expect(hint).toContain('expired')
+    expect(h.names(who)).toEqual(['mcp__alpha__yapi_list_interfaces'])
+    expect(h.sections(who)).toEqual(['mcp:alpha'])
+    expect(sdk.clients).toHaveLength(0)
+
+    sdk.instructions = 'Current instructions.'
+    expect(await h.run('mcp_load', { server: 'dam-mcp', tool: 'tagcategory_list' }, who)).toMatchObject({ loaded: 1 })
+    expect(h.names(who)).toContain('mcp__dam-mcp__tagcategory_list')
+    expect(h.sectionText(who, 'mcp:dam-mcp')).toBe(attributed('dam-mcp', sdk.instructions))
+    expect(sdk.clients).toHaveLength(1)
+
+    h.claim(who, cue)
+    expect(h.hintFor(who)).toBe('')
   })
 
   it("offers a preset's rows only inside that preset", async () => {
