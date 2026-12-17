@@ -213,6 +213,20 @@ describe('selectProactiveTools', () => {
 })
 
 describe('renderProactiveHints', () => {
+  it('deduplicates by server and tool even when descriptions change, ignoring other context sections', () => {
+    const servers = ['alpha', 'beta'].map(name => makeServer(name, name, [{ name: 'lookup', description: 'New wording' }]))
+    const matches = selectProactiveTools('lookup', servers, MCP_OPTIMIZE_DEFAULTS)
+    const message = user('context', '', { source: {
+      kind: 'runtime-context', form: 'snapshot', sections: [
+        { name: 'other', text: '- `beta` · `lookup`' },
+        { name: 'mcp-manager:proactive-hints', text: '- `alpha` · `lookup` — Old wording' },
+      ],
+    } })
+    const hint = renderProactiveHints(matches, true, 'hint', [message])
+    expect(hint).not.toContain('`alpha`')
+    expect(hint).toContain('`beta` · `lookup` — New wording')
+  })
+
   it('returns empty string for empty matches and renders server, tool, clipped description, and mcp_load usage', () => {
     expect(renderProactiveHints([], true)).toBe('')
     const match: ProactiveToolMatch = {
@@ -258,7 +272,7 @@ describe('renderProactiveHints', () => {
       filter: NO_TOOL_FILTER,
       tool: { name: 'get_doc' },
     }
-    const held = renderProactiveHints([match], true, 'missing-instructions')
+    const held = renderProactiveHints([match], true, 'auto')
     // The same lines, so the model knows what there is and where.
     expect(held).toContain('- `docs` · `get_doc`')
     expect(held).toContain('mcp_load')
@@ -272,7 +286,7 @@ describe('renderProactiveHints', () => {
     expect(renderProactiveHints([match], true)).toContain('load one with')
     // A hint never names a tool the session cannot call, and nothing held
     // back is nothing to say.
-    expect(renderProactiveHints([match], false, 'missing-instructions')).not.toContain('mcp_search')
-    expect(renderProactiveHints([], true, 'missing-instructions')).toBe('')
+    expect(renderProactiveHints([match], false, 'auto')).not.toContain('mcp_search')
+    expect(renderProactiveHints([], true, 'auto')).toBe('')
   })
 })

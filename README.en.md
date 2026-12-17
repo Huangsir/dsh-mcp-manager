@@ -72,7 +72,7 @@ On by default. The model does not have to go looking for tools first: before eac
 
 - **When it picks**: once when the session claims new messages, and once more when a step ends after one of its tools returned a result. The pick is synchronous, so it lands before that step fixes its tool list
 - **How it picks**: the same matcher as [Search mode](#search-mode), over the text of the last 6 messages (user messages and tool results); the count follows **Items per listing**
-- **No network, no server started**: it reads the tool catalogue only. A server needs a recorded list to take part. Expired lists still contribute matches, which tell the model to load the current definitions with `mcp_load`
+- **Local catalogue only**: matching uses the last list read for the current connection configuration, including expired records. A server needs a recorded list to take part
 - **Tools, instructions and resource tools in one step**: the picked tools are registered from the cached definitions, and the instructions the catalogue recorded for their server and dsh's three shared resource tools are offered in the same step. So the model can read the specification the instructions point at first (`read_mcp_resource`) and call a business tool afterwards; it can also skip the reading and call straight away — the plugin does not check
 - **Connects on first use**: the server starts when the model actually calls a tool, or reads one of its resources, and the connection is shared by every session. Once connected, the plugin checks the registrations against what the server lists now: a tool the server no longer publishes is withdrawn, one it now describes differently is registered again from its current definition (from the next step on), and the unchanged ones stay as they are
 - **Add-only**: a registered tool stays available in that session; `mcp_unload` removes it by hand
@@ -83,7 +83,7 @@ The setting is **Proactive registration**, in the **Tool search** group of the M
 | --- | --- |
 | Off | Nothing is picked or suggested |
 | Hints only | The matched tools are named in the context with a one-line description, not registered; the model still loads them with `mcp_load` |
-| Auto-register (default) | Matches from valid lists with recorded instructions are registered immediately. An expired list or missing instructions prompts the model to load the tool |
+| Auto-register (default) | Matches are registered immediately from the last recorded definitions when the catalogue records the server's instructions or confirms it has none. A missing instruction record prompts the model to load the tool |
 
 Worth knowing:
 
@@ -92,7 +92,7 @@ Worth knowing:
 - Tools are registered from the cached definitions first. If the server changed a tool and the cache has not followed, a call made on the old definition may fail (and is refused when the tool was withdrawn); once connected, the plugin checks the registrations against what the server lists now, so the session works from the current definitions afterwards, with no reload needed. The same check runs each time the plugin starts the server again; see [Tool catalogue cache](#tool-catalogue-cache)
 - There is no relevance threshold: a tool that shares any word with the recent conversation is picked, so an occasional useless one takes one of the per-step places
 - A row's tool filter still applies: a tool its rules hide is never picked, and neither is a destructive tool while **Hide tools declared destructive** is on
-- **Hints only** delivers the hint as runtime context, and the hint text is never itself treated as a cue. If the harness is set to leave out optional runtime context, the hint is left out with it
+- Loading hints appear in runtime context. Later hints list only tools whose server and tool pair has yet to appear in the session's retained hints. Disabling optional runtime context hides these hints
 
 ## Search mode
 

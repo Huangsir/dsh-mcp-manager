@@ -144,6 +144,7 @@ import {
 } from './mcp-server-context.ts'
 import {
   extractProactiveQuery,
+  PROACTIVE_HINT_CONTEXT,
   renderProactiveHints,
   selectProactiveTools,
   type ProactiveMessage,
@@ -1752,10 +1753,9 @@ export function registerMcpTools(
    *
    * This runs inside events that precede the step's tool list being fixed, so
    * it reads only what a refresh prepared and what the catalogue remembers: no
-   * declaration is fetched and no server is started. An expired record may
-   * identify tools to load but cannot supply definitions or instructions for a
-   * registration. `auto` registers fresh matches with recorded instructions;
-   * `hint` names the matches in the context.
+   * declaration is fetched and no server is started. Search honours the TTL.
+   * Here even a zero-TTL listing can supply provisional definitions, checked
+   * against the connection's listing by ensureConnected before the first call.
    * @param agent - the session about to run a step.
    * @param claimed - the messages claimed for that step, not yet in its history.
    */
@@ -1774,14 +1774,11 @@ export function registerMcpTools(
     if (query === '') return
     const scope = external ? external.scopeOf(agent.ctx) : scopeOf(agent.ctx)
     const candidates: ProactiveServerCandidate[] = []
-    const expiredRows = new Set<string>()
     for (const row of visibleRowsForScope(preparedRows, scope)) {
       const config = preparedConfigs.get(row.key)
       if (config === undefined) continue
-      const fresh = catalog.peek(config)
-      const entry = fresh ?? catalog.recorded(config)
+      const entry = catalog.recorded(config)
       if (entry === undefined) continue
-      if (fresh === undefined) expiredRows.add(row.key)
       const description = descriptionOf(row)
       candidates.push({
         rowKey: row.key,
@@ -1794,13 +1791,10 @@ export function registerMcpTools(
       })
     }
     const matches = selectProactiveTools(query, candidates, policy)
-    const expired = matches.filter(match => expiredRows.has(match.rowKey)
-      && !views.get(agent.id)?.get(match.serverName)?.definitions.has(match.publicName))
-    const fresh = matches.filter(match => !expiredRows.has(match.rowKey))
-    const freshHint = policy.proactive === 'auto'
-      ? renderProactiveHints(registerProactiveMatchesSync(agent, fresh), searchEnabled, 'missing-instructions')
-      : renderProactiveHints(fresh, searchEnabled)
-    const hint = [renderProactiveHints(expired, searchEnabled, 'expired'), freshHint].filter(Boolean).join('\n\n')
+    const pending = policy.proactive === 'auto'
+      ? registerProactiveMatchesSync(agent, matches)
+      : matches.filter(match => !views.get(agent.id)?.get(match.serverName)?.definitions.has(match.publicName))
+    const hint = renderProactiveHints(pending, searchEnabled, policy.proactive, history)
     if (hint === '') return
     // Ending the session drops the hint whatever this match went on to name.
     proactiveHints.set(agent.id, { under: policy.proactive, text: hint })
@@ -1860,7 +1854,7 @@ export function registerMcpTools(
     // `hint` mode's other half: one runtime context, its text read at each
     // assembly, so it follows the setting without anything being rebuilt.
     const hints = systemPrompt?.context({
-      name: 'mcp-manager:proactive-hints',
+      name: PROACTIVE_HINT_CONTEXT,
       // After every context the harness places itself (those stop at 210).
       order: 300,
       // Tool descriptions are server text, not templates.

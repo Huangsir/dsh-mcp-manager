@@ -2301,3 +2301,9 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 用「帮我看看现在创意管家有哪些标签分类」触发 `agent/inbox/claimed`。旧实现对 `ttlMs: 0` 返回空提示。修复后首步提示 `dam-mcp` 的 `tagcategory_list`，尚未连接或发布这台服务器的旧指令。`mcp_load` 成功后注册工具并发布本次读取的指令，下一次匹配不重复提示已注册的工具。
 - 只读回放桌面配置和本地目录，`tagcategory_list` 排在首位。当前词法规则仍会命中其他工具。实际模型行为未复验。
 - `pnpm run typecheck`、全量单测（48 文件、754 项）、元数据测试（2 项）和构建通过。客户端产物未产生差异。验证使用模拟宿主与脚本化 MCP 服务。
+
+## 零有效期工具主动注册和加载线索去重（D60）
+
+- 用「帮我看看现在创意管家有哪些标签分类」触发 `agent/inbox/claimed`，验证 `ttlMs: 0` 的 `tagcategory_list` 与已记录的服务指令在首步完成注册。重复领取时保留注册，首次调用时核对连接清单，撤回或被当前规则隐藏的工具会在调用上游前被拒绝。两种提示模式均覆盖重复命中、新命中、未写入快照和快照被移除的场景。
+- 全量单测 48 文件、758 项通过，元数据 2 项通过，类型检查与构建通过。客户端产物没有差异。
+- 定向运行 `resource-first.harness.spec.ts` 的 3 项测试均通过，使用本地 `@deepseek-ai` 0.1.7-rc.2 的 Loader、事件分发与作用域，验证模拟 stdio 服务和零有效期 HTTP 服务的首步注册、首次读取资源才连接，以及显式加载接手。完整 `test:harness` 需要宿主源码 checkout，本机未运行。没有连接真实 DAM 或调用模型。

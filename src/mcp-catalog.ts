@@ -177,12 +177,10 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
   /**
    * The latest record for one exact config, for a reader that only looks.
    *
-   * Unlike {@link peek}, a record the server's TTL has expired is answered
-   * all the same: expiry says the tools may not be served again, not that the
-   * discovery never happened. A server that declares `ttlMs: 0` expires every
-   * recording the moment it is written, and a reader reporting the last
-   * discovery (the roster's tool count) must still find it. Binds no row key,
-   * as `peek` does not.
+   * The roster and synchronous proactive registration need the last discovery
+   * even when `ttlMs: 0` makes it immediately stale. The first connection
+   * reconciles provisional definitions. Search uses getFor to enforce expiry.
+   * Like {@link peek}, this binds no row key.
    */
   recorded(config: McpEntryConfig): McpCatalogEntry<T> | undefined {
     return this.records.get(catalogIdentity(config))?.entry

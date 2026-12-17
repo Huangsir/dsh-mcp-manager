@@ -241,7 +241,11 @@ interface Harness {
   dispose(): Promise<void>
 }
 
-async function harness(): Promise<Harness> {
+async function harness(row: McpEntryConfig = ROW_CONFIG): Promise<Harness> {
+  const listing = {
+    tools: TOOLS, truncated: false, instructions: ATTRIBUTED,
+    ...(row.transport === 'streamable-http' ? { ttlMs: 0 } : {}),
+  }
   const ctx = new Context()
   contexts.push(ctx)
   ctx.baseUrl = import.meta.url
@@ -300,7 +304,7 @@ async function harness(): Promise<Harness> {
         },
         async close() { closed += 1 },
       }
-      return { client: client as never, tools: TOOLS, truncated: false, instructions: ATTRIBUTED }
+      return { client: client as never, ...listing }
     },
     onToolsChanged: () => {},
     onConnectionLost: () => {},
@@ -308,7 +312,7 @@ async function harness(): Promise<Harness> {
   })
   const catalog = new McpCatalog<LazyTool>()
   // An earlier discovery of the stand-in, as a search or a settings-page refresh left it.
-  catalog.remember(mcpEntryConfig(specFromEntryConfig(ROW_CONFIG), SERVER), { tools: [...TOOLS], truncated: false, instructions: ATTRIBUTED })
+  catalog.remember(mcpEntryConfig(specFromEntryConfig(row), SERVER), listing)
   const reader = createPresetMountReader(ctx, scopes)
   const gate = createMcpPreloadGate(ctx, () => 'dynamic', reader, warn)
   // The same subscriptions `index.ts` installs before its first `await`.
@@ -352,7 +356,7 @@ async function harness(): Promise<Harness> {
   await ctx.plugin({
     name: 'fixture-declaration', inject: ['agentPresets'],
     async* apply(child: Context) {
-      yield await child.get('agentPresets').register({ id: 'standard', plugins: [{ id: SERVER, name: MCP, config: ROW_CONFIG }] } as never)
+      yield await child.get('agentPresets').register({ id: 'standard', plugins: [{ id: SERVER, name: MCP, config: row }] } as never)
     },
   })
   await settle()
@@ -418,8 +422,11 @@ async function harness(): Promise<Harness> {
 }
 
 describe('reading the specification before any business call, against a real Loader and scopes', () => {
-  it('offers tools, instructions and resource access in the step that claims the cue, connects on a read alone, and lets a business call through unread', async () => {
-    const h = await harness()
+  it.each([
+    ROW_CONFIG,
+    { transport: 'streamable-http', serverName: SERVER, url: 'https://dam.example.test/mcp', headers: {} } as const,
+  ])('offers $transport tools and instructions on claim and connects on the first read or call', async row => {
+    const h = await harness(row)
     const who = h.session('session-a')
     const other = h.session('session-b')
     expect(h.scripted.opened()).toBe(0)
@@ -432,6 +439,10 @@ describe('reading the specification before any business call, against a real Loa
     expect(h.resources.servers(scopeOfWho)).toEqual([SERVER])
     expect(h.prompts.names(scopeOfWho)).toEqual(['mcp:dam'])
     expect(h.prompts.text(scopeOfWho, 'mcp:dam')).toBe(ATTRIBUTED)
+    const original = h.tools.definition(scopeOfWho, SEARCH_NAME)
+    h.claim(who, CUE)
+    expect(h.tools.definition(scopeOfWho, SEARCH_NAME)).toBe(original)
+    expect(h.warn).not.toHaveBeenCalled()
     // Nothing is in the context that was not asked for, and no server runs.
     expect(h.scripted.asked.resources).toEqual([])
     expect(h.scripted.opened()).toBe(0)

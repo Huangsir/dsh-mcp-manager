@@ -1277,6 +1277,47 @@ describe('proactive registration: when it matches', () => {
 })
 
 describe('proactive registration: across history changes', () => {
+  it.each(['hint', 'auto'])('skips retained hints in %s mode and restores compacted ones', async proactive => {
+    const h = harness({ http: true, policy: { proactive } })
+    // A legacy catalogue has no instruction record, so even auto must suggest loading it.
+    h.catalog.remember(configOf('alpha', true), {
+      tools: [YAPI, CONSUL], truncated: false, ttlMs: 0,
+      ...(proactive === 'hint' ? { instructions: '' } : {}),
+    })
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    const snapshot = (text: string) => ({
+      role: 'user', content: [],
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'mcp-manager:proactive-hints', text }] },
+    })
+
+    h.claim(who, YAPI_CUE)
+    const first = h.hintFor(who)
+    expect(first).toContain('`alpha` · `yapi_get_interface`')
+    if (proactive === 'auto') expect(first).toContain('no instructions recorded')
+    // Several claims can arrive before a step commits its snapshot.
+    h.claim(who, YAPI_CUE)
+    expect(h.hintFor(who)).toBe(first)
+    who.session.messages.push(said(YAPI_CUE), snapshot(first), toolResult(BOTH_CUE))
+    h.sessionEvent(who, resultAppended)
+    h.sessionEvent(who, stepEnd)
+    const added = h.hintFor(who)
+    expect(added).toContain('`alpha` · `consul_list`')
+    expect(added).not.toContain('yapi_get_interface')
+
+    who.session.messages.push(snapshot(added))
+    h.claim(who, BOTH_CUE)
+    expect(h.hintFor(who)).toBe('')
+    expect(h.names(who)).toEqual([])
+    expect(sdk.clients).toHaveLength(0)
+
+    // Only the later snapshot remains. Quoting the first hint cannot suppress it.
+    who.session.messages.splice(0, who.session.messages.length, said(first), snapshot(added))
+    h.sessionEvent(who, stepEnd)
+    h.claim(who, BOTH_CUE)
+    expect(h.hintFor(who)).toBe(first)
+  })
+
   it('keeps what it registered across a compaction, and reads the compacted history next', async () => {
     const h = harness()
     h.seed('alpha', [YAPI, CONSUL])
@@ -1441,34 +1482,56 @@ describe('proactive registration: what it may offer', () => {
     expect(sdk.clients).toHaveLength(0)
   })
 
-  it('hints at the expired DAM tag category tool before loading its current definition', async () => {
-    const h = harness({ http: true, rows: ['dam-mcp', 'alpha'] })
+  it('registers the zero-TTL DAM tool once across turns and calls it without mcp_load', async () => {
+    const h = harness({ http: true, rows: ['dam-mcp', 'alpha'], resources: true, registry: 'getAll' })
     const tagCategory: LazyTool = { name: 'tagcategory_list', description: '列出一级和二级标签分类。' }
+    const name = 'mcp__dam-mcp__tagcategory_list'
     const yapi: LazyTool = { name: 'yapi_list_interfaces', description: '列出 YApi 项目的接口分类树。' }
     h.seed('alpha', [yapi])
-    h.seed('dam-mcp', [tagCategory], 0, [{ ...tagCategory, description: '读取当前一级和二级标签分类。' }], 'Earlier instructions.')
+    const instructions = attributed('dam-mcp', 'Earlier instructions.')
+    h.seed('dam-mcp', [tagCategory], 0, undefined, instructions)
+    const current = { ...tagCategory, description: '读取当前一级和二级标签分类。' }
+    sdk.pages.set('', { tools: [current], ttlMs: 0 })
     await h.registration.refresh()
     const who = h.agent('agent-1')
     const cue = '帮我看看现在创意管家有哪些标签分类'
 
     h.claim(who, cue)
-
-    const hint = h.hintFor(who)
-    expect(hint).toContain('`dam-mcp` · `tagcategory_list`')
-    expect(hint).toContain('mcp_load')
-    expect(hint).toContain('expired')
-    expect(h.names(who)).toEqual(['mcp__alpha__yapi_list_interfaces'])
-    expect(h.sections(who)).toEqual(['mcp:alpha'])
+    expect(h.names(who)).toEqual([name, 'mcp__alpha__yapi_list_interfaces', ...SHARED_RESOURCE_TOOLS].sort())
+    expect(h.sectionText(who, 'mcp:dam-mcp')).toBe(instructions)
+    expect(h.servers(who)).toEqual(['alpha', 'dam-mcp'])
+    expect(h.hintFor(who)).toBe('')
+    const first = h.native(who, name)
+    h.sessionEvent(who, stepEnd)
+    h.sessionEvent(who, { type: 'turn/start', turn: 2 })
+    h.claim(who, cue)
+    expect(h.native(who, name)).toBe(first)
+    expect(h.sectionCount(who, 'mcp:dam-mcp')).toBe(1)
+    expect(h.hintFor(who)).toBe('')
     expect(sdk.clients).toHaveLength(0)
 
     sdk.instructions = 'Current instructions.'
-    expect(await h.run('mcp_load', { server: 'dam-mcp', tool: 'tagcategory_list' }, who)).toMatchObject({ loaded: 1 })
-    expect(h.names(who)).toContain('mcp__dam-mcp__tagcategory_list')
+    expect(await h.step(who).call(name)).toEqual(calledText(tagCategory.name))
+    expect(h.native(who, name).description).toBe(current.description)
     expect(h.sectionText(who, 'mcp:dam-mcp')).toBe(attributed('dam-mcp', sdk.instructions))
     expect(sdk.clients).toHaveLength(1)
+    expect(h.catalog.peek(configOf('dam-mcp', true))).toBeUndefined()
 
     h.claim(who, cue)
     expect(h.hintFor(who)).toBe('')
+    expect(h.native(who, name).description).toBe(current.description)
+  })
+
+  it('checks a zero-TTL registration against the live listing before sending a call', async () => {
+    const h = harness({ http: true, policy: { hideDestructive: true } })
+    h.seed('alpha', [YAPI, CONSUL], 0, [{ ...YAPI, annotations: { destructiveHint: true } }])
+    await h.registration.refresh()
+    const who = h.agent('agent-1')
+    h.claim(who, BOTH_CUE)
+    expect(h.names(who)).toEqual([CONSUL_NAME, YAPI_NAME].sort())
+    await expect(h.step(who).call(YAPI_NAME)).rejects.toThrow(/no longer/)
+    expect(sdk.clients[0]?.calls).toEqual([])
+    expect(h.names(who)).toEqual([])
   })
 
   it("offers a preset's rows only inside that preset", async () => {

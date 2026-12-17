@@ -28,6 +28,8 @@ export const PROACTIVE_MAX_MESSAGE_CHARS = 1000
 export const PROACTIVE_MAX_QUERY_CHARS = 3000
 /** Longest tool description one hint line carries. */
 export const PROACTIVE_HINT_DESC_CHARS = 120
+/** The same name identifies our contribution in retained DSH snapshots. */
+export const PROACTIVE_HINT_CONTEXT = 'mcp-manager:proactive-hints'
 
 /** One content block of a conversation message, as far as a cue reads it. */
 export interface ProactiveContentBlock {
@@ -43,7 +45,11 @@ export interface ProactiveContentBlock {
 export interface ProactiveMessage {
   readonly id?: string
   readonly role: string
-  readonly source?: { readonly kind?: string; readonly form?: string }
+  readonly source?: {
+    readonly kind?: string
+    readonly form?: string
+    readonly sections?: readonly { readonly name: string; readonly text: string }[]
+  }
   readonly content: readonly ProactiveContentBlock[]
 }
 
@@ -214,35 +220,51 @@ export function selectProactiveTools(
   return matchServerTools(groups, query).slice(0, policy.pageSize)
 }
 
+/** Only committed hints count. A rejected step leaves none, and a compaction
+ * that drops a snapshot makes its tools eligible for a reminder again. */
+function newHintLines(matches: readonly ProactiveToolMatch[], history: readonly ProactiveMessage[]): string[] {
+  const pending = new Map(matches.map(match => [`- \`${match.serverName}\` · \`${match.name}\``, match]))
+  const separator = ' — '
+  for (let i = history.length - 1; i >= 0 && pending.size > 0; i -= 1) {
+    const source = history[i]!.source
+    if (source?.kind !== 'runtime-context' || source.form !== 'snapshot') continue
+    const hint = source.sections?.find(section => section.name === PROACTIVE_HINT_CONTEXT)
+    if (!hint) continue
+    for (const line of hint.text.split('\n')) pending.delete(line.split(separator, 1)[0]!)
+  }
+  return Array.from(pending, ([label, match]) => {
+    const description = (match.description ?? '').replace(/\s+/g, ' ').trim()
+    const clipped = description.length > PROACTIVE_HINT_DESC_CHARS
+      ? `${description.slice(0, PROACTIVE_HINT_DESC_CHARS)}…`
+      : description
+    return clipped === '' ? label : label + separator + clipped
+  })
+}
+
 /**
  * Render the hint that names matched tools the session has not loaded.
  *
  * @param matches - the tools a match selected.
  * @param search - whether `mcp_search` is registered in this tool set; a hint
  *   never names a tool the session cannot call.
- * @param reason - why these matches can only be offered as hints, if any.
+ * @param mode - auto only holds back servers with no instruction record.
+ * @param history - retained messages, including previous runtime snapshots.
  * @returns the hint text, empty when there is nothing to name.
  */
 export function renderProactiveHints(
   matches: readonly ProactiveToolMatch[],
   search: boolean,
-  reason?: 'expired' | 'missing-instructions',
+  mode: 'hint' | 'auto' = 'hint',
+  history: readonly ProactiveMessage[] = [],
 ): string {
   if (matches.length === 0) return ''
-  const lines = matches.map(match => {
-    const description = (match.description ?? '').replace(/\s+/g, ' ').trim()
-    const clipped = description.length > PROACTIVE_HINT_DESC_CHARS
-      ? `${description.slice(0, PROACTIVE_HINT_DESC_CHARS)}…`
-      : description
-    return `- \`${match.serverName}\` · \`${match.name}\`${clipped === '' ? '' : ` — ${clipped}`}`
-  })
+  const lines = newHintLines(matches, history)
+  if (lines.length === 0) return ''
   const wider = search ? '; search wider with `mcp_search`' : ''
   const prefix = 'MCP tools that match the recent conversation, from the local catalogue'
-  const lead = reason === 'expired'
-    ? `${prefix}. The saved listings have expired. Use \`mcp_load({ server, tool })\` to load the current definitions and instructions${wider}:`
-    : reason === 'missing-instructions'
-      ? `${prefix}, that were not added to this request: the catalogue has no instructions recorded for their server yet. `
-        + `Load one with \`mcp_load({ server, tool })\`, which adds it together with the instructions its server gives${wider}:`
-      : `${prefix} (load one with \`mcp_load({ server, tool })\`${wider}):`
+  const lead = mode === 'auto'
+    ? `${prefix}, that were not added to this request: the catalogue has no instructions recorded for their server yet. `
+      + `Load one with \`mcp_load({ server, tool })\`, which adds it together with the instructions its server gives${wider}:`
+    : `${prefix} (load one with \`mcp_load({ server, tool })\`${wider}):`
   return [lead, ...lines].join('\n')
 }
