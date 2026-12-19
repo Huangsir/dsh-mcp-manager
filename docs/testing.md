@@ -2314,3 +2314,12 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 新增 `tests/mcp-remove-editor.spec.tsx` 9 项：点击即删（不调 `window.confirm`、入参 `{ target, entryId }`、弹窗关闭、名册重读且该行消失、横幅「已删除 MCP 服务器」、描述/规则/自动关闭按序清空且都在删除之后）、preset 行按预设寻址、宿主拒绝时弹窗留在原处并在自己的错误行显示原因、无重试按钮、清理方法未被调、进行中显示「正在删除……」且删除/取消/保存都禁用、设置清理失败走横幅且不回滚、新增模式无按钮、无 entry id 无按钮、只读行打不开编辑弹窗、中文文案。
 - 结果：`pnpm run typecheck` 退出码 0；`pnpm test` **50 文件 / 783 项通过**（基线 48 / 758，+2 文件 +25 项）；`pnpm run test test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/index.mjs`（SHA-256 `230925dc…`，338 802 字节）与 `lib/client.js`（`accc9069…`，261 990 字节）随源码重建并一起提交；`git diff --check` 退出码 0。
 - 没有做的（未验证项）：`pnpm run test:harness` 未跑（本机无 harness 源码 checkout）；没有在真实 Harness 实例里点过这个按钮——Include 的真实重载、闸门 hold 在真 Loader 上的清理、连接池对被删行连接的释放，都只在假对象上验证过。
+
+## 2026-12-19 插件更新后样式表跟着脚本一起换新（v1.19.1）
+
+- 现象：v1.19.0 装进桌面 profile 后，编辑弹窗里的「删除」没有落在页脚最左，也不是红色（用户截图）。
+- 查明：v1.19.0 的样式是对的。逐层排除——类名表里有 `removeButton`，`Button` 会把 `className` 拼到元素上，`Button` 自带的样式与桌面所装换肤插件 `dsh-claude-style` 都没有能压过它的规则；再用 v1.18.3 与 v1.19.0 两份真实样式表在隔离的 Chrome 里渲染同一个页脚：旧表下「删除」左缘 757px、紧挨「取消」、白色，新表下左缘 8px 与页脚左缘重合、红色。截图对应的是旧表。根因在 `build-client.mjs`：样式表标签只按文件名登记，插件更新后页面不整页刷新，脚本换成了新的，同名标签却已在，新表不再注入。
+- 修法：标签改为「包名/文件名@内容摘要」；当前标签不存在时，在同一文件旧表（带或不带摘要）的原位置换上新表，其余样式表不动。
+- 验证：取 v1.19.0 与本次产物里真实生成的注入代码（样式正文换成占位串），在隔离的 Chrome 里执行。旧代码在已有旧表的页面上不注入，复现问题；新代码原位替换、后面的样式表顺序不变，同插件的另一张表与 `dsh-mcp-manager-plus` 的同名表都不动；重复执行不多出表；换一个内容摘要的后续构建同样原位替换；空页面上照旧追加。产物的差异只有三张样式表的注入代码，样式正文与类名表未变。
+- 读数：`pnpm run typecheck` 退出码 0；`pnpm test` 50 文件 / 783 项通过；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/client.js` SHA-256 `50e28dae…`（263 135 字节，比 1.19.0 多 1 145 字节），`lib/index.mjs` 未变；`git diff --check` 退出码 0。
+- 没有做的：没在桌面 App 窗口里复看（浏览器连接该 Host 需要配对令牌）；删除按钮仍未经真机点击。

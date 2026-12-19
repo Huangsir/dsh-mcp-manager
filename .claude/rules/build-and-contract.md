@@ -53,6 +53,8 @@ paths:
 - host:`tsdown` 打 `src/index.ts` → `lib/index.mjs`,所有 `@deepseek-ai/*` 与 `@modelcontextprotocol/*` 保持 external。
 - client:`build-client.mjs`(rolldown)→ `lib/client.js`,包成 `window.__ModuleLoader__.load({ id, factory })`,
   react / `@deepseek-ai/*` external,`.module.css` 用 lightningcss 编译并内联。
+  每张样式表的 `<style data-plugin-css>` 标签按「包名/文件名@内容摘要」登记,并在同一文件旧表的所在位置换上新表:
+  插件更新后页面不整页刷新时,脚本已换成新的,样式表必须跟着换,否则新结构会按旧样式渲染(1.19.1)。
 
 **Node 不解析 TC39 装饰器。** tsdown 默认不降级装饰器,所以 `tsdown.config.ts` 里有一个
 `lowerDecorators` transform(用 `typescript` 的 `transpileModule`),对含 `@装饰器` 的文件在打包前降级。
