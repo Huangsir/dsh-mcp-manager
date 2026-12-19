@@ -45,7 +45,14 @@ MCP 行有两种来源,更新路径不同:
 - **preset(agent)**:改 **profile patch 里那条 preset 声明行**的 `config.plugins`,经 `configEditor.edit` 写。
   写入本身就是生效:editor 落盘后 reconcile 该 entry,声明行重建、按 diff 挂/摘改动的那一行。
   **不要再写 `agent.cordis.yml`,也不要再调 `tree.refresh()`/`standingKeyFor`** —— 目录预设与增量 refresh
-  的契约在 0.1.7 已随 "declare Agent compositions in profile YAML" 一起移除。
+   的契约在 0.1.7 已随 "declare Agent compositions in profile YAML" 一起移除。
+
+**删除行**走同一对写入函数的「整表重写」形态(`updateEntryListFile` / `updatePresetRows`,D66):行由
+`withoutEntryRows` 递归去掉(嵌套 group 里的也去,group 被清空时保留为空 group),校验只要求**被写的文件声明这一行**
+(`globalFileRow` → `mcp/read-only` / `presetMcpRow` → `mcp/not-found`),**不要求配置能启动** —— 启动不了的行也必须能删,
+所以这里不用 `assertRunnableConfig`。全局行重载后仍在(补丁层又声明了同一 id)报 `mcp/invalid`。写回成功后先
+`gate.forgetRow(rowId, 平面)` 清闸门对该行的 hold(见 [preload-gate.md](preload-gate.md)),再 `catalog.forget(连接配置)`
+清目录记录。页面侧删完再清该行 id 下的描述、规则、自动关闭覆盖,清理失败只报横幅、不回滚删除。
 
 **一次写入 = 一次 preset 重挂。** 写 preset 会让整条声明行重建,该 preset 里**每个** MCP 行都会重新挂载并重启
 子进程(`npx -y` 那种 7.5–23 秒,实测)。所以批量场景一次提交写入多行(单次 patch、逐行校验、逐行报结果),

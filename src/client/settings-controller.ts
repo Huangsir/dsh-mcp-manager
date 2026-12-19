@@ -36,6 +36,8 @@ import type {
   McpRosterToolCount,
   RefreshMcpCatalogRequest,
   RefreshMcpCatalogResult,
+  RemoveMcpRequest,
+  RemoveMcpResult,
 } from '../types.ts'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -178,6 +180,11 @@ export interface McpAuthoringActions {
   editMcp: (request: EditMcpRequest) => Promise<McpMutationResult>
   /** Set one MCP row's disabled flag and resolve after the Host commits it. */
   disableMcp: (request: DisableMcpRequest) => Promise<McpMutationResult>
+  /**
+   * Delete one MCP row and resolve once the Host has dropped it from its
+   * composition. Rejects with the Host's reason when the row is still there.
+   */
+  removeMcp: (request: RemoveMcpRequest) => Promise<RemoveMcpResult>
   /** Read one MCP row's current connection spec for the editor to prefill. */
   describeMcp: (request: DescribeMcpRequest) => Promise<DescribeMcpResult>
   /** Connect once with a spec and report the tools it publishes. */
@@ -290,6 +297,8 @@ export interface McpSectionFace {
   editMcp: (request: EditMcpRequest) => Promise<McpMutationResult>
   /** Enable or disable one MCP row through the Claude-compatible Host Remote. */
   disableMcp: (request: DisableMcpRequest) => Promise<McpMutationResult>
+  /** Delete one MCP row through the Claude-compatible Host Remote. */
+  removeMcp: (request: RemoveMcpRequest) => Promise<RemoveMcpResult>
   /** Read one MCP row's connection spec through the Claude-compatible Host Remote. */
   describeMcp: (request: DescribeMcpRequest) => Promise<DescribeMcpResult>
   /** List the tools a connection spec publishes through the Host Remote. */
@@ -453,6 +462,7 @@ export class McpSettingsController {
       addMcp: this.authoring.addMcp,
       editMcp: this.authoring.editMcp,
       disableMcp: this.authoring.disableMcp,
+      removeMcp: this.authoring.removeMcp,
       describeMcp: this.authoring.describeMcp,
       listMcpTools: this.authoring.listMcpTools,
       readMcpToolsCache: this.authoring.readMcpToolsCache,

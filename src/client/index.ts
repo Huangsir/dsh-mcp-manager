@@ -60,6 +60,8 @@ import type {
   McpMutationResult,
   RefreshMcpCatalogRequest,
   RefreshMcpCatalogResult,
+  RemoveMcpRequest,
+  RemoveMcpResult,
 } from '../types.ts'
 
 export type { McpSectionProps } from './McpSection.tsx'
@@ -87,6 +89,7 @@ interface McpManagerNamespace {
   addMcp(request: AddMcpRequest): Promise<RemoteResult<McpMutationResult>>
   editMcp(request: EditMcpRequest): Promise<RemoteResult<McpMutationResult>>
   disableMcp(request: DisableMcpRequest): Promise<RemoteResult<McpMutationResult>>
+  removeMcp(request: RemoveMcpRequest): Promise<RemoteResult<RemoveMcpResult>>
   describeMcp(request: DescribeMcpRequest): Promise<RemoteResult<DescribeMcpResult>>
   listMcps(request: ListMcpsRequest): Promise<RemoteResult<ListMcpsResult>>
   enableGlobalPlane(request: EnableGlobalPlaneRequest): Promise<RemoteResult<EnableGlobalPlaneResult>>
@@ -153,6 +156,7 @@ export async function apply(ctx: Context): Promise<void> {
     addMcp: request => unwrapRemote(() => mcpMgr().addMcp(request)),
     editMcp: request => unwrapRemote(() => mcpMgr().editMcp(request)),
     disableMcp: request => unwrapRemote(() => mcpMgr().disableMcp(request)),
+    removeMcp: request => unwrapRemote(() => mcpMgr().removeMcp(request)),
     enableGlobalPlane: () => unwrapRemote(() => mcpMgr().enableGlobalPlane({})),
     describeMcp: request => unwrapRemote(() => mcpMgr().describeMcp(request)),
     listMcpTools: request => unwrapRemote(() => mcpMgr().listMcpTools(request)),

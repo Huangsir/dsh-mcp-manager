@@ -118,6 +118,13 @@ interface McpEditorProps {
   readonly t: Translate
   readonly onClose: () => void
   /**
+   * Delete the row this dialog edits. Resolves once the section has closed
+   * the dialog over the row that is gone; rejects with the Host's reason when
+   * the row is still there, which the dialog then shows on its own error line.
+   * Offered only for a row that has an address to delete.
+   */
+  readonly onRemove?: () => Promise<void>
+  /**
    * Write the row this request describes. It resolves when the row exists and
    * rejects when the Host refused it; the dialog only stores the row's
    * description and tool rules after a resolved call.
@@ -255,7 +262,7 @@ function McpCredentialsPane({ json, kind, baseline, disabled, onPush, t }: {
 }
 
 /** Modal editor split into a pane for the row's fields and a pane for its tools. */
-export function McpEditor({ open, standalone = false, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onSubmit, onSaved }: McpEditorProps): ReactNode {
+export function McpEditor({ open, standalone = false, mode, server, disabled, busy, error, describeMcp, listMcpTools, readMcpToolsCache, presets, presetName, plane, tab: openTab, globalWritable, globalCreatable, onEnableGlobal, preset, descriptionInitial, onUpdateDescription, toolRulesInitial, onUpdateTools, lifecycleDefault, lifecycleOverride, loading, onUpdateLifecycle, t, onClose, onRemove, onSubmit, onSaved }: McpEditorProps): ReactNode {
   const [tab, setTab] = useState<McpEditorTab>(openTab)
   const tabId = useId()
   /**
@@ -354,6 +361,15 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
     resetProbe()
     onClose()
   }
+  /** Whether the deletion is in flight; the footer's other actions wait for it. */
+  const [removing, setRemoving] = useState(false)
+  /**
+   * Why the last deletion was refused, on the dialog's own error line.
+   *
+   * The save's `error` arrives from the section with a "save failed" prefix
+   * already framing it, so a deletion's reason has to be framed here.
+   */
+  const [removeError, setRemoveError] = useState<string | null>(null)
   const [probing, setProbing] = useState(false)
   /**
    * What the rendered listing was taken for, so opening the pane again after the
@@ -711,6 +727,8 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
     setToolsError(null)
     setToolsBusy(false)
     setProbing(false)
+    setRemoving(false)
+    setRemoveError(null)
     void presets().then(
       (list) => {
         if (!current) return
@@ -863,6 +881,30 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
     }
   }
 
+  /**
+   * Delete the row this dialog edits, on the click: there is no confirmation
+   * step and no retry.
+   *
+   * The section reports the outcome. It closes this dialog once the row is
+   * gone; when the Host refused, the rejection is caught here and its reason
+   * shown on the dialog's error line, so the row that is still there stays on
+   * screen with the reason beside it. Whether to try again is the reader's
+   * call, made with that reason in view.
+   */
+  const remove = async (): Promise<void> => {
+    if (onRemove === undefined) return
+    setRemoving(true)
+    setLocalError(null)
+    setRemoveError(null)
+    try {
+      await onRemove()
+    } catch (cause) {
+      setRemoveError(failureReason(cause))
+    } finally {
+      setRemoving(false)
+    }
+  }
+
   const toggleTool = (name: string): void => {
     setHiddenTools((previous) => {
       const next = new Set(previous)
@@ -876,6 +918,10 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
   // editor must show the row, not offer a save that the Host will refuse.
   const readOnlyRow = mode === 'edit' && server !== undefined && !server.writable
   const formDisabled = disabled || busy || readOnlyRow
+  // Only a row with an address can be deleted, and only a dialog whose section
+  // can delete: a new row has nothing to remove yet, and a row the roster
+  // marks read-only has no file the deletion could write.
+  const removable = mode === 'edit' && server !== undefined && server.entryId !== null && onRemove !== undefined
   const enabledCount = tools === null ? 0 : tools.length - tools.filter(tool => hiddenTools.has(tool.name)).length
   /**
    * What the current checkboxes cost a request: the definitions that stay in it,
@@ -944,9 +990,22 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
       contentClassName={css.mcpEditorContent ?? ''}
       footer={(
         <div className={css.formActions}>
-          <Button variant="outline" size="sm" onClick={close} disabled={busy}>{t('mcp.form.cancel')}</Button>
-          <Button variant="primary" size="sm" onClick={() => { void submit() }} disabled={formDisabled || noTarget}>
-            {busy ? t('mcp.form.saving') : t('mcp.form.save')}
+          {removable ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.removeButton}
+              onClick={() => { void remove() }}
+              disabled={formDisabled || removing}
+            >
+              {removing ? t('mcp.form.removing') : t('mcp.form.remove')}
+            </Button>
+          ) : null}
+          <Button variant="outline" size="sm" onClick={close} disabled={busy || removing}>{t('mcp.form.cancel')}</Button>
+          <Button variant="primary" size="sm" onClick={() => { void submit() }} disabled={formDisabled || noTarget || removing}>
+            {/* The wait the deletion causes is said by the delete button itself; the
+                save button stays what it is, only held. */}
+            {busy && !removing ? t('mcp.form.saving') : t('mcp.form.save')}
           </Button>
         </div>
       )}
@@ -1230,6 +1289,7 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
           ) : null}
         </div>
         {localError !== null ? <p className={css.formError} role="alert">{localError}</p> : null}
+        {removeError !== null ? <p className={css.formError} role="alert">{`${t('mcp.removeFailed')} ${removeError}`}</p> : null}
         {configNotice !== null ? <p className={css.mcpNotice} role="status">{configNotice}</p> : null}
         {error !== null ? <p className={css.formError} role="alert">{`${t('mcp.form.saveFailed')} ${error}`}</p> : null}
       </div>

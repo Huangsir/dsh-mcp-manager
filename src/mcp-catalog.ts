@@ -239,7 +239,27 @@ export class McpCatalog<T extends CatalogTool = CatalogTool> {
 
   invalidate(key: string): boolean {
     const identity = this.bindings.get(key)
-    if (identity === undefined) return false
+    return identity === undefined ? false : this.forgetIdentity(identity)
+  }
+
+  /**
+   * Forget the record of one exact connection, and every row key bound to it.
+   *
+   * Called when a server row is deleted. Its discovery describes a connection
+   * the user has just removed, and a record nothing will refresh again would
+   * stay until the catalogue is trimmed. The record is keyed by the connection,
+   * not by the row: another row declaring the same connection loses the cached
+   * listing too, and reads its server again on the next use. The catalogue's
+   * epoch does not move, so discoveries in flight for other connections stay
+   * valid.
+   * @param config - the deleted row's connection configuration.
+   * @returns whether a record was removed.
+   */
+  forget(config: McpEntryConfig): boolean {
+    return this.forgetIdentity(catalogIdentity(config))
+  }
+
+  private forgetIdentity(identity: string): boolean {
     const removed = this.records.delete(identity)
     for (const [alias, target] of this.bindings) if (target === identity) this.bindings.delete(alias)
     if (removed) this.persist()

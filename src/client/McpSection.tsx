@@ -556,7 +556,7 @@ function PositionPicker({ value, disabled, save, t }: {
 export function McpSection(props: McpSectionProps & { standalone?: boolean }): ReactNode {
   const {
     useMcpSettings, t, setMcpLoading, addMcp, editMcp, disableMcp, describeMcp, listMcpTools, readMcpToolsCache,
-    suppressedMcps, mcps, presets, presetName, updateMcpDescription, updateMcpTools, enableGlobalPlane,
+    removeMcp, suppressedMcps, mcps, presets, presetName, updateMcpDescription, updateMcpTools, enableGlobalPlane,
     setMcpLifecycle, notifyRosterChanged, notifyCatalogChanged,
   } = props
   const state = useMcpSettings(snapshot => snapshot)
@@ -916,6 +916,47 @@ export function McpSection(props: McpSectionProps & { standalone?: boolean }): R
   }
 
   /**
+   * Delete the row the editor shows, then clear what was stored for it.
+   *
+   * The row goes first, and only once the Host has dropped it are the
+   * description, the tool rules and the auto-close policy cleared: they are
+   * keyed by the row's entry id, and a row added later under the same id must
+   * not inherit them. A refusal of the deletion is rethrown for the dialog to
+   * show — the dialog stays open on the row that is still there, and nothing
+   * is retried. A settings write that fails afterwards is reported in the
+   * banner: the row is already gone, so there is nothing left to delete again.
+   */
+  const removeEditor = async (): Promise<void> => {
+    const server = editor.server
+    const entryId = server?.entryId ?? null
+    if (server === undefined || entryId === null) throw new Error(t('mcp.error.unaddressable'))
+    const key = mcpRowKey(server)
+    const target = server.scope === 'global'
+      ? { scope: 'global' as const }
+      : { scope: 'preset' as const, agentPreset: server.presetId ?? '' }
+    setEditorBusy(true)
+    setEditorError(null)
+    try {
+      await removeMcp({ target, entryId })
+    } catch (cause) {
+      setEditorBusy(false)
+      throw cause
+    }
+    setEditor({ mode: 'edit', server: undefined, open: false })
+    setEditorBusy(false)
+    reportNotice(t('mcp.removed'))
+    refreshMcps()
+    bumpCatalog()
+    try {
+      await updateMcpDescription(key, '')
+      await updateMcpTools(key, [])
+      await setMcpLifecycle(key, undefined)
+    } catch (cause) {
+      reportRefusal(t('mcp.removeSettingsLeft').replace('{reason}', failureReason(cause)))
+    }
+  }
+
+  /**
    * Flip one row's enablement without blocking the list. The row immediately
    * shows its target state and a transient starting/stopping label; the Host
    * call (which starts or stops the child MCP process) runs in the background
@@ -1219,6 +1260,7 @@ export function McpSection(props: McpSectionProps & { standalone?: boolean }): R
         onUpdateLifecycle={setMcpLifecycle}
         t={t}
         onClose={closeEditor}
+        onRemove={removeEditor}
         onSubmit={submitEditor}
         onSaved={finishEditor}
       />

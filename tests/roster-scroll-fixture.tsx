@@ -71,7 +71,7 @@ const common = {
   presetName,
   setMcpLoading: async () => {}, setOptimize: async () => {}, updateMcpDescription: async () => {}, updateMcpTools: async () => {},
   setLifecycleDefault: async () => {}, setMcpLifecycle: async () => {},
-  addMcp: mutation, editMcp: mutation, disableMcp: mutation,
+  addMcp: mutation, editMcp: mutation, disableMcp: mutation, removeMcp: mutation,
   describeMcp: async (request: { target: { scope: 'global' } | { scope: 'preset'; agentPreset: string }; entryId: string }) => ({
     target: request.target, entryId: request.entryId,
     serverName: rows.find(row => row.entryId === request.entryId)?.serverName ?? 'fixture',

@@ -128,12 +128,40 @@ export function findPresetDeclaration(ctx: Context, id: string): PresetDeclarati
 }
 
 /**
- * Apply one Loader patch to a preset's declared child rows.
+ * Rewrite a preset's declared child rows.
  *
- * The editor owns the profile lock, so the read-validate-patch-write cycle runs
+ * The editor owns the profile lock, so the read-validate-rewrite cycle runs
  * against the state another editor would see, and its Loader reconcile mounts or
  * unmounts exactly the rows the declaration changed — a separate refresh step
  * would only repeat that work.
+ * @param ctx - host context carrying `configEditor`.
+ * @param declaration - the preset to edit.
+ * @param validate - target and duplicate checks run against the rows being replaced.
+ * @param transform - maps the declared child rows to the rows to write back.
+ * @returns a promise resolving after the profile patch and its reconcile commit.
+ * @throws an MCP Remote error when no editor is mounted.
+ */
+export async function updatePresetRows(
+  ctx: Context,
+  declaration: PresetDeclaration,
+  validate: (rows: EntryOptions[]) => void,
+  transform: (rows: EntryOptions[]) => EntryOptions[],
+): Promise<void> {
+  const editor = profileEditor(ctx)
+  if (editor === undefined) {
+    throw new RemoteError('mcp/unavailable', 'agent preset MCP authoring is unavailable', {
+      reason: 'configEditor is not mounted in this composition',
+    })
+  }
+  await editor.edit(declaration.entry, (current) => {
+    const rows = declaredRows(current, declaration.id)
+    validate(rows)
+    return { ...current, plugins: transform(rows) }
+  })
+}
+
+/**
+ * Apply one Loader patch to a preset's declared child rows.
  * @param ctx - host context carrying `configEditor`.
  * @param declaration - the preset to edit.
  * @param patch - one Loader patch applied to the declared child rows.
@@ -149,15 +177,5 @@ export async function writePresetRows(
   validate: (rows: EntryOptions[]) => void,
   warn: PatchWarning,
 ): Promise<void> {
-  const editor = profileEditor(ctx)
-  if (editor === undefined) {
-    throw new RemoteError('mcp/unavailable', 'agent preset MCP authoring is unavailable', {
-      reason: 'configEditor is not mounted in this composition',
-    })
-  }
-  await editor.edit(declaration.entry, (current) => {
-    const rows = declaredRows(current, declaration.id)
-    validate(rows)
-    return { ...current, plugins: applyEntryPatchRows(rows, [patch], warn) }
-  })
+  await updatePresetRows(ctx, declaration, validate, (rows) => applyEntryPatchRows(rows, [patch], warn))
 }

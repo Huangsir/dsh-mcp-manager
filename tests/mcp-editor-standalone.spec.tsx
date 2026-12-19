@@ -94,6 +94,7 @@ function makeProps(): McpSectionProps {
     addMcp: async () => ({ target: { scope: 'global' }, entryId: 'alpha', serverName: 'alpha', disabled: false }),
     editMcp: async () => ({ target: { scope: 'global' }, entryId: 'alpha', serverName: 'alpha', disabled: false }),
     disableMcp: async () => ({ target: { scope: 'global' }, entryId: 'alpha', serverName: 'alpha', disabled: false }),
+    removeMcp: async () => ({ target: { scope: 'global' }, entryId: 'alpha', serverName: 'alpha' }),
     describeMcp: async () => ({ target: { scope: 'global' }, entryId: 'alpha', serverName: 'alpha', spec: { type: 'stdio', command: 'node' }, disabled: false }),
     listMcpTools: async () => ({ tools: [] }),
     readMcpToolsCache: async () => ({ cached: false }),

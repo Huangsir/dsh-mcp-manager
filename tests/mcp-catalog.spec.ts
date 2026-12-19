@@ -130,6 +130,34 @@ describe('durable MCP catalogue', () => {
     expect(after.size).toBe(0)
   })
 
+  it('forgets one connection: its record and every row key bound to it', async () => {
+    const db = storage()
+    const catalog = new McpCatalog(db)
+    catalog.remember(local, record, 'a')
+    catalog.getFor('b', local)
+    catalog.remember(remote, record, 'c')
+
+    // Another connection's record is not this one, deleted or not.
+    expect(catalog.forget({ ...local, command: 'other' } as typeof local)).toBe(false)
+    expect(catalog.size).toBe(2)
+
+    expect(catalog.forget(local)).toBe(true)
+    expect(catalog.size).toBe(1)
+    expect(catalog.get('a')).toBeUndefined()
+    expect(catalog.get('b')).toBeUndefined()
+    expect(catalog.peek(local)).toBeUndefined()
+    expect(catalog.get('c')).toBeDefined()
+    // Nothing left to forget.
+    expect(catalog.forget(local)).toBe(false)
+
+    await catalog.flush()
+    const restored = new McpCatalog(db)
+    await restored.restore()
+    expect(restored.size).toBe(1)
+    expect(restored.peek(local)).toBeUndefined()
+    expect(restored.peek(remote)).toBeDefined()
+  })
+
   it('clear/close block discoveries started before their epoch', async () => {
     const catalog = new McpCatalog()
     const old = catalog.epoch

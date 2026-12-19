@@ -166,6 +166,37 @@ export function entryIds(rows: readonly EntryOptions[]): Set<string> {
   return ids
 }
 
+/**
+ * Take every row with one id out of an entry list, nested group rows included.
+ *
+ * A Loader patch has no delete, so a row is deleted by writing the list back
+ * without it. A group emptied this way stays as an empty group: only its
+ * children were named by the row id. The list given is not edited in place.
+ * @param rows - entry rows at the current composition level.
+ * @param id - row id to take out.
+ * @returns the rows to write back, and how many were taken out.
+ */
+export function withoutEntryRows(rows: readonly EntryOptions[], id: string): { rows: EntryOptions[]; removed: number } {
+  let removed = 0
+  const next: EntryOptions[] = []
+  for (const row of rows) {
+    if (row.id === id) {
+      removed += 1
+      continue
+    }
+    if (row.group === true && Array.isArray(row.config)) {
+      const inner = withoutEntryRows(row.config as EntryOptions[], id)
+      if (inner.removed > 0) {
+        removed += inner.removed
+        next.push({ ...row, config: inner.rows })
+        continue
+      }
+    }
+    next.push(row)
+  }
+  return { rows: next, removed }
+}
+
 /** Reject a preset path that traverses a symbolic link. */
 async function assertNoSymlink(path: string): Promise<void> {
   let current = resolve(path)
@@ -181,6 +212,48 @@ async function assertNoSymlink(path: string): Promise<void> {
     if (parent === current) return
     current = parent
   }
+}
+
+/**
+ * Rewrite an entry-list file from the rows it declares, and replace it atomically.
+ *
+ * Reading, checking and writing run under one file lock, so the rows
+ * `transform` receives are the rows on disk when the write lands.
+ * @param filename - YAML or JSON entry-list path.
+ * @param target - the Remote target used in actionable failure details.
+ * @param validate - target and duplicate checks run against locked disk state.
+ * @param transform - maps the rows read to the rows to write back.
+ * @returns a promise resolving after the atomic replacement is committed.
+ * @throws an MCP Remote error when the file cannot be read or parsed.
+ */
+export async function updateEntryListFile(
+  filename: string,
+  target: McpTarget,
+  validate: (rows: EntryOptions[]) => void,
+  transform: (rows: EntryOptions[]) => EntryOptions[],
+): Promise<void> {
+  await assertNoSymlink(filename)
+  await withFileLock(filename, async () => {
+    await assertNoSymlink(filename)
+    let parsed: unknown
+    try {
+      parsed = entryListYaml.parse(await readFile(filename, 'utf8'))
+    } catch (cause) {
+      const reason = String(cause)
+      throw new RemoteError('mcp/invalid', 'MCP entry-list file could not be read', { target, reason }, { cause })
+    }
+    const problem = entryListProblem(parsed)
+    if (problem !== undefined) {
+      throw new RemoteError('mcp/invalid', 'MCP entry-list file is not valid', { target, reason: problem })
+    }
+    const rows = parsed as EntryOptions[]
+    validate(rows)
+    const next = transform(rows)
+    const content = extname(filename).toLowerCase() === '.json'
+      ? JSON.stringify(next, null, 2) + '\n'
+      : entryListYaml.stringify(next)
+    await writeFileAtomic(filename, content, { mode: 0o600, dirMode: 0o700 })
+  })
 }
 
 /**
@@ -200,28 +273,7 @@ export async function writeEntryListFile(
   validate: (rows: EntryOptions[]) => void,
   warn: PatchWarning,
 ): Promise<void> {
-  await assertNoSymlink(filename)
-  await withFileLock(filename, async () => {
-    await assertNoSymlink(filename)
-    let parsed: unknown
-    try {
-      parsed = entryListYaml.parse(await readFile(filename, 'utf8'))
-    } catch (cause) {
-      const reason = String(cause)
-      throw new RemoteError('mcp/invalid', 'MCP entry-list file could not be read', { target, reason }, { cause })
-    }
-    const problem = entryListProblem(parsed)
-    if (problem !== undefined) {
-      throw new RemoteError('mcp/invalid', 'MCP entry-list file is not valid', { target, reason: problem })
-    }
-    const rows = parsed as EntryOptions[]
-    validate(rows)
-    const next = applyEntryPatchRows(rows, [patch], warn)
-    const content = extname(filename).toLowerCase() === '.json'
-      ? JSON.stringify(next, null, 2) + '\n'
-      : entryListYaml.stringify(next)
-    await writeFileAtomic(filename, content, { mode: 0o600, dirMode: 0o700 })
-  })
+  await updateEntryListFile(filename, target, validate, (rows) => applyEntryPatchRows(rows, [patch], warn))
 }
 
 /**

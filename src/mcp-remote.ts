@@ -13,12 +13,14 @@ import {
   isRootAnchorInclude,
   MCP_CLIENT_MODULE,
   presetLeafId,
+  updateEntryListFile,
+  withoutEntryRows,
   writeEntryListFile,
   writableGlobalIncludes,
 } from './mcp-authoring.ts'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
-import { findPresetDeclaration, writePresetRows, type PresetDeclaration } from './preset-source.ts'
-import { assertServerName, declaredServerName, mcpEntryConfig, rowEntryConfig, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
+import { findPresetDeclaration, updatePresetRows, writePresetRows, type PresetDeclaration } from './preset-source.ts'
+import { assertServerName, declaredServerName, mcpEntryConfig, rowEntryConfig, rowServerName, specFromEntryConfig, type McpEntryConfig } from './mcp-config.ts'
 import { describeMcpConfigIssues, diagnoseRowConfig } from './mcp-diagnostics.ts'
 import { mcpRowKey } from './mcp-gate.ts'
 import { connectLazyWithin } from './lazy-mcp.ts'
@@ -54,6 +56,8 @@ import type {
   McpToolRow,
   ReadMcpToolsCacheRequest,
   ReadMcpToolsCacheResult,
+  RemoveMcpRequest,
+  RemoveMcpResult,
 } from './types.ts'
 import { McpCatalog, catalogIdentity } from './mcp-catalog.ts'
 import type { LazyTool } from './mcp-carrier.ts'
@@ -304,6 +308,20 @@ export class McpManager extends TypertRemoteService {
   @Remote('disableMcp')
   async disableMcp(request: DisableMcpRequest): Promise<McpMutationResult> {
     const result = await this.enqueue(() => this.disable(request))
+    await this.gate.reconcile()
+    return result
+  }
+
+  /**
+   * Delete one MCP client row from its composition.
+   * @param request - target and the row to delete.
+   * @returns the deleted row's identity, after the composition has dropped it.
+   * @throws a typed MCP error when the target is unavailable, the file being
+   *   written does not declare the row, or the reload kept the row mounted.
+   */
+  @Remote('removeMcp')
+  async removeMcp(request: RemoveMcpRequest): Promise<RemoveMcpResult> {
+    const result = await this.enqueue(() => this.remove(request))
     await this.gate.reconcile()
     return result
   }
@@ -706,6 +724,66 @@ export class McpManager extends TypertRemoteService {
       if (!request.disabled) assertRunnableConfig(target, row.config)
     }, this.warnPatch)
     return { target, entryId, serverName, disabled: request.disabled }
+  }
+
+  /**
+   * Take one MCP client row out of the composition that declares it.
+   *
+   * A Loader patch has no delete, so the declaring list is written back
+   * without the row: the Include's own file for a global row — never
+   * `loader.remove`, which would serialize the patched tree into the user's
+   * file — and the preset's declaration for a preset row. Nothing is asked of
+   * the row's configuration: a row that cannot start still has to be removable.
+   * Only the file being written has to declare the row.
+   *
+   * Once the composition has dropped the row, the two things that still
+   * describe it are dropped too: the preload gate's hold on that entry, which
+   * no later event would undo, and the discovery catalogue's record of the
+   * connection it declared.
+   * @param request - target and the row to delete.
+   * @returns the deleted row's identity.
+   * @throws a typed MCP error when the row is not declared by the file being
+   *   written, or the Include reload kept it mounted.
+   */
+  private async remove(request: RemoveMcpRequest): Promise<RemoveMcpResult> {
+    const target = validateTarget(request.target)
+    validateEntryId(request.entryId, target, false)
+    // Set inside the locked read, where the row's own config is authoritative.
+    const deleted: { config: McpEntryConfig | undefined } = { config: undefined }
+    if (target.scope === 'global') {
+      const include = await this.globalInclude(target)
+      const entry = this.liveGlobalEntry(request.entryId, target)
+      const rowId = entry.options.id
+      const serverName = rowServerName(entry.options.config, rowId)
+      await updateEntryListFile(include.tree.filename, target, (rows) => {
+        const row = this.globalFileRow(rows, rowId, target, include.tree.filename)
+        deleted.config = rowEntryConfig(row.config, serverName)
+      }, (rows) => withoutEntryRows(rows, rowId).rows)
+      await include.tree.refresh()
+      if ([...include.tree.entries()].some(row => row.options.id === rowId)) {
+        throw new RemoteError('mcp/invalid', `global MCP row "${rowId}" was taken out of ${include.tree.filename} but is still mounted`, {
+          target,
+          reason: 'the composition or a patch layer also declares the row, so the Include reload kept it',
+        })
+      }
+      this.gate.forgetRow?.(rowId, true)
+      const forgotten = deleted.config
+      if (forgotten !== undefined) this.catalog.forget(forgotten)
+      return { target, entryId: entry.id, serverName }
+    }
+
+    const preset = await this.resolvePreset(target)
+    const entryId = presetLeafId(request.entryId)
+    let serverName = entryId
+    await updatePresetRows(this.ctx, preset, (rows) => {
+      const row = this.presetMcpRow(rows, entryId, target)
+      serverName = rowServerName(row.config, entryId)
+      deleted.config = rowEntryConfig(row.config, serverName)
+    }, (rows) => withoutEntryRows(rows, entryId).rows)
+    this.gate.forgetRow?.(entryId, false)
+    const config = deleted.config
+    if (config !== undefined) this.catalog.forget(config)
+    return { target, entryId, serverName }
   }
 
   /**

@@ -744,6 +744,22 @@
   gap: 8px;
 }
 
+/* The delete action sits at the other end of the footer from save and cancel:
+   it is destructive, so it neither neighbours the primary action nor reads
+   like one. Its colour applies only while it can be clicked — a disabled one
+   takes the button's own disabled look. */
+.formActions .removeButton {
+  margin-right: auto;
+}
+
+.formActions .removeButton:not(:disabled) {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.formActions .removeButton:not(:disabled):hover {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
 .formField {
   display: flex;
   flex-direction: column;

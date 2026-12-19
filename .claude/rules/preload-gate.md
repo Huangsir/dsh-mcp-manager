@@ -94,6 +94,12 @@ paths:
    `mounts the row under eager and mounts it again after suppression` 固定了这些路径。
    被抑制的行(两个平面、三条路径)的 fiber/状态都可能读成"已停止",所以 gate 单独登记 `suppressedEntryIds()`;
    名册据此报 `fiberPhase: 'held'`(见「名册读取」),UI 对它不显示标记。
+5. **被删行的 hold 要由删除路径显式清掉(D66)。** 行被删后 Loader 直接丢弃它的 Entry,没有任何事件会去撤销按在
+   它身上的 hold;残留的 hold 记在行 id 下,同 id 重建后 `preHeld[id]` 是「旧的 + 新的」,切回 `eager` 时
+   `releaseGlobalHold` 取到旧的那条,对已被丢弃的 Entry 调 `update` 拉起没人跟踪的 fiber,新行的 hold 反而没放行。
+   `forgetRow(entryId, global)` 只撤销该叶子 id 下属于该平面的 hold,不挂载任何东西,由 `removeMcp` 在写回并重载
+   成功后调用。**不要在 `reconcile` 里按「是否出现在活树里」做通用清理**:`createPresetMountReader.read()` 会跳过
+   仍在激活的树(`presetId === undefined → continue`),通用清理会误删正在构建的 preset 行的 hold。
 
 同名坑:**`@Remote` 方法的形参名必须是 `request`**。网关按方法签名推导 descriptors,写成 `_request` 会让调用方收到
 `args fields do not match the descriptor: unexpected "request"`,而客户端如果吞掉这个错误,表现就是"开关没反应"。

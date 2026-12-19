@@ -535,5 +535,44 @@ describe('global plane', () => {
     expect(entry.init).toHaveBeenCalled()
     gate.dispose()
   })
-})
 
+  it('forgets the hold on a deleted row, in one plane only, without mounting anything', async () => {
+    const { include } = includeFixture([{ id: 'shared', name: MCP }])
+    // One gate for both planes: the include's tree is the global one, the
+    // composed tree below is a preset's.
+    const ctxWithLoader = {
+      root: { fiber: {} },
+      get: (name: string) => (name === 'loader' ? { entries: () => [include] } : undefined),
+    } as unknown as Context
+    const gate = createMcpPreloadGate(ctxWithLoader, () => 'dynamic', Object.assign(() => [], { ownsTree: () => true }), vi.fn())
+    const global = entryUnderConstruction()
+    const globalOriginal = global.entry.update
+    gate.onEntryInit(global.entry)
+    global.entry.parent = { tree: (include as { subtree: unknown }).subtree }
+    await global.entry.update(rowOptions('shared') as never)
+    const preset = entryUnderConstruction()
+    const presetOriginal = preset.entry.update
+    gate.onEntryInit(preset.entry)
+    preset.entry.parent = { tree: { entries: () => [], ctx: {} } }
+    await preset.entry.update(rowOptions('standard:shared') as never)
+    expect(gate.suppressedEntryIds()).toEqual(['shared'])
+
+    // The global row is deleted: its hold is undone where the Loader has
+    // already dropped the entry, so nothing is asked to mount again.
+    expect(gate.forgetRow!('shared', true)).toBe(true)
+    expect(global.entry.update).toBe(globalOriginal)
+    expect(globalOriginal).toHaveBeenCalledTimes(1)
+    expect(Object.getOwnPropertyDescriptor(global.entry, 'disabled')).toBeUndefined()
+    expect(global.entry.init).not.toHaveBeenCalled()
+    // A preset's row under the same leaf id is another row: still held.
+    expect(Object.getOwnPropertyDescriptor(preset.entry, 'disabled')?.value).toBe(true)
+    expect(gate.suppressedEntryIds()).toEqual(['shared'])
+    expect(gate.forgetRow!('shared', true)).toBe(false)
+
+    expect(gate.forgetRow!('shared', false)).toBe(true)
+    expect(preset.entry.update).toBe(presetOriginal)
+    expect(gate.suppressedEntryIds()).toEqual([])
+    expect(gate.forgetRow!('omega', true)).toBe(false)
+    gate.dispose()
+  })
+})

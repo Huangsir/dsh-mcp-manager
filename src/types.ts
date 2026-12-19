@@ -90,6 +90,24 @@ export interface DisableMcpRequest {
   readonly disabled: boolean
 }
 
+/** Request to delete one MCP client row from its composition. */
+export interface RemoveMcpRequest {
+  /** Composition containing the row. */
+  readonly target: McpTarget
+  /** Loader row id, or the preset row id. */
+  readonly entryId: string
+}
+
+/** Identity of the MCP client row a deletion took out. */
+export interface RemoveMcpResult {
+  /** Composition that owned the row. */
+  readonly target: McpTarget
+  /** Address of the row in the source composition, as the Loader reported it. */
+  readonly entryId: string
+  /** Namespace the row answered to before it was deleted. */
+  readonly serverName: string
+}
+
 /** Request to read one MCP client row's current connection spec. */
 export interface DescribeMcpRequest {
   /** Composition containing the row. */

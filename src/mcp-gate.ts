@@ -101,6 +101,20 @@ export interface McpPreloadGate {
    * @returns whether a hold was actually released.
    */
   releaseGlobalHold?(entryId: string): boolean
+  /**
+   * Forget the holds kept on one row that has left its composition.
+   *
+   * A deleted row is never seen again: the reload that drops it disposes its
+   * entry without a word to this gate, so the hold taken before it mounted —
+   * and the `disabled` shadow that hold installed — would stay in the
+   * bookkeeping under the row id a recreated row later takes. Releasing such a
+   * stale hold would ask an entry the Loader already dropped to mount again.
+   * The hold is only undone here; nothing is asked to mount.
+   * @param entryId - the deleted row's leaf id.
+   * @param global - the plane the deleted row lived in.
+   * @returns whether a hold was forgotten.
+   */
+  forgetRow?(entryId: string, global: boolean): boolean
   /** Keys of the rows the gate currently suppresses, for the settings UI. */
   suppressedKeys(): readonly string[]
   /**
@@ -558,6 +572,30 @@ export function createMcpPreloadGate(
     return true
   }
 
+  /**
+   * Undo the holds on one row id that came from one plane, mounting nothing.
+   *
+   * A row id is not unique across planes: a preset may declare a row named
+   * like a deleted global one, and its hold is another row's. Only the holds
+   * tagged with the deleted row's plane are undone, so that row stays held
+   * until its own composition or a mode change releases it.
+   * @param entryId - the deleted row's leaf id.
+   * @param global - the plane the deleted row lived in.
+   * @returns whether any hold was undone.
+   */
+  const forgetRow = (entryId: string, global: boolean): boolean => {
+    const holds = preHeld.get(entryId)
+    if (holds === undefined) return false
+    let forgotten = false
+    for (const hold of [...holds]) {
+      if (hold.global !== global) continue
+      dropPreHeld(entryId, hold)
+      hold.undo()
+      forgotten = true
+    }
+    return forgotten
+  }
+
   /** Hand every pre-held row back to its own declaration. */
   const releasePreHeld = (): void => {
     for (const entryId of [...preHeld.keys()]) releasePreHeldRow(entryId)
@@ -855,6 +893,7 @@ export function createMcpPreloadGate(
     onEntryInit: (entry) => { namePreHeld(entry); holdBeforeMount(entry) },
     globalRows: readGlobalRows,
     releaseGlobalHold,
+    forgetRow,
     stateFor: (target, entryId) => states.get(mcpRowKey(target, presetLeafId(entryId))),
     presetRows: () => presetRows,
     suppressedKeys: () => [...states.entries()].filter(([, state]) => state.suppressed).map(([key]) => key),

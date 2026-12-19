@@ -2307,3 +2307,10 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 用「帮我看看现在创意管家有哪些标签分类」触发 `agent/inbox/claimed`，验证 `ttlMs: 0` 的 `tagcategory_list` 与已记录的服务指令在首步完成注册。重复领取时保留注册，首次调用时核对连接清单，撤回或被当前规则隐藏的工具会在调用上游前被拒绝。两种提示模式均覆盖重复命中、新命中、未写入快照和快照被移除的场景。
 - 全量单测 48 文件、758 项通过，元数据 2 项通过，类型检查与构建通过。客户端产物没有差异。
 - 定向运行 `resource-first.harness.spec.ts` 的 3 项测试均通过，使用本地 `@deepseek-ai` 0.1.7-rc.2 的 Loader、事件分发与作用域，验证模拟 stdio 服务和零有效期 HTTP 服务的首步注册、首次读取资源才连接，以及显式加载接手。完整 `test:harness` 需要宿主源码 checkout，本机未运行。没有连接真实 DAM 或调用模型。
+
+## 2026-12-19 删除 MCP 服务器（D66）
+
+- 新增 `tests/mcp-remove.spec.ts` 14 项：`withoutEntryRows`（顶层、嵌套 group 保留空 group、重复与不存在）、`updateEntryListFile`（YAML 与 JSON 写回、校验失败时文件不变）、`updatePresetRows`（经 editor 重写、无 editor 报 `mcp/unavailable`）、`removeMcp`（全局成功、补丁层声明的行报 `mcp/read-only` 且不写、不存在报 `mcp/not-found`、preset 成功与不存在、重载后仍挂载报 `mcp/invalid` 且不清缓存）。`tests/mcp-catalog.spec.ts` +1（`forget` 删记录与所有绑定，其它连接保留，落盘后重读一致）。`tests/mcp-gate.spec.ts` +1（`forgetRow` 只撤该平面的 hold、不触发 `update`、同叶子 id 的 preset hold 不受影响、再调返回 false）。
+- 新增 `tests/mcp-remove-editor.spec.tsx` 9 项：点击即删（不调 `window.confirm`、入参 `{ target, entryId }`、弹窗关闭、名册重读且该行消失、横幅「已删除 MCP 服务器」、描述/规则/自动关闭按序清空且都在删除之后）、preset 行按预设寻址、宿主拒绝时弹窗留在原处并在自己的错误行显示原因、无重试按钮、清理方法未被调、进行中显示「正在删除……」且删除/取消/保存都禁用、设置清理失败走横幅且不回滚、新增模式无按钮、无 entry id 无按钮、只读行打不开编辑弹窗、中文文案。
+- 结果：`pnpm run typecheck` 退出码 0；`pnpm test` **50 文件 / 783 项通过**（基线 48 / 758，+2 文件 +25 项）；`pnpm run test test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/index.mjs`（SHA-256 `230925dc…`，338 802 字节）与 `lib/client.js`（`accc9069…`，261 990 字节）随源码重建并一起提交；`git diff --check` 退出码 0。
+- 没有做的（未验证项）：`pnpm run test:harness` 未跑（本机无 harness 源码 checkout）；没有在真实 Harness 实例里点过这个按钮——Include 的真实重载、闸门 hold 在真 Loader 上的清理、连接池对被删行连接的释放，都只在假对象上验证过。

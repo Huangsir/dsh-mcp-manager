@@ -76,6 +76,7 @@ export const TYPERT_REMOTE: TypertRemoteContribution = {
     descriptor('addMcp'),
     descriptor('editMcp'),
     descriptor('disableMcp'),
+    descriptor('removeMcp'),
     descriptor('describeMcp'),
     descriptor('listMcps'),
     descriptor('enableGlobalPlane'),
