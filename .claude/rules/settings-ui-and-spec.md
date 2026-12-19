@@ -204,7 +204,8 @@ paths:
    `SegmentedTabs`;每个分段 `aria-controls` 指向的面板都要真实存在(未选中的挂 `hidden`,并且自绘
    `display` 的容器必须补 `.panel[hidden] { display: none }`,否则 `[hidden]` 会被自己的 `display: flex` 盖掉)。
    按钮只有 `sm`=28px 与 `md`=36px 两档:**标准里的 32px 档在这套 primitives 里没有对应变体,弹窗按钮保持
-   `sm`**,不要为此手写 32px 高度。字号成对:能用角色 token 就写 `font: var(--dsw-font-*)`,代码文本写
+   `sm`**,不要为此手写 32px 高度。宿主 `Modal` 的页脚右对齐,放进页脚的自定义按钮行要 `width: 100%`,否则按钮行按内容收缩,
+    靠左的按钮靠 `margin-right: auto` 推不到页脚最左(1.19.2 的「删除」)。字号成对:能用角色 token 就写 `font: var(--dsw-font-*)`,代码文本写
    `font: 12px/18px var(--ds-font-family-code)`;**禁止只写 `font-size`**。焦点环统一
    `outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))`
    (`--dsw-focus-ring-color` 在指针模态下解析为 `transparent`,fallback 是必需的)。**当前安装的 ui-primitives

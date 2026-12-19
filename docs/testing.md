@@ -2323,3 +2323,12 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 验证：取 v1.19.0 与本次产物里真实生成的注入代码（样式正文换成占位串），在隔离的 Chrome 里执行。旧代码在已有旧表的页面上不注入，复现问题；新代码原位替换、后面的样式表顺序不变，同插件的另一张表与 `dsh-mcp-manager-plus` 的同名表都不动；重复执行不多出表；换一个内容摘要的后续构建同样原位替换；空页面上照旧追加。产物的差异只有三张样式表的注入代码，样式正文与类名表未变。
 - 读数：`pnpm run typecheck` 退出码 0；`pnpm test` 50 文件 / 783 项通过；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/client.js` SHA-256 `50e28dae…`（263 135 字节，比 1.19.0 多 1 145 字节），`lib/index.mjs` 未变；`git diff --check` 退出码 0。
 - 没有做的：没在桌面 App 窗口里复看（浏览器连接该 Host 需要配对令牌）；删除按钮仍未经真机点击。
+
+## 2026-12-19 删除按钮落到页脚最左（v1.19.2）
+
+- 现象：v1.19.1 装进桌面 profile 后「删除」已是红色，但仍然紧挨「取消」，没有落到页脚最左（用户截图）。
+- 查明：样式表换新这一步已经生效，剩下的是布局问题。宿主 `Modal` 的页脚是右对齐的 flex 容器，插件的按钮行 `.formActions` 是它里面按内容收缩的一项，v1.19.1 下只有 154px 宽；`margin-right: auto` 只能把「删除」推到按钮行自己的左端，推不到页脚左端。上一轮量位置时把页脚强设成 900px，这一点被掩盖了。
+- 修法：`.formActions` 加 `width: 100%`，按钮行占满页脚（`src/client/McpSection.module.css`，只多这一条声明）。
+- 验证：取宿主真实的 `Modal.module.css`、`Button.module.css` 和插件两版样式表，在隔离的无头 Chrome 里按真实结构（页脚 → 按钮行 → 删除 / 取消 / 保存）渲染后量位置。v1.19.1：按钮行宽 154px，「删除」左缘 462px，「取消」左缘 516px。改后：按钮行宽 592px（与页脚内容区同宽），「删除」左缘 24px，和页脚文字左缘重合，「取消」「保存」位置不变。
+- 读数：`pnpm run typecheck` 退出码 0；`pnpm test` 50 文件 / 783 项通过；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/client.js` SHA-256 `97deee58…`（263 146 字节），`lib/index.mjs` 未变；`git diff --check` 退出码 0。
+- 没有做的：没在桌面 App 窗口里复看（浏览器连接该 Host 需要配对令牌）；删除按钮仍未经真机点击。

@@ -736,12 +736,17 @@
   display: none;
 }
 
+/* The host dialog's footer is a right-aligned flex row and this row is one
+   shrink-wrapped item in it, as wide as its buttons. It has to take the
+   footer's full width, or the delete action's auto margin below has no room
+   to push it to the other end. */
 .formActions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  width: 100%;
 }
 
 /* The delete action sits at the other end of the footer from save and cancel:

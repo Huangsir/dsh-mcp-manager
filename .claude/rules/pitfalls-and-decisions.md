@@ -15,7 +15,7 @@ paths:
 4. client 包不是 `window.__ModuleLoader__.load` 格式 → 浏览器加载失败。
 5. **新 Remote 方法漏掉 `src/remote.ts` 的 descriptor** → 客户端调用失败,浏览器可能只显示
    "Failed to load plugins",不打印原因。
-6. CSS module 里 JSX 引用但 CSS 未定义的类 → `undefined`,静默无样式(改样式后核对类名齐全)。同一种「没样式」还有一个来源:插件更新后页面没有整页刷新,脚本已是新的、样式表还是旧的 —— 样式表标签只按文件名登记,页面里已有旧表时新表不再注入(1.19.0 的删除按钮因此既不靠左也不红)。自 1.19.1 起标签按「文件名 + 内容摘要」登记,并在旧表所在位置换上新表(`build-client.mjs`)。
+6. CSS module 里 JSX 引用但 CSS 未定义的类 → `undefined`,静默无样式(改样式后核对类名齐全)。同一种「没样式」还有一个来源:插件更新后页面没有整页刷新,脚本已是新的、样式表还是旧的 —— 样式表标签只按文件名登记,页面里已有旧表时新表不再注入(1.19.0 的删除按钮因此既不靠左也不红)。自 1.19.1 起标签按「文件名 + 内容摘要」登记,并在旧表所在位置换上新表(`build-client.mjs`)。同类的第二种表现:样式表已是新的,「删除」却仍紧挨「取消」 —— 宿主 `Modal` 页脚右对齐,按钮行 `.formActions` 按内容收缩(154px),`margin-right: auto` 推不出去;按钮行要 `width: 100%`(1.19.2)。量这类位置时别给容器强设宽度,会把收缩掩盖掉。
 7. `HANDOFF_ID` 不等于包名 → bundle 加载后没有注册启动图等待的 factory,Web 汇总为 `import failed`。
 8. **把 live preset 行当"声明真值"读** → gate 会把自己摘掉的行当成用户禁用,切回 `eager` 也永远不再挂载。
 9. 依赖 `livePresetMounts` → 新版 registry 已删除导出，ESM 链接直接失败；使用 `src/preset-mounts.ts` 的公开接口适配。
