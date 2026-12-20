@@ -119,6 +119,22 @@ afterEach(async () => {
   container?.remove()
 })
 
+describe('connection spec examples', () => {
+  it('fills the complete empty stdio example', async () => {
+    await mount()
+    await click(t('mcp.form.exampleStdio'))
+    const field = [...container.querySelectorAll('textarea')].find(item => item.getAttribute('aria-label') === t('mcp.form.json'))
+    expect(field?.value).toBe(JSON.stringify({ type: 'stdio', command: '', args: [], env: {}, cwd: '' }, null, 2))
+  })
+
+  it('fills the complete empty streamable-http example', async () => {
+    await mount()
+    await click(t('mcp.form.exampleStreamableHttp'))
+    const field = [...container.querySelectorAll('textarea')].find(item => item.getAttribute('aria-label') === t('mcp.form.json'))
+    expect(field?.value).toBe(JSON.stringify({ type: 'streamable-http', url: '', headers: {} }, null, 2))
+  })
+})
+
 describe('new MCP connection probe', () => {
   it('shows local catalogue persistence, guards duplicate clicks and does not save the declaration or tool rules', async () => {
     const pending = deferred<ListMcpToolsResult>()

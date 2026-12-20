@@ -2332,3 +2332,9 @@ what matches, or `tool` for one tool and its argument schema — and `mcp_unload
 - 验证：取宿主真实的 `Modal.module.css`、`Button.module.css` 和插件两版样式表，在隔离的无头 Chrome 里按真实结构（页脚 → 按钮行 → 删除 / 取消 / 保存）渲染后量位置。v1.19.1：按钮行宽 154px，「删除」左缘 462px，「取消」左缘 516px。改后：按钮行宽 592px（与页脚内容区同宽），「删除」左缘 24px，和页脚文字左缘重合，「取消」「保存」位置不变。
 - 读数：`pnpm run typecheck` 退出码 0；`pnpm test` 50 文件 / 783 项通过；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/client.js` SHA-256 `97deee58…`（263 146 字节），`lib/index.mjs` 未变；`git diff --check` 退出码 0。
 - 没有做的：没在桌面 App 窗口里复看（浏览器连接该 Host 需要配对令牌）；删除按钮仍未经真机点击。
+
+## 2026-12-20 JSON 配置示例
+
+- 配置编辑器的 JSON 文本框前增加两个按钮：`stdio` 与 `streamable-http`。点击会直接替换当前 JSON，使用现有扁平格式；stdio 写出 `type`、`command`、`args`、`env`、`cwd`，远端写出 `type`、`url`、`headers`。只有 `type` 填入协议值，其余字段保持空值或空对象，用户可以继续填写。
+- 新增 `tests/mcp-connection-probe.spec.tsx` 2 项，分别核对两个按钮写入的完整 JSON。`pnpm run typecheck` 退出码 0；`pnpm test` **50 文件 / 785 项通过**；`pnpm run test:metadata` 2 项通过；`pnpm run build` 退出码 0，`lib/client.js` SHA-256 `a689975d…`，`lib/index.mjs` SHA-256 `230925dc…`；`git diff --check` 退出码 0；Impeccable UI 静态检查无发现。
+- 没有做的：未在真实桌面 App 窗口里点击示例，未做真实 MCP 连接探测。示例字段为空是刻意设计，直接点「探测连接」会因缺少 command 或 URL 失败，填写后再探测即可。

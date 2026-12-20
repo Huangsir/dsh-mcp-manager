@@ -172,6 +172,12 @@ function specJson(describe: DescribeMcpResult | undefined): string {
   return JSON.stringify(flattenSpec(spec), null, 2)
 }
 
+/** Complete, empty connection documents for the two transports the editor stores. */
+const SPEC_EXAMPLES = {
+  stdio: JSON.stringify({ type: 'stdio', command: '', args: [], env: {}, cwd: '' }, null, 2),
+  'streamable-http': JSON.stringify({ type: 'streamable-http', url: '', headers: {} }, null, 2),
+} as const
+
 /**
  * Canonical in-memory comparison key for a normalized connection config.
  *
@@ -356,6 +362,15 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
   const resetProbe = (): void => {
     probeRun.current = null
     setProbe(null)
+  }
+  /** Replace the JSON document with one of the complete transport examples. */
+  const applySpecExample = (text: string): void => {
+    resetProbe()
+    jsonBox.current = text
+    setJson(text)
+    setJsonError(null)
+    setLocalError(null)
+    syncName(text)
   }
   const close = (): void => {
     resetProbe()
@@ -1066,7 +1081,7 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
               <span className={css.fieldHint}>{t('mcp.form.scope.hint')}</span>
             </label>
           )}
-          <label className={css.formField}>
+          <div className={css.formField}>
             <span className={css.formLabel}>
               {t('mcp.form.serverName')}
               <span className={css.requiredMark} aria-hidden="true">*</span>
@@ -1084,7 +1099,7 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
                 setLocalError(null)
               }}
             />
-          </label>
+          </div>
           {/* The description feeds on-demand tool search and proactive matching
               (never written into the system prompt). 全部加载 runs neither, so
               there the field would promise something that is never used. */}
@@ -1099,7 +1114,7 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
               />
             </label>
           )}
-          <label className={css.formField}>
+          <div className={css.formField}>
             {/* The document's own verdict sits on the label line, beside the
                 field it is about: under the box it would be the last thing the
                 scrolling dialog shows, and the author would have to hunt for it. */}
@@ -1108,6 +1123,24 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
               <span className={css.requiredMark} aria-hidden="true">*</span>
               {jsonError === null ? null : <span className={css.fieldError} role="alert">{jsonError}</span>}
             </span>
+            <div className={css.jsonExamples}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={formDisabled}
+                onClick={() => { applySpecExample(SPEC_EXAMPLES.stdio) }}
+              >
+                {t('mcp.form.exampleStdio')}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={formDisabled}
+                onClick={() => { applySpecExample(SPEC_EXAMPLES['streamable-http']) }}
+              >
+                {t('mcp.form.exampleStreamableHttp')}
+              </Button>
+            </div>
             <textarea
               className={css.formJson}
               value={json}
@@ -1130,7 +1163,7 @@ export function McpEditor({ open, standalone = false, mode, server, disabled, bu
               // half-written document without being told it is broken.
               onBlur={() => { setJsonError(jsonProblem(jsonBox.current)) }}
             />
-          </label>
+          </div>
           {/* How this row's process stops: asked only while the JSON describes a
               local server (a remote one has no process here to stop) and only
               under a mode this plugin's connection pool serves. */}
